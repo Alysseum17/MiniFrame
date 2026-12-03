@@ -31,13 +31,13 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 86 |
-| PARTIAL | 20 |
-| Outstanding (TODO and IN PROGRESS) | 74 |
+| DONE | 89 |
+| PARTIAL | 18 |
+| Outstanding (TODO and IN PROGRESS) | 73 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
-| Current algorithmic core, local estimate | 2,652 |
-| Remaining deficit to 3,000, local estimate | 348 |
+| Current algorithmic core, local estimate | 2,659 |
+| Remaining deficit to 3,000, local estimate | 341 |
 
 Items by priority: P0 defect 5, P1 required 100, P1 selected extension 11, P2 recommended 63, P3 optional 1, P4 alternative 2.
 
@@ -294,7 +294,7 @@ The equivalence property and Polars 2.1.0 comparison use the active Hypothesis p
 
 ### Patch 11 validation
 
-Patch 11 builds on `90965ba` and adds the CSV reader. The writer and its round-trip property belong to the next patch. The path check moved unchanged from `mf_format.py` to `io/_path.py`.
+Patch 11 was committed as `c6b7733` on top of `90965ba` and adds the CSV reader. The path check moved unchanged from `mf_format.py` to `io/_path.py`.
 
 | Command or check | Result |
 |---|---|
@@ -307,6 +307,21 @@ Patch 11 builds on `90965ba` and adds the CSV reader. The writer and its round-t
 | `git diff --check` | passed |
 
 cloc 2.10 counts 187 code lines in `csv_io.py` and 7 fewer in `mf_format.py`. The shared path helper and the exports are excluded, so the local core estimate rises by 180. No mutation, coverage or CI-profile run was made.
+
+### Patch 12 validation
+
+Patch 12 builds on `c6b7733` and adds the CSV writer. The MF1 atomic replacement moved to `io/_atomic.py`, where the temporary-file label became a parameter. MF1 messages and behavior are unchanged, and its tests patch the fault seams in the new module. The mutation configuration lists the new module so that the moved code stays covered by it.
+
+| Command or check | Result |
+|---|---|
+| `uv run pytest -q tests/test_csv_writer.py tests/test_csv_io.py tests/test_mf_format.py` | 389 passed in 6.79 s |
+| `uv run ruff check .` | passed |
+| `uv run ruff format --check .` | 62 files already formatted |
+| `uv run mypy miniframe tests/test_column.py tests/strategies.py tests/test_mf_format.py tests/test_partitioned_window.py tests/test_csv_io.py tests/test_csv_writer.py` | passed, 31 files |
+| `uv run pytest -q` | 2,147 passed in 72.92 s under the default dev profile |
+| `git diff --check` | passed |
+
+cloc 2.10 counts 244 code lines in `csv_io.py`, up 57, and 276 in `mf_format.py`, down 50. The 56 lines of `_atomic.py` are excluded as filesystem infrastructure, although 50 of them were counted inside `mf_format.py` before. The estimate therefore rises by 7. Counting the moved lines would give 2,709. No mutation, coverage or CI-profile run was made.
 
 ## Findings
 
@@ -582,12 +597,12 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| CSV-01 | §14, design 8.7 | RFC 4180 state-machine reader and the writer. | P1 required | PARTIAL | The reader in `io/csv_io.py` is a four-state character parser with quote metadata, strict quoting and CR, LF and CRLF separators. `test_state_machine` and `test_malformed_quoting` cover its transitions and EOF states. The writer remains. | pending |
-| CSV-02 | §14 | Type inference, Int64 before Float64 before Boolean, consistent with cast rules for `nan` and `1e-400`. Test each rule. | P1 required | DONE | `test_inference` covers every priority, limits, `nan` and `1e-400` using the strict cast helpers. Explicit schemas, conversion failures and the CSV-only nonfinite tokens have separate tests. Design 8.7. | pending |
-| CSV-03 | §14 | Round-trip property with commas, quotes, line breaks, Unicode and all three line endings. | P1 required | TODO | — | — |
-| CSV-04 | §14 | Differential test against Python's `csv` module on generated files. | P1 required | DONE | `test_parser_matches_standard_csv_module` compares generated records with `csv.reader` for all three separators and checks `read_csv` with String columns. | pending |
-| CSV-05 | §14 | Fuzz arbitrary bytes: result or documented error, never a hang. | P1 required | DONE | `test_arbitrary_bytes_give_a_frame_or_documented_error` passes bytes and syntax fragments through `read_csv`. Only ComputeError, SchemaError and ShapeError are accepted. The parser makes one pass. | pending |
-| CSV-06 | §14 | Name the RFC 4180 corner cases that are not followed. | P1 required | PARTIAL | Design 8.7 lists the reader's deviations and `test_intentional_differences_from_standard_csv_module` pins the main ones. Writer decisions remain. | pending |
+| CSV-01 | §14, design 8.7 | RFC 4180 state-machine reader and the writer. | P1 required | DONE | The reader in `io/csv_io.py` is a four-state character parser with quote metadata, strict quoting and CR, LF and CRLF separators. `test_state_machine` and `test_malformed_quoting` cover its transitions and EOF states (`c6b7733`). Patch 12 adds `write_csv` with its own escaping, null-marker protection for every dtype and atomic replacement. `tests/test_csv_writer.py` checks exact bytes, errors and I/O failures. | pending |
+| CSV-02 | §14 | Type inference, Int64 before Float64 before Boolean, consistent with cast rules for `nan` and `1e-400`. Test each rule. | P1 required | DONE | `test_inference` covers every priority, limits, `nan` and `1e-400` using the strict cast helpers. Explicit schemas, conversion failures and the CSV-only nonfinite tokens have separate tests. Design 8.7. | `c6b7733` |
+| CSV-03 | §14 | Round-trip property with commas, quotes, line breaks, Unicode and all three line endings. | P1 required | DONE | `test_full_schema_roundtrip` generates all five dtypes, nulls, empty frames, commas, quotes, line breaks, Unicode, marker collisions, extreme numbers and all three record endings, comparing signed zeros and NaN explicitly. `test_writer_matches_standard_csv_reader` checks the written records independently. | pending |
+| CSV-04 | §14 | Differential test against Python's `csv` module on generated files. | P1 required | DONE | `test_parser_matches_standard_csv_module` compares generated records with `csv.reader` for all three separators and checks `read_csv` with String columns. | `c6b7733` |
+| CSV-05 | §14 | Fuzz arbitrary bytes: result or documented error, never a hang. | P1 required | DONE | `test_arbitrary_bytes_give_a_frame_or_documented_error` passes bytes and syntax fragments through `read_csv`. Only ComputeError, SchemaError and ShapeError are accepted. The parser makes one pass. | `c6b7733` |
+| CSV-06 | §14 | Name the RFC 4180 corner cases that are not followed. | P1 required | DONE | Design 8.7 lists the reader's deviations and `test_intentional_differences_from_standard_csv_module` pins the main ones. Design 8.7 now also covers the writer's record endings, quote-aware nulls, blank records and rows without columns, with regressions in `tests/test_csv_writer.py`. | pending |
 
 ### Selected extension: direct partitioned windows
 
@@ -621,7 +636,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,652 of 3,000 (348 remaining), up from 2,472 on Patch 10 (`90965ba`), 2,433 on Patch 09 (`bc6fd0c`), 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. The CSV writer and LazyFrame are planned. | pending |
+| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,659 of 3,000 (341 remaining), up from 2,652 on Patch 11 (`c6b7733`), 2,472 on Patch 10 (`90965ba`), 2,433 on Patch 09 (`bc6fd0c`), 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. LazyFrame is planned. | pending |
 | LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | TODO | Applied to the current estimate. Verify at the final audit. | — |
 
 ### Final validation and audit

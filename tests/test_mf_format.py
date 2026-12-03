@@ -18,7 +18,7 @@ from strategies import frames
 
 import miniframe as mf
 from miniframe.column import Column, InvariantViolation
-from miniframe.io import mf_format
+from miniframe.io import _atomic, mf_format
 
 GOLDEN = bytes.fromhex(
     "4d463100 0100 03000000 01000000 0100 62 03 01"
@@ -1225,7 +1225,7 @@ class WriterProbe:
 
             patch.setattr(mf_format.os, "lstat", lookup)
             patch.setattr(mf_format.os, "fchmod", chmod)
-        patch.setattr(mf_format, "open", create, raising=False)
+        patch.setattr(_atomic, "open", create, raising=False)
         patch.setattr(mf_format.os, "replace", commit)
         patch.setattr(Path, "unlink", cleanup)
 
@@ -1427,7 +1427,7 @@ def test_temporary_name_collisions_are_skipped(
     path, taken, victim = tmp_path / "frame.mf", tmp_path / ".taken.tmp", tmp_path / "victim"
     occupy(taken, victim)
     names = iter(["taken", "taken", "free"])
-    monkeypatch.setattr(mf_format, "token_hex", lambda size: next(names))
+    monkeypatch.setattr(_atomic, "token_hex", lambda size: next(names))
     mf.write_mf(NEW, path)
     assert_same(mf.read_mf(path), NEW)
     assert sorted(tmp_path.iterdir()) == sorted([path, taken])
@@ -1441,7 +1441,7 @@ def test_exhausted_temporary_names_preserve_every_file(
     path, taken = tmp_path / "frame.mf", tmp_path / ".taken.tmp"
     path.write_bytes(GOLDEN)
     taken.write_bytes(b"occupied")
-    monkeypatch.setattr(mf_format, "token_hex", lambda size: "taken")
+    monkeypatch.setattr(_atomic, "token_hex", lambda size: "taken")
     with pytest.raises(FileExistsError, match="no usable temporary file name"):
         mf.write_mf(NEW, path)
     assert path.read_bytes() == GOLDEN
@@ -1458,7 +1458,7 @@ def test_platform_without_posix_permissions_skips_them(
     def unsupported(descriptor: int, mode: int) -> None:
         raise AssertionError("permissions must not change")
 
-    monkeypatch.setattr(mf_format, "_POSIX", False)
+    monkeypatch.setattr(_atomic, "_POSIX", False)
     monkeypatch.setattr(mf_format.os, "fchmod", unsupported, raising=False)
     mf.write_mf(NEW, path)
     assert_same(mf.read_mf(path), NEW)

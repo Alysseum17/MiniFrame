@@ -1,4 +1,4 @@
-"""MiniFrame's CSV reader: lexical parsing, record validation and type conversion."""
+"""MiniFrame's CSV reader and writer."""
 
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -11,11 +11,14 @@ from ..errors import ComputeError, SchemaError, ShapeError
 from ..expr import _name
 from ..frame import DataFrame
 from ..kernels.cast import _to_float, _to_int
+from ._atomic import atomic_write
 from ._path import text_path
 
 _BOOLEANS: Final = {"true": True, "false": False}
 _NONFINITE: Final = {token: float(token) for token in ("nan", "inf", "-inf")}
 _FIRST_DATA_RECORD: Final = 2
+_SPECIAL_CHARACTERS: Final = frozenset(',"\r\n')
+_LINE_ENDINGS: Final = ("\r", "\n", "\r\n")
 
 type _Cells = list[str | None]
 
@@ -239,8 +242,9 @@ def read_csv(
     SchemaError. Records of the wrong width raise ShapeError. Malformed quoting, invalid UTF-8
     and failed explicit conversions raise ComputeError. Filesystem OSError subclasses propagate.
 
-    Takes O(n) time for n characters, with one state machine pass, at most three inference passes
-    and one conversion pass. Auxiliary space is O(n), since every field is held before conversion.
+    Parsing takes O(n) time for n characters. Each column then costs at most three inference passes
+    and one conversion pass, which add numeric parsing and storage construction. Auxiliary space
+    is O(n), since every field is held before conversion.
     """
     filename = text_path(path)
     dtypes = _checked_schema(schema)
@@ -248,3 +252,88 @@ def read_csv(
     with open(filename, "rb") as stream:
         data = stream.read()
     return _decode_csv(data, dtypes, markers)
+
+
+def _escape(text: str) -> str:
+    """Quote a field that is empty or contains a delimiter, a quote or a line break."""
+    if text and _SPECIAL_CHARACTERS.isdisjoint(text):
+        return text
+    return '"' + text.replace('"', '""') + '"'
+
+
+def _format_value(value: CellValue, null_value: str) -> str:
+    if value is None:
+        return null_value
+    if isinstance(value, bool):
+        token = "true" if value else "false"
+    else:
+        token = value if isinstance(value, str) else repr(value)
+    return f'"{token}"' if token == null_value else _escape(token)
+
+
+def _encode_record(fields: Iterable[str], line_ending: str, number: int) -> bytes:
+    try:
+        return (",".join(fields) + line_ending).encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise SchemaError(f"CSV record {number}: invalid UTF-8 text") from error
+
+
+def _encode_csv(df: DataFrame, null_value: str, line_ending: str) -> Iterator[bytes]:
+    if not df.width:
+        return
+    yield _encode_record(map(_escape, df.columns), line_ending, 1)
+    columns = tuple(df._columns.values())
+    for row in range(df.height):
+        fields = (_format_value(column.get(row), null_value) for column in columns)
+        yield _encode_record(fields, line_ending, row + _FIRST_DATA_RECORD)
+
+
+def _check_null_value(null_value: str) -> None:
+    if type(null_value) is not str:
+        raise TypeError("null_value must be a string")
+    if not _SPECIAL_CHARACTERS.isdisjoint(null_value):
+        raise ValueError("null_value must not contain commas, quotes or line breaks")
+    try:
+        null_value.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("null_value must be valid UTF-8 text") from error
+
+
+def _check_line_ending(line_ending: str) -> None:
+    if type(line_ending) is not str:
+        raise TypeError("line_ending must be a string")
+    if line_ending not in _LINE_ENDINGS:
+        raise ValueError(f"line_ending must be one of {_LINE_ENDINGS!r}")
+
+
+def write_csv(
+    df: DataFrame,
+    path: str | os.PathLike[str],
+    *,
+    null_value: str = "",
+    line_ending: str = "\r\n",
+) -> None:
+    """Atomically replace path with a comma-separated UTF-8 file whose first record is the header.
+
+    Nulls are written as the unquoted null_value. Empty strings and values spelled like null_value
+    are quoted. CSV stores no dtypes, so reading the file back with schema=df.schema and
+    null_values=(null_value,) restores every logical value except NaN payloads.
+
+    Line_ending is CR, LF or CRLF. A frame without rows and columns writes an empty file. Rows
+    without columns raise ShapeError. Invalid argument types raise TypeError, invalid null_value
+    or line_ending contents raise ValueError, and text that is not valid UTF-8 raises SchemaError.
+
+    File replacement and permissions follow write_mf: failures before replacement leave the
+    destination unchanged, filesystem OSError subclasses propagate and no fsync is used.
+
+    Time covers each cell access and its numeric formatting, plus escaping and encoding linear in
+    the written bytes. Auxiliary space is proportional to the largest record.
+    """
+    if not isinstance(df, DataFrame):
+        raise TypeError("df must be a DataFrame")
+    filename = text_path(path)
+    _check_null_value(null_value)
+    _check_line_ending(line_ending)
+    if df.height and not df.width:
+        raise ShapeError("CSV cannot store rows without columns")
+    atomic_write(filename, _encode_csv(df, null_value, line_ending), "CSV")

@@ -3,11 +3,7 @@
 import os
 from array import array
 from dataclasses import dataclass
-from errno import EEXIST, EIO, ENOENT
 from itertools import chain
-from pathlib import Path
-from secrets import token_hex
-from stat import S_ISREG
 from struct import Struct
 from typing import BinaryIO, NamedTuple
 from zlib import crc32
@@ -17,6 +13,7 @@ from ..column import Column, InvariantViolation, _CategoricalStorage, _Storage, 
 from ..dtype import Boolean, Categorical, DType, Float64, Int64, String
 from ..errors import CorruptedFileError, SchemaError
 from ..frame import DataFrame
+from ._atomic import Buffer, atomic_write
 from ._path import text_path
 
 _MAGIC = b"MF1\0"
@@ -33,10 +30,6 @@ _MAX_CELLS = 33_554_432
 _MAX_ENTRIES = 1_000_000
 _MAX_BUFFER = 64 << 20
 _MAX_FILE = 128 << 20
-_POSIX = os.name == "posix"
-_TEMPORARY_ATTEMPTS = 100
-
-type _Buffer = bytes | bytearray | memoryview
 
 
 def _supported_shape(rows: int, columns: int) -> bool:
@@ -62,8 +55,8 @@ def _encode_dictionary(entries: tuple[str, ...], name: str) -> bytearray:
     return result
 
 
-def _physical_buffers(column: Column, name: str) -> list[_Buffer]:
-    buffers: list[_Buffer] = []
+def _physical_buffers(column: Column, name: str) -> list[Buffer]:
+    buffers: list[Buffer] = []
     if column.null_count:
         buffers.append(column.validity.to_bytes())
     values = column.storage
@@ -80,10 +73,10 @@ def _physical_buffers(column: Column, name: str) -> list[_Buffer]:
     return buffers
 
 
-def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
+def _prepare(df: DataFrame) -> tuple[bytearray, list[Buffer]]:
     if not _supported_shape(*df.shape):
         raise SchemaError("DataFrame exceeds MF1 dimension limits")
-    metadata: list[tuple[bytes, list[_Buffer]]] = []
+    metadata: list[tuple[bytes, list[Buffer]]] = []
     header_size = _PREFIX.size
     payload_size = 0
     entries = 0
@@ -117,7 +110,7 @@ def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
 
     offset = header_size + _U32.size
     header = bytearray(_PREFIX.pack(_MAGIC, _VERSION, *df.shape))
-    payload: list[_Buffer] = []
+    payload: list[Buffer] = []
     for prefix, buffers in metadata:
         header.extend(prefix)
         for buffer in buffers:
@@ -126,29 +119,6 @@ def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
             payload.append(buffer)
     header.extend(_U32.pack(crc32(header)))
     return header, payload
-
-
-def _replaced_mode(path: str) -> int | None:
-    """Return the permission bits to keep, or None if path is not an existing regular file."""
-    if not _POSIX:
-        return None
-    try:
-        mode = os.lstat(path).st_mode
-    except FileNotFoundError:
-        return None
-    return mode & 0o777 if S_ISREG(mode) else None
-
-
-def _create_temporary(directory: Path, mode: int) -> tuple[Path, BinaryIO]:
-    """Exclusively create a randomly named file whose mode is restricted by the umask."""
-    for _ in range(_TEMPORARY_ATTEMPTS):
-        temporary = directory / f".{token_hex(16)}.tmp"
-        try:
-            stream = open(temporary, "xb", opener=lambda name, flags: os.open(name, flags, mode))
-        except FileExistsError:
-            continue
-        return temporary, stream
-    raise FileExistsError(EEXIST, "no usable temporary file name", str(directory))
 
 
 def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
@@ -166,35 +136,7 @@ def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
         raise TypeError("df must be a DataFrame")
     filename = text_path(path)
     header, payload = _prepare(df)
-    directory = Path(filename).parent.absolute()
-    mode = _replaced_mode(filename)
-    try:
-        temporary, stream = _create_temporary(directory, 0o666 if mode is None else 0o600)
-    except FileNotFoundError as error:
-        if error.errno != ENOENT:
-            raise
-        raise FileNotFoundError(error.errno, error.strerror, filename) from error
-
-    try:
-        for buffer in chain((header,), payload, (_MAGIC,)):
-            if stream.write(buffer) != len(buffer):
-                raise OSError(EIO, "Short write to MF1 temporary file", str(temporary))
-        stream.flush()
-        if mode is not None:
-            os.fchmod(stream.fileno(), mode)
-        stream.close()
-        os.replace(temporary, filename)
-    except BaseException as error:
-        if not stream.closed:
-            try:
-                stream.close()
-            except OSError as close_error:
-                error.add_note(f"MF1 temporary file close failed: {close_error}")
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError as cleanup_error:
-            error.add_note(f"MF1 temporary file cleanup failed: {cleanup_error}")
-        raise
+    atomic_write(filename, chain((header,), payload, (_MAGIC,)), "MF1")
 
 
 class _BufferDescriptor(NamedTuple):

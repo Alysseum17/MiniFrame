@@ -11,7 +11,7 @@ from .errors import (
 )
 from .expr import Expr, col, lit
 from .frame import DataFrame, GroupBy
-from .io import read_csv, read_mf, write_mf
+from .io import read_csv, read_mf, write_csv, write_mf
 from .series import Series
 
 __all__ = [
@@ -36,5 +36,6 @@ __all__ = [
     "lit",
     "read_csv",
     "read_mf",
+    "write_csv",
     "write_mf",
 ]

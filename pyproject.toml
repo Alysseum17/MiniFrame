@@ -60,6 +60,7 @@ only_mutate = [
     "miniframe/ops/join.py",
     "miniframe/ops/groupby.py",
     "miniframe/ops/window.py",
+    "miniframe/io/_atomic.py",
     "miniframe/io/mf_format.py",
 ]
 pytest_add_cli_args_test_selection = ["tests/"]

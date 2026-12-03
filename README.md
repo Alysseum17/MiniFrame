@@ -8,9 +8,9 @@ A lightweight columnar DataFrame engine built from scratch in Python 3.14, featu
 - Immutable Series and DataFrame
 - Joins, grouping, sorting, and partitioned window functions
 - MF1 binary read and write
-- CSV reading with type inference and explicit schemas
+- CSV reading with type inference and explicit schemas, and atomic CSV writing
 
-The CSV writer and LazyFrame are planned.
+LazyFrame is planned.
 
 ## Partitioned windows
 
@@ -43,6 +43,22 @@ df = read_csv("orders.csv", schema={"city": Categorical}, null_values=("", "NA")
 outside the schema infer Int64, Float64, Boolean or String from all their values.
 Unquoted null markers become null, and quoted fields are literal. Malformed quoting,
 duplicate names and records of the wrong width raise errors.
+
+## Writing CSV
+
+```python
+from miniframe import DataFrame, read_csv, write_csv
+
+df = DataFrame({"city": ["Kyiv", "NA", None], "sales": [1.5, None, -0.0]})
+write_csv(df, "sales.csv", null_value="NA")
+restored = read_csv("sales.csv", schema=df.schema, null_values=("NA",))
+
+assert restored.rows() == df.rows()
+```
+
+`write_csv` writes nulls as the unquoted `null_value` and quotes empty strings and values
+spelled like it. CSV stores no dtypes, so an exact round trip needs the full schema and the
+same marker. The destination is replaced atomically.
 
 ## Documentation
 
