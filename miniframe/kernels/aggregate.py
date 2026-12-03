@@ -1,14 +1,14 @@
-"""Scalar reductions over nullable columns."""
+"""Reduction contracts and accumulators over nullable logical values."""
 
 from array import array
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
-from decimal import Context, Decimal, localcontext
-from math import inf, isfinite, isnan
-from typing import Literal, cast
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
+from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from math import inf, isfinite, isnan, nan
+from typing import Literal, Protocol, cast
 
 from ..column import Column, _Scalar
-from ..dtype import Boolean, Float64, Int64
+from ..dtype import Boolean, DType, Float64, Int64
 from ..errors import SchemaError
 from .arithmetic import _checked_int64
 
@@ -16,177 +16,337 @@ type _AggregateOp = Literal[
     "sum", "mean", "min", "max", "count", "len", "n_unique", "std", "var", "first", "last"
 ]
 type _Number = int | float
-type _Value = int | float | bool | str
 
 _NAN_KEY = object()
-_WELFORD_CONTEXT = Context(prec=50)
+_WELFORD_CONTEXT = Context(prec=50, rounding=ROUND_HALF_EVEN)
 
 
-def _require_column(column: Column) -> None:
-    if not isinstance(column, Column):
-        raise TypeError("expected a Column")
+class _Accumulator(Protocol):
+    """Accept one logical cell, including None, per update.
+
+    Each reduction owns null handling, its empty result, and numerical precision.
+    Finish reads the current result without resetting state and may be called repeatedly.
+    Updates may continue after a successful finish. Each instance owns its mutable state.
+    """
+
+    def update(self, value: _Scalar) -> None: ...
+    def finish(self) -> _Scalar: ...
 
 
-def _valid_values(column: Column) -> Iterator[_Value]:
-    values = column._values
-    if isinstance(values, array):
-        if column.null_count == 0:
-            yield from values
-        else:
-            for i, value in enumerate(values):
-                if column._validity.get(i):
-                    yield value
-    else:
-        for i in range(len(column)):
-            value = column.get(i)
-            if value is not None:
-                yield value
+class _RemovableAccumulator(_Accumulator, Protocol):
+    """Remove a previously supplied cell and track the number of valid cells."""
+
+    count: int
+
+    def remove(self, value: _Scalar) -> None: ...
 
 
-def _numeric_values(column: Column) -> Iterator[_Number]:
-    _require_column(column)
-    if not column.dtype.is_numeric:
-        raise SchemaError(f"expected numeric dtype, got {column.dtype.value}")
-    return cast(Iterator[_Number], _valid_values(column))
-
-
-@dataclass(slots=True)
-class _FloatTotal:
+@dataclass(slots=True, kw_only=True)
+class _IntegerTotal:
+    mean: bool
     total: int = 0
-    scale: int = 1
-    nonfinite: float = 0.0
+    count: int = 0
 
-    def update(self, value: float) -> None:
-        if not isfinite(value):
-            self.nonfinite += value
+    def update(self, value: _Scalar) -> None:
+        if value is not None:
+            self.total += cast(int, value)
+            self.count += 1
+
+    def remove(self, value: _Scalar) -> None:
+        if value is not None:
+            self.total -= cast(int, value)
+            self.count -= 1
+
+    def finish(self) -> int | float | None:
+        if self.mean:
+            return self.total / self.count if self.count else None
+        return _checked_int64(self.total)
+
+
+@dataclass(slots=True, kw_only=True)
+class _FloatTotal:
+    """Finite cells sum to numerator / denominator, with a power-of-two denominator.
+
+    The denominator covers every finite ratio seen so far, including removed cells.
+    Count includes all current non-null cells. The separate nonfinite counts allow
+    removing a NaN or infinity without affecting the exact finite total.
+    """
+
+    mean: bool
+    numerator: int = 0
+    denominator: int = 1
+    count: int = 0
+    nans: int = 0
+    positive_inf: int = 0
+    negative_inf: int = 0
+
+    def update(self, value: _Scalar, direction: int = 1) -> None:
+        if value is None:
             return
-        numerator, denominator = value.as_integer_ratio()
-        if denominator > self.scale:
-            self.total *= denominator // self.scale
-            self.scale = denominator
-        self.total += numerator * (self.scale // denominator)
+        number = cast(float, value)
+        self.count += direction
+        if isfinite(number):
+            numerator, denominator = number.as_integer_ratio()
+            if denominator > self.denominator:
+                self.numerator *= denominator // self.denominator
+                self.denominator = denominator
+            self.numerator += direction * numerator * (self.denominator // denominator)
+        elif isnan(number):
+            self.nans += direction
+        elif number > 0:
+            self.positive_inf += direction
+        else:
+            self.negative_inf += direction
 
-    def divided_by(self, divisor: int) -> float:
-        if self.nonfinite != 0.0:
-            return self.nonfinite
+    def remove(self, value: _Scalar) -> None:
+        self.update(value, -1)
+
+    def finish(self) -> float | None:
+        if self.nans or (self.positive_inf and self.negative_inf):
+            return nan
+        if self.positive_inf:
+            return inf
+        if self.negative_inf:
+            return -inf
+        if self.mean and self.count == 0:
+            return None
+        divisor = self.count if self.mean else 1
         try:
-            return self.total / (self.scale * divisor)
+            return self.numerator / (self.denominator * divisor)
         except OverflowError:
-            return inf if self.total > 0 else -inf
+            return inf if self.numerator > 0 else -inf
 
 
-def _float_total(values: Iterable[float], divisor: int) -> float:
-    state = _FloatTotal()
-    for value in values:
-        state.update(value)
-    return state.divided_by(divisor)
-
-
-def aggregate_sum(column: Column) -> int | float:
-    """Skip nulls and return a typed zero for empty input. Check every Int64 prefix."""
-    values = _numeric_values(column)
-    if column.dtype is Float64:
-        return _float_total(cast(Iterable[float], values), 1)
-    total = 0
-    for value in cast(Iterable[int], values):
-        total = _checked_int64(total + value)
-    return total
-
-
-def aggregate_mean(column: Column) -> float | None:
-    """Return the mean of the valid numeric values, or None when there are none."""
-    values = _numeric_values(column)
-    count = len(column) - column.null_count
-    if count == 0:
-        return None
-    if column.dtype is Int64:
-        return sum(cast(Iterable[int], values)) / count
-    return _float_total(cast(Iterable[float], values), count)
-
-
-@dataclass(slots=True)
+@dataclass(slots=True, kw_only=True)
 class _Welford:
-    """Online sample moments updated and finalized in the extended-precision context."""
+    """Own the 50-digit Decimal context for updates and sample-moment results."""
 
+    std: bool
     count: int = 0
     mean: Decimal = Decimal(0)
     m2: Decimal = Decimal(0)
+    _context: Context = field(default_factory=_WELFORD_CONTEXT.copy)
 
-    def update(self, value: _Number) -> None:
-        self.count += 1
-        if not isfinite(value):
-            self.m2 = Decimal("NaN")
-            return
-        x = +Decimal.from_float(value)
-        delta = x - self.mean
-        self.mean += delta / self.count
-        self.m2 += delta * (x - self.mean)
+    def update(self, value: _Scalar) -> None:
+        self.extend((value,))
 
-    def sample_variance(self) -> Decimal | None:
+    def extend(self, values: Iterable[_Scalar]) -> None:
+        with localcontext(self._context):
+            for number in cast(Iterable[_Number | None], values):
+                if number is None:
+                    continue
+                self.count += 1
+                if not isfinite(number):
+                    self.m2 = Decimal("NaN")
+                    continue
+                x = +Decimal.from_float(number)
+                delta = x - self.mean
+                self.mean += delta / self.count
+                self.m2 += delta * (x - self.mean)
+
+    def finish(self) -> float | None:
         if self.count < 2:
             return None
         assert self.m2.is_nan() or self.m2 >= 0, "negative Welford sum of squared deviations"
-        return self.m2 / (self.count - 1)
+        variance = self._context.divide(self.m2, self.count - 1)
+        return float(self._context.sqrt(variance) if self.std else variance)
 
 
-def _sample_variance(column: Column) -> Decimal | None:
-    values = _numeric_values(column)
-    if len(column) - column.null_count < 2:
-        return None
-    with localcontext(_WELFORD_CONTEXT):
-        state = _Welford()
-        for value in values:
-            state.update(value)
-        return state.sample_variance()
+@dataclass(slots=True, kw_only=True)
+class _Count:
+    include_null: bool
+    count: int = 0
+
+    def update(self, value: _Scalar) -> None:
+        if self.include_null or value is not None:
+            self.count += 1
+
+    def finish(self) -> int:
+        return self.count
 
 
-def aggregate_var(column: Column) -> float | None:
-    """Sample variance (ddof=1). Any nonfinite observation in a sample yields NaN."""
-    variance = _sample_variance(column)
-    return None if variance is None else float(variance)
+@dataclass(slots=True)
+class _Distinct:
+    seen: set[object] = field(default_factory=set)
+
+    def update(self, value: _Scalar) -> None:
+        self.seen.add(_distinct_key(value))
+
+    def finish(self) -> int:
+        return len(self.seen)
 
 
-def aggregate_std(column: Column) -> float | None:
-    """Sample standard deviation, taking the square root before rounding to Float64."""
-    variance = _sample_variance(column)
-    return None if variance is None else float(variance.sqrt(context=_WELFORD_CONTEXT))
+@dataclass(slots=True, kw_only=True)
+class _Endpoint:
+    first: bool
+    initialized: bool = False
+    value: _Scalar = None
+
+    def update(self, value: _Scalar) -> None:
+        if not self.first or not self.initialized:
+            self.value = value
+            self.initialized = True
+
+    def finish(self) -> _Scalar:
+        return self.value
 
 
 def _float_order(value: float) -> tuple[bool, float]:
     return isnan(value), value
 
 
-def _extreme(column: Column, *, maximum: bool) -> _Scalar:
-    _require_column(column)
-    if column.dtype is Boolean:
+@dataclass(slots=True, kw_only=True)
+class _Extreme:
+    maximum: bool
+    value: _Scalar = None
+
+    def dominates(self, value: _Number | str, previous: _Number | str) -> bool:
+        """Compare strictly so the first observation wins ties, including signed zero."""
+        if isinstance(value, float):
+            incoming, current = _float_order(value), _float_order(cast(float, previous))
+            return incoming > current if self.maximum else incoming < current
+        return value > previous if self.maximum else value < previous
+
+    def update(self, value: _Scalar) -> None:
+        if value is not None and (self.value is None or self.dominates(value, self.value)):
+            self.value = value
+
+    def finish(self) -> _Scalar:
+        return self.value
+
+
+@dataclass(frozen=True, slots=True)
+class ReductionSpec:
+    """Define supported dtypes, result dtype and fresh state, including its empty result."""
+
+    accepted: frozenset[DType]
+    result: DType | Literal["input"]
+    accumulator: Callable[[DType], _Accumulator]
+    column_fast_path: Callable[[Column], _Scalar] | None = None
+
+    def output_dtype(self, dtype: DType) -> DType:
+        return dtype if self.result == "input" else self.result
+
+    def reduce(self, column: Column) -> _Scalar:
+        if self.column_fast_path is not None:
+            return self.column_fast_path(column)
+        state = self.accumulator(column.dtype)
+        if isinstance(state, _IntegerTotal):
+            state.total = sum(cast(Iterator[int], _valid_numeric_values(column)))
+            state.count = len(column) - column.null_count
+            return state.finish()
+        return _fold(state, _column_values(column))
+
+    def reduce_values(self, dtype: DType, values: Iterable[_Scalar]) -> _Scalar:
+        return _fold(self.accumulator(dtype), values)
+
+
+def _fold(state: _Accumulator, values: Iterable[_Scalar]) -> _Scalar:
+    if isinstance(state, _Welford):
+        state.extend(values)
+    else:
+        for value in values:
+            state.update(value)
+    return state.finish()
+
+
+_ALL_DTYPES = frozenset(DType)
+_NUMERIC_DTYPES = frozenset(dtype for dtype in DType if dtype.is_numeric)
+_ORDERED_DTYPES = _ALL_DTYPES - {Boolean}
+
+
+def _total(dtype: DType, *, mean: bool) -> _RemovableAccumulator:
+    return _IntegerTotal(mean=mean) if dtype is Int64 else _FloatTotal(mean=mean)
+
+
+def _valid_numeric_values(column: Column) -> Iterator[_Number]:
+    values = cast(array, column._values)
+    if column.null_count == 0:
+        yield from values
+    else:
+        for i, value in enumerate(values):
+            if column._is_valid(i):
+                yield value
+
+
+def _column_values(column: Column) -> Iterator[_Scalar]:
+    if column.dtype.is_numeric and column.null_count == 0:
+        yield from cast(array, column._values)
+    else:
+        for i in range(len(column)):
+            yield column.get(i)
+
+
+_REDUCTION_SPECS: dict[_AggregateOp, ReductionSpec] = {
+    "sum": ReductionSpec(_NUMERIC_DTYPES, "input", lambda dtype: _total(dtype, mean=False)),
+    "mean": ReductionSpec(_NUMERIC_DTYPES, Float64, lambda dtype: _total(dtype, mean=True)),
+    "min": ReductionSpec(_ORDERED_DTYPES, "input", lambda _: _Extreme(maximum=False)),
+    "max": ReductionSpec(_ORDERED_DTYPES, "input", lambda _: _Extreme(maximum=True)),
+    "count": ReductionSpec(
+        _ALL_DTYPES, Int64, lambda _: _Count(include_null=False), lambda c: len(c) - c.null_count
+    ),
+    "len": ReductionSpec(_ALL_DTYPES, Int64, lambda _: _Count(include_null=True), len),
+    "n_unique": ReductionSpec(_ALL_DTYPES, Int64, lambda _: _Distinct()),
+    "std": ReductionSpec(_NUMERIC_DTYPES, Float64, lambda _: _Welford(std=True)),
+    "var": ReductionSpec(_NUMERIC_DTYPES, Float64, lambda _: _Welford(std=False)),
+    "first": ReductionSpec(
+        _ALL_DTYPES,
+        "input",
+        lambda _: _Endpoint(first=True),
+        lambda c: c.get(0) if len(c) else None,
+    ),
+    "last": ReductionSpec(
+        _ALL_DTYPES,
+        "input",
+        lambda _: _Endpoint(first=False),
+        lambda c: c.get(len(c) - 1) if len(c) else None,
+    ),
+}
+
+
+def reduction_spec(op: _AggregateOp, dtype: DType) -> ReductionSpec:
+    spec = _REDUCTION_SPECS[op]
+    if dtype not in spec.accepted:
+        if spec.accepted == _NUMERIC_DTYPES:
+            raise SchemaError(f"{op} requires a numeric operand, got {dtype.value}")
         raise SchemaError("Boolean does not support ordering")
-    reduce = max if maximum else min
-    values = _valid_values(column)
-    if column.dtype is Float64:
-        return reduce(cast(Iterator[float], values), key=_float_order, default=None)
-    return reduce(values, default=None)
+    return spec
+
+
+def _reduce_column(column: Column, op: _AggregateOp) -> _Scalar:
+    if not isinstance(column, Column):
+        raise TypeError("expected a Column")
+    return reduction_spec(op, column.dtype).reduce(column)
+
+
+def aggregate_sum(column: Column) -> int | float:
+    """Sum valid numeric cells, returning typed zero when empty and checking final Int64 totals."""
+    return cast(int | float, _reduce_column(column, "sum"))
+
+
+def aggregate_mean(column: Column) -> float | None:
+    """Return the mean of valid numeric cells, or None when there are none."""
+    return cast(float | None, _reduce_column(column, "mean"))
 
 
 def aggregate_min(column: Column) -> _Scalar:
-    """Minimum valid numeric or text value, ordering NaN above all numbers."""
-    return _extreme(column, maximum=False)
+    """Return the first minimum valid value, ordering NaN above all numbers."""
+    return _reduce_column(column, "min")
 
 
 def aggregate_max(column: Column) -> _Scalar:
-    """Maximum valid numeric or text value, ordering NaN above all numbers."""
-    return _extreme(column, maximum=True)
+    """Return the first maximum valid value, ordering NaN above all numbers."""
+    return _reduce_column(column, "max")
 
 
 def aggregate_count(column: Column) -> int:
     """Count non-null positions using column metadata."""
-    _require_column(column)
-    return len(column) - column.null_count
+    return cast(int, _reduce_column(column, "count"))
 
 
 def aggregate_len(column: Column) -> int:
     """Count all positions, including nulls."""
-    _require_column(column)
-    return len(column)
+    return cast(int, _reduce_column(column, "len"))
 
 
 def _distinct_key(value: _Scalar) -> object:
@@ -208,18 +368,24 @@ def _distinct_indices(columns: tuple[Column, ...], height: int) -> list[int]:
 
 def aggregate_n_unique(column: Column) -> int:
     """Count distinct logical values, grouping nulls, NaNs, and signed zeros respectively."""
-    _require_column(column)
-    distinct = {_distinct_key(value) for value in _valid_values(column)}
-    return len(distinct) + (column.null_count > 0)
+    return cast(int, _reduce_column(column, "n_unique"))
+
+
+def aggregate_var(column: Column) -> float | None:
+    """Return sample variance (ddof=1), with NaN for samples containing nonfinite values."""
+    return cast(float | None, _reduce_column(column, "var"))
+
+
+def aggregate_std(column: Column) -> float | None:
+    """Return sample standard deviation with the square root taken before Float64 rounding."""
+    return cast(float | None, _reduce_column(column, "std"))
 
 
 def aggregate_first(column: Column) -> _Scalar:
     """Return the first position, including null, or None for an empty column."""
-    _require_column(column)
-    return column.get(0) if len(column) else None
+    return _reduce_column(column, "first")
 
 
 def aggregate_last(column: Column) -> _Scalar:
     """Return the last position, including null, or None for an empty column."""
-    _require_column(column)
-    return column.get(len(column) - 1) if len(column) else None
+    return _reduce_column(column, "last")

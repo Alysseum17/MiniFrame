@@ -1,6 +1,5 @@
 from collections.abc import Callable, Mapping
 from decimal import localcontext
-from itertools import accumulate
 from math import copysign, inf, isclose, isnan, nan, sqrt, ulp
 from statistics import variance
 from sys import float_info
@@ -198,12 +197,15 @@ def test_errors_even_without_rows(
 
 
 @pytest.mark.parametrize(("limit", "step"), [(INT64_MAX, 1), (INT64_MIN, -1)])
-def test_checked_prefix_and_unbounded_mean(limit: int, step: int) -> None:
+def test_checked_final_sum_and_unbounded_mean(limit: int, step: int) -> None:
     df = DataFrame({"k": [0, 1, 0, 0], "v": [limit, -step, step, -step]})
     grouped = df.group_by("k")
-    with pytest.raises(ComputeError, match="^Int64 overflow$"):
-        grouped.agg(col("v").sum())
+    assert grouped.agg(col("v").sum()).rows() == [(0, limit), (1, -step)]
     assert grouped.agg(col("v").mean()).rows() == [(0, limit / 3), (1, -step)]
+    overflowing = df.head(3).group_by("k")
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
+        overflowing.agg(col("v").sum())
+    assert overflowing.agg(col("v").mean()).rows() == [(0, (limit + step) / 2), (1, -step)]
 
 
 def test_precision_and_nonfinite_values() -> None:
@@ -367,11 +369,12 @@ def test_checked_sums(rows: list[tuple[bool, int | None]]) -> None:
     expected = []
     for key in dict.fromkeys(k for k, _ in rows):
         values = [v for k, v in rows if k == key and v is not None]
-        if any(x < INT64_MIN or x > INT64_MAX for x in accumulate(values)):
-            with pytest.raises(ComputeError):
+        total = sum(values)
+        if not INT64_MIN <= total <= INT64_MAX:
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
                 df.group_by("k").agg(col("v").sum())
             return
-        expected.append((key, sum(values)))
+        expected.append((key, total))
     assert df.group_by("k").agg(col("v").sum()).rows() == expected
 
 

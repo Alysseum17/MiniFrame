@@ -42,6 +42,9 @@ def order(value: _Scalar) -> tuple[bool, _Scalar]:
 
 def same(values: list[_Scalar], expected: list[_Scalar]) -> None:
     assert list(map(order, values)) == list(map(order, expected))
+    for actual, wanted in zip(values, expected, strict=True):
+        if wanted == 0 and (type(wanted) is float or type(actual) is float):
+            assert copysign(1.0, actual) == copysign(1.0, wanted)
 
 
 def check(df: DataFrame, expr: Expr, dtype: DType, expected: list[_Scalar]) -> None:

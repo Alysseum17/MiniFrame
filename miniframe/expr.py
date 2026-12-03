@@ -132,7 +132,7 @@ class Expr:
         return _Alias(self, _name(name))
 
     def sum(self) -> Expr:
-        """Sum valid numeric values, returning a typed zero for an empty sample."""
+        """Sum valid numeric values, checking only the final exact Int64 total for overflow."""
         return _Aggregate("sum", self)
 
     def mean(self) -> Expr:
@@ -140,11 +140,11 @@ class Expr:
         return _Aggregate("mean", self)
 
     def min(self) -> Expr:
-        """Select the least valid numeric or text value, ordering NaN last."""
+        """Select the least valid numeric or text value, preserving the first tie."""
         return _Aggregate("min", self)
 
     def max(self) -> Expr:
-        """Select the greatest valid numeric or text value, ordering NaN last."""
+        """Select the greatest valid numeric or text value, preserving the first tie."""
         return _Aggregate("max", self)
 
     def count(self) -> Expr:
@@ -176,7 +176,10 @@ class Expr:
         return _Aggregate("last", self)
 
     def rolling_sum(self, window_size: int, min_periods: int | None = None) -> Expr:
-        """Sum valid values in the trailing window, requiring window_size by default."""
+        """Sum valid trailing values. The default minimum is the window size.
+
+        Check Int64 overflow only for emitted totals.
+        """
         return _Rolling("sum", self, window_size, window.periods(window_size, min_periods))
 
     def rolling_mean(self, window_size: int, min_periods: int | None = None) -> Expr:
@@ -189,6 +192,7 @@ class Expr:
         return _Rolling("max", self, window_size, window.periods(window_size, min_periods))
 
     def cum_sum(self) -> Expr:
+        """Sum each non-null prefix and check Int64 overflow at each emitted result."""
         return _Cumulative("sum", self)
 
     def cum_min(self) -> Expr:

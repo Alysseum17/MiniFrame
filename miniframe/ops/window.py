@@ -2,16 +2,11 @@
 
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import dataclass, field
-from math import inf, isfinite, isnan, nan
 from typing import Literal, cast
 
 from ..column import Column, _Scalar
-from ..dtype import Boolean, Float64, Int64
-from ..errors import SchemaError
-from ..kernels.aggregate import _distinct_key, _float_order, _FloatTotal
-from ..kernels.arithmetic import _checked_int64
-from .groupby import _reduction
+from ..dtype import Float64, Int64
+from ..kernels.aggregate import _distinct_key, _Extreme, _RemovableAccumulator, reduction_spec
 from .join import _gather
 from .sort import argsort
 
@@ -44,67 +39,20 @@ def validate_shift(n: int) -> None:
         raise TypeError("shift offset must be a built-in integer")
 
 
-@dataclass(slots=True)
-class _SlidingTotal:
-    """Exact binary-rational finite sum with reversible counts for nonfinite observations."""
-
-    finite: _FloatTotal = field(default_factory=_FloatTotal)
-    count: int = 0
-    nans: int = 0
-    positive_inf: int = 0
-    negative_inf: int = 0
-
-    def update(self, value: int | float, direction: int) -> None:
-        self.count += direction
-        if type(value) is int:
-            self.finite.total += value * direction
-        elif isfinite(value):
-            self.finite.update(value * direction)
-        elif isnan(value):
-            self.nans += direction
-        elif value > 0:
-            self.positive_inf += direction
-        else:
-            self.negative_inf += direction
-
-    def floating_result(self, divisor: int) -> float:
-        if self.nans or (self.positive_inf and self.negative_inf):
-            return nan
-        if self.positive_inf:
-            return inf
-        if self.negative_inf:
-            return -inf
-        return self.finite.divided_by(divisor)
-
-
-def _rolling_total(column: Column, size: int, minimum: int, mean: bool) -> Iterator[_Scalar]:
-    state = _SlidingTotal()
+def _rolling_total(
+    column: Column, size: int, minimum: int, state: _RemovableAccumulator
+) -> Iterator[_Scalar]:
     for i in range(len(column)):
         if i >= size:
-            leaving = column.get(i - size)
-            if leaving is not None:
-                state.update(cast(int | float, leaving), -1)
-        entering = column.get(i)
-        if entering is not None:
-            state.update(cast(int | float, entering), 1)
-        if state.count < minimum or (mean and not state.count):
-            yield None
-        elif column.dtype is Int64 and not mean:
-            yield _checked_int64(state.finite.total)
-        else:
-            yield state.floating_result(state.count if mean else 1)
+            state.remove(column.get(i - size))
+        state.update(column.get(i))
+        yield state.finish() if state.count >= minimum else None
 
 
-def _dominates(value: int | float | str, previous: int | float | str, maximum: bool) -> bool:
-    if isinstance(value, float):
-        a, b = _float_order(value), _float_order(cast(float, previous))
-        return a > b if maximum else a < b
-    return value > previous if maximum else value < previous
-
-
-def _rolling_extreme(column: Column, size: int, minimum: int, maximum: bool) -> Iterator[_Scalar]:
+def _rolling_extreme(column: Column, size: int, minimum: int, state: _Extreme) -> Iterator[_Scalar]:
     candidates: deque[int] = deque()
     count = 0
+    empty = state.finish()
     for i in range(len(column)):
         if i >= size:
             count -= column._is_valid(i - size)
@@ -116,28 +64,27 @@ def _rolling_extreme(column: Column, size: int, minimum: int, maximum: bool) -> 
             while candidates:
                 previous = column.get(candidates[-1])
                 assert previous is not None
-                if not _dominates(value, previous, maximum):
+                if not state.dominates(value, previous):
                     break
                 candidates.pop()
             candidates.append(i)
-        yield column.get(candidates[0]) if candidates and count >= minimum else None
+        yield column.get(candidates[0]) if candidates and count >= minimum else empty
 
 
 def rolling(column: Column, op: RollingOp, size: int, minimum: int | None) -> Column:
     threshold = periods(size, minimum)
-    if op in ("min", "max"):
-        if column.dtype is Boolean:
-            raise SchemaError("Boolean does not support ordering")
-        return Column(_rolling_extreme(column, size, threshold, op == "max"), column.dtype)
-    if not column.dtype.is_numeric:
-        raise SchemaError(f"rolling_{op} requires a numeric operand")
-    mean = op == "mean"
-    return Column(_rolling_total(column, size, threshold, mean), Float64 if mean else column.dtype)
+    spec = reduction_spec(op, column.dtype)
+    state = spec.accumulator(column.dtype)
+    if isinstance(state, _Extreme):
+        values = _rolling_extreme(column, size, threshold, state)
+    else:
+        values = _rolling_total(column, size, threshold, cast(_RemovableAccumulator, state))
+    return Column(values, spec.output_dtype(column.dtype))
 
 
 def cumulative(column: Column, op: CumulativeOp) -> Column:
-    dtype, factory = _reduction(op, column.dtype)
-    state = factory()
+    spec = reduction_spec(op, column.dtype)
+    state = spec.accumulator(column.dtype)
 
     def prefixes() -> Iterator[_Scalar]:
         for i in range(len(column)):
@@ -148,7 +95,7 @@ def cumulative(column: Column, op: CumulativeOp) -> Column:
                 state.update(value)
                 yield state.finish()
 
-    return Column(prefixes(), dtype)
+    return Column(prefixes(), spec.output_dtype(column.dtype))
 
 
 def rank(column: Column, method: RankMethod, descending: bool) -> Column:

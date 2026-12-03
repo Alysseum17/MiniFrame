@@ -1,10 +1,10 @@
 from collections.abc import Callable
 from decimal import localcontext
-from itertools import accumulate
 from math import copysign, fsum, inf, isclose, isnan, nan, sqrt, ulp
 from statistics import mean, stdev, variance
 from sys import float_info
 
+import polars as pl
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
@@ -122,9 +122,12 @@ def test_nan_order_distinct_keys_and_endpoints() -> None:
 @pytest.mark.parametrize("bound,step", [(INT64_MAX, 1), (INT64_MIN, -1)])
 def test_int64_intermediate_overflow(bound: int, step: int) -> None:
     column = Column([bound, None, step, -step], Int64)
-    with pytest.raises(ComputeError, match="^Int64 overflow$"):
-        aggregate_sum(column)
+    assert aggregate_sum(column) == bound
     assert aggregate_mean(column) == bound / 3
+    overflowing = Column([bound, step], Int64)
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
+        aggregate_sum(overflowing)
+    assert aggregate_mean(overflowing) == (bound + step) / 2
     assert aggregate_sum(Column([bound, -step, step], Int64)) == bound
 
 
@@ -163,6 +166,24 @@ def test_float64_extremes() -> None:
         assert isclose(aggregate_std(column), sqrt(2) * magnitude, rel_tol=TOLERANCE)
 
 
+def test_exact_float_sum_deviates_from_polars() -> None:
+    values = [1e300, 1.5, -1e300]
+    assert aggregate_sum(Column(values, Float64)) == 1.5
+    assert pl.Series(values).sum() == 0.0
+
+
+def test_std_before_float_rounding_deviates_from_polars() -> None:
+    values = [1e300, -1e300]
+    assert isclose(aggregate_std(Column(values, Float64)), sqrt(2) * 1e300, rel_tol=TOLERANCE)
+    assert pl.Series(values).std() == inf
+
+
+def test_nan_max_deviates_from_polars() -> None:
+    values = [1.0, nan]
+    assert isnan(aggregate_max(Column(values, Float64)))
+    assert pl.Series(values).max() == 1.0
+
+
 @pytest.mark.parametrize(
     ("dtype", "scalars"),
     [
@@ -177,7 +198,7 @@ def test_nullable_numeric_reductions(
 ) -> None:
     values = data.draw(st.lists(st.none() | scalars))
     valid = [v for v in values if v is not None]
-    overflow = dtype is Int64 and any(not INT64_MIN <= t <= INT64_MAX for t in accumulate(valid))
+    overflow = dtype is Int64 and not INT64_MIN <= sum(valid) <= INT64_MAX
     for rows in (values, [None, *values, None]):
         column = Column(rows, dtype)
         snapshot = column._values.tobytes(), column._validity.to_bytes()
@@ -189,7 +210,7 @@ def test_nullable_numeric_reductions(
         assert aggregate_min(column) == min(valid, default=None)
         assert aggregate_max(column) == max(valid, default=None)
         if overflow:
-            with pytest.raises(ComputeError):
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
                 aggregate_sum(column)
         elif dtype is Int64:
             assert aggregate_sum(column) == sum(valid)

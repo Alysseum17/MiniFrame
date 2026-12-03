@@ -305,19 +305,30 @@ INVALID = [
         id="nested-name",
     ),
     pytest.param(
-        (A + col("b").mean()).sum(), SchemaError, "expected numeric dtype, got Boolean", id="mean"
+        (A + col("b").mean()).sum(),
+        SchemaError,
+        "mean requires a numeric operand, got Boolean",
+        id="mean",
     ),
     pytest.param(
         col("b").shift(1).max(), SchemaError, "Boolean does not support ordering", id="max"
     ),
     pytest.param(
-        col("b").shift(1).sum(), SchemaError, "expected numeric dtype, got Boolean", id="sum"
+        col("b").shift(1).sum(),
+        SchemaError,
+        "sum requires a numeric operand, got Boolean",
+        id="sum",
     ),
-    pytest.param(col("b").sum(), SchemaError, "sum requires a numeric operand", id="row-local-sum"),
+    pytest.param(
+        col("b").sum(),
+        SchemaError,
+        "sum requires a numeric operand, got Boolean",
+        id="row-local-sum",
+    ),
     pytest.param(
         col("b").rolling_sum(2).sum(),
         SchemaError,
-        "rolling_sum requires a numeric operand",
+        "sum requires a numeric operand, got Boolean",
         id="rolling",
     ),
     pytest.param(
@@ -401,7 +412,7 @@ def test_direct_windows_still_require_a_root_aggregation() -> None:
 
 def test_failed_validation_precedes_evaluation() -> None:
     df = DataFrame({"k": [1, 1], "a": [INT64_MAX, 1], "b": [True, False]})
-    with pytest.raises(SchemaError, match="^sum requires a numeric operand$"):
+    with pytest.raises(SchemaError, match="^sum requires a numeric operand, got Boolean$"):
         df.group_by("k").agg(A.sum(), col("b").sum())
     with pytest.raises(SchemaError, match="^duplicate output name: 'a'$"):
         df.group_by("k").agg(A.cum_sum().max(), A.sum())

@@ -7,7 +7,7 @@ from typing import cast
 
 from .bitmap import Bitmap
 from .column import Column, _Scalar
-from .dtype import Boolean, DType, Float64, Int64
+from .dtype import Boolean, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
 from .expr import (
     Expr,
@@ -53,19 +53,6 @@ _COMPARISON = {
     "le": compare.le,
     "gt": compare.gt,
     "ge": compare.ge,
-}
-_REDUCTIONS = {
-    "sum": (aggregate.aggregate_sum, None),
-    "mean": (aggregate.aggregate_mean, Float64),
-    "min": (aggregate.aggregate_min, None),
-    "max": (aggregate.aggregate_max, None),
-    "count": (aggregate.aggregate_count, Int64),
-    "len": (aggregate.aggregate_len, Int64),
-    "n_unique": (aggregate.aggregate_n_unique, Int64),
-    "std": (aggregate.aggregate_std, Float64),
-    "var": (aggregate.aggregate_var, Float64),
-    "first": (aggregate.aggregate_first, None),
-    "last": (aggregate.aggregate_last, None),
 }
 
 
@@ -167,8 +154,8 @@ def _elementwise(expr: _Unary | _Fill | _Cast, value: Value) -> Value:
 
 def _reduce(op: _AggregateOp, value: Value, height: int) -> Scalar:
     column = _as_column(value, height)
-    kernel, dtype = _REDUCTIONS[op]
-    return Scalar(kernel(column), column.dtype if dtype is None else dtype)
+    spec = aggregate.reduction_spec(op, column.dtype)
+    return Scalar(spec.reduce(column), spec.output_dtype(column.dtype))
 
 
 def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> Value:

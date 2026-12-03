@@ -199,7 +199,7 @@ class Series:
         return self._with_column(logic.not_kleene(self._column))
 
     def sum(self) -> int | float:
-        """Sum valid numeric values, checking Int64 overflow at every addition."""
+        """Sum valid numeric values, checking the final exact Int64 total for overflow."""
         return aggregate.aggregate_sum(self._column)
 
     def mean(self) -> float | None:
@@ -207,11 +207,11 @@ class Series:
         return aggregate.aggregate_mean(self._column)
 
     def min(self) -> _Scalar:
-        """Return the least valid numeric or text value, ordering NaN last."""
+        """Return the least valid numeric or text value, preserving the first tie."""
         return aggregate.aggregate_min(self._column)
 
     def max(self) -> _Scalar:
-        """Return the greatest valid numeric or text value, ordering NaN last."""
+        """Return the greatest valid numeric or text value, preserving the first tie."""
         return aggregate.aggregate_max(self._column)
 
     def count(self) -> int:
