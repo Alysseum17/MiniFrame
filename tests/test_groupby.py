@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from decimal import localcontext
 from itertools import accumulate
 from math import copysign, inf, isclose, isnan, nan, sqrt, ulp
@@ -11,6 +11,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+import miniframe.eval as evaluation
+import miniframe.frame as frame_module
 from miniframe import (
     Boolean,
     Categorical,
@@ -29,6 +31,7 @@ from miniframe import (
 )
 from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
+from miniframe.eval import Value
 
 
 def test_all_reductions_and_schema() -> None:
@@ -72,15 +75,16 @@ def test_all_reductions_and_schema() -> None:
 
 def test_key_and_operand_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
     df = DataFrame({"p": [4, None, 2, 8], "q": [2, 5, 1, 3]})
-    evaluate = DataFrame._evaluate
+    evaluate = evaluation.evaluate_expr
     calls: list[int] = []
 
-    def trace(frame: DataFrame, expr: Expr) -> Column:
-        assert frame is df
+    def trace(expr: Expr, columns: Mapping[str, Column], *, height: int) -> Value:
+        assert columns is df._columns
         calls.append(id(expr))
-        return evaluate(frame, expr)
+        return evaluate(expr, columns, height=height)
 
-    monkeypatch.setattr(DataFrame, "_evaluate", trace)
+    monkeypatch.setattr(evaluation, "evaluate_expr", trace)
+    monkeypatch.setattr(frame_module, "evaluate_expr", trace)
     key = (col("p") >= 4).alias("big")
     revenue = col("p") * col("q")
     margin = col("p") - col("q")
@@ -90,8 +94,13 @@ def test_key_and_operand_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == list(map(id, (key, revenue, margin)))
     assert result.columns == ["big", "total", "margin"]
     assert result.rows() == [(True, 32, 3.5), (None, 0, None), (False, 2, 1.0)]
-    assert grouped.agg(col("q").sum().sum()).rows() == [(True, 22), (None, 11), (False, 11)]
     assert df.rows() == [(4, 2), (None, 5), (2, 1), (8, 3)]
+
+
+def test_nested_sum_repeats_the_group_total_on_every_group_row() -> None:
+    df = DataFrame({"p": [4, None, 2, 8], "q": [2, 5, 1, 3]})
+    result = df.group_by((col("p") >= 4).alias("big")).agg(col("q").sum().sum())
+    assert result.rows() == [(True, 10), (None, 5), (False, 1)]
 
 
 def test_composite_keys_and_representatives() -> None:
@@ -364,3 +373,18 @@ def test_checked_sums(rows: list[tuple[bool, int | None]]) -> None:
             return
         expected.append((key, sum(values)))
     assert df.group_by("k").agg(col("v").sum()).rows() == expected
+
+
+def test_h1_nested_reduction_inside_agg_is_computed_per_group() -> None:
+    df = DataFrame({"k": ["x", "x", "y", "y"], "a": [1, 2, 10, 20]})
+    result = df.group_by("k").agg((col("a") - col("a").mean()).sum().alias("centred"))
+    assert result.rows() == [("x", 0.0), ("y", 0.0)]
+
+
+def test_h1_window_inside_agg_restarts_in_each_group() -> None:
+    df = DataFrame({"k": ["x", "x", "y", "y"], "a": [1, 2, 10, 20]})
+    result = df.group_by("k").agg(
+        col("a").cum_sum().max().alias("running"),
+        col("a").shift(1).first().alias("previous"),
+    )
+    assert result.rows() == [("x", 3, None), ("y", 30, None)]

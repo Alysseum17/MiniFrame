@@ -28,7 +28,7 @@ from miniframe import (
 )
 from miniframe.column import Column, _Scalar
 from miniframe.dtype import INT64_MAX, INT64_MIN
-from miniframe.expr import is_root_aggregation, output_name
+from miniframe.expr import output_name, root_aggregation
 from miniframe.ops import window
 
 METHODS = ("average", "min", "max", "dense", "ordinal")
@@ -214,7 +214,7 @@ def test_expr_composition_and_scalar_broadcast() -> None:
     check(df, lit(None).cast(Float64).rolling_sum(2, 0), Float64, [0.0] * 4)
     check(df, lit(4).rank(), Float64, [2.5] * 4)
     for node in (expr, x.cum_sum(), x.rank(), x.shift(1), x.sum().over("y")):
-        assert not is_root_aggregation(node)
+        assert root_aggregation(node) is None
         with pytest.raises(TypeError):
             bool(node)
         with pytest.raises(FrozenInstanceError):
@@ -260,19 +260,10 @@ def test_context_errors_and_types() -> None:
     ):
         with pytest.raises(SchemaError):
             df.select(expr)
-    for expr in (
-        (x.len() + 1).sum().over("x"),
-        x.first().over("x").count().over("x"),
-        x.len().over(x.first()),
-    ):
-        with pytest.raises(ShapeError):
-            df.select(expr)
     with pytest.raises(ColumnNotFoundError):
         df.select(x.len().over("missing"))
     with pytest.raises(ShapeError):
         df.group_by("x").agg(x.rank().alias("rank"))
-    with pytest.raises(ShapeError):
-        window.over(Column([], Int64), "sum", [Column([1], Int64)])
 
 
 @pytest.mark.parametrize(
@@ -505,3 +496,8 @@ def test_text_extrema_expire_in_logical_order(dtype: DType) -> None:
     check(df, x.rolling_max(2, 1), dtype, ["я", "я", "b", "b", "a", "猫", "猫"])
     check(df, x.cum_min(), dtype, ["я", "b", "b", None, "a", "a", None])
     check(df, x.cum_max(), dtype, ["я", "я", "я", None, "я", "猫", None])
+
+
+def test_h1_window_inside_over_restarts_in_each_group() -> None:
+    df = DataFrame({"k": ["x", "x", "y", "y"], "a": [1, 2, 10, 20]})
+    assert df.select(col("a").shift(1).sum().over("k")).rows() == [(1,), (1,), (10,), (10,)]

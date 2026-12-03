@@ -1,14 +1,14 @@
-"""Stable hash grouping and streaming reductions over prepared columns."""
+"""Hash partitioning and streaming group reductions over prepared columns."""
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import localcontext
 from functools import partial
-from typing import Protocol, cast
+from typing import Protocol, Self, cast
 
 from ..column import Column, _Scalar
 from ..dtype import Boolean, DType, Float64, Int64
-from ..errors import SchemaError
+from ..errors import SchemaError, ShapeError
 from ..kernels.aggregate import (
     _WELFORD_CONTEXT,
     _AggregateOp,
@@ -158,29 +158,65 @@ def _reduction(op: _AggregateOp, dtype: DType) -> tuple[DType, Callable[[], _Acc
     return Int64, partial(_Count, op == "len")
 
 
-def group_ids(keys: Sequence[Column], height: int) -> Iterator[int]:
-    groups: dict[tuple[object, ...], int] = {}
-    for row in range(height):
-        key = tuple(_distinct_key(column.get(row)) for column in keys)
-        yield groups.setdefault(key, len(groups))
+@dataclass(frozen=True, slots=True)
+class Partition:
+    """Rows grouped by key, with groups numbered by first occurrence.
+
+    group_ids holds one number per input row, from zero to len(groups) - 1 without gaps.
+    groups[g] holds every row numbered g, in increasing input order, so each row belongs
+    to exactly one group and every group is nonempty. First rows increase with the group
+    number. An empty input has no groups.
+    """
+
+    group_ids: tuple[int, ...]
+    groups: tuple[tuple[int, ...], ...]
+
+    @classmethod
+    def from_keys(cls, keys: Sequence[Column], height: int) -> Self:
+        """Hash composite keys in one pass. Nulls, NaNs, and signed zeros each share a group."""
+        if not keys or any(len(column) != height for column in keys):
+            raise ShapeError("a partition requires grouping keys of the frame height")
+        numbers: dict[tuple[object, ...], int] = {}
+        group_ids: list[int] = []
+        groups: list[list[int]] = []
+        for row in range(height):
+            key = tuple(_distinct_key(column.get(row)) for column in keys)
+            group = numbers.setdefault(key, len(groups))
+            if group == len(groups):
+                groups.append([])
+            groups[group].append(row)
+            group_ids.append(group)
+        return cls(tuple(group_ids), tuple(map(tuple, groups)))
+
+    @property
+    def height(self) -> int:
+        return len(self.group_ids)
+
+    @property
+    def first_rows(self) -> tuple[int, ...]:
+        return tuple(rows[0] for rows in self.groups)
+
+    def broadcast(self, reduced: Column) -> Column:
+        """Repeat each group's value at the group's input rows."""
+        return reduced.take(self.group_ids)
 
 
-def hash_aggregate(
-    keys: dict[str, Column], operands: dict[str, tuple[_AggregateOp, Column]], height: int
+def _fold(state: _Accumulator, column: Column, rows: Sequence[int]) -> _Scalar:
+    for row in rows:
+        state.update(column.get(row))
+    return state.finish()
+
+
+def reduce_groups(
+    operands: Mapping[str, tuple[_AggregateOp, Column]], partition: Partition
 ) -> dict[str, Column]:
-    reductions = [_reduction(op, column.dtype) for op, column in operands.values()]
-    inputs = [column for _, column in operands.values()]
-    first_rows: list[int] = []
-    states: list[list[_Accumulator]] = []
+    """Feed each group's operand rows to a fresh accumulator, one output row per group."""
+    reductions = {name: _reduction(op, column.dtype) for name, (op, column) in operands.items()}
+    result = {}
     with localcontext(_WELFORD_CONTEXT):
-        for row, group in enumerate(group_ids(tuple(keys.values()), height)):
-            if group == len(states):
-                first_rows.append(row)
-                states.append([factory() for _, factory in reductions])
-            for state, column in zip(states[group], inputs, strict=True):
-                state.update(column.get(row))
-
-        result = {name: column.take(first_rows) for name, column in keys.items()}
-        for index, (name, (dtype, _)) in enumerate(zip(operands, reductions, strict=True)):
-            result[name] = Column((group_states[index].finish() for group_states in states), dtype)
+        for name, (dtype, factory) in reductions.items():
+            column = operands[name][1]
+            result[name] = Column(
+                (_fold(factory(), column, rows) for rows in partition.groups), dtype
+            )
     return result

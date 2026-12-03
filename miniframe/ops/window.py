@@ -1,24 +1,17 @@
 """Height-preserving operations on nullable columns."""
 
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from decimal import localcontext
 from math import inf, isfinite, isnan, nan
 from typing import Literal, cast
 
 from ..column import Column, _Scalar
 from ..dtype import Boolean, Float64, Int64
-from ..errors import SchemaError, ShapeError
-from ..kernels.aggregate import (
-    _WELFORD_CONTEXT,
-    _AggregateOp,
-    _distinct_key,
-    _float_order,
-    _FloatTotal,
-)
+from ..errors import SchemaError
+from ..kernels.aggregate import _distinct_key, _float_order, _FloatTotal
 from ..kernels.arithmetic import _checked_int64
-from .groupby import _reduction, group_ids
+from .groupby import _reduction
 from .join import _gather
 from .sort import argsort
 
@@ -188,19 +181,3 @@ def shift(column: Column, n: int) -> Column:
     validate_shift(n)
     length = len(column)
     return _gather(column, [i - n if 0 <= i - n < length else None for i in range(length)])
-
-
-def over(column: Column, op: _AggregateOp, keys: Sequence[Column]) -> Column:
-    if not keys or any(len(key) != len(column) for key in keys):
-        raise ShapeError("over requires grouping keys of the operand height")
-    dtype, factory = _reduction(op, column.dtype)
-    states = []
-    indices = []
-    with localcontext(_WELFORD_CONTEXT):
-        for row, group in enumerate(group_ids(keys, len(column))):
-            if group == len(states):
-                states.append(factory())
-            states[group].update(column.get(row))
-            indices.append(group)
-        reduced = Column((state.finish() for state in states), dtype)
-    return reduced.take(indices)

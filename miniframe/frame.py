@@ -4,10 +4,10 @@ from typing import Self
 from .column import Column, _Scalar
 from .dtype import Boolean, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
-from .eval import broadcast_scalar, evaluate_expr
-from .expr import Expr, Scalar, _Aggregate, _AggregateOp, _Alias, _name, col, output_name
+from .eval import broadcast_scalar, evaluate_expr, evaluate_grouped
+from .expr import Expr, Scalar, _Aggregate, _name, col, output_name, root_aggregation
 from .kernels.aggregate import _distinct_indices
-from .ops.groupby import hash_aggregate
+from .ops.groupby import Partition
 from .ops.join import JoinMode, KeyNames, join_columns
 from .ops.sort import argsort
 from .series import Series, _infer_column
@@ -305,20 +305,23 @@ class GroupBy:
     def agg(self, *exprs: Expr) -> DataFrame:
         """Reduce each group in first-occurrence order.
 
-        Aggregate operands are evaluated on the full input, including nested reductions.
+        Every expression must have an aggregate at its root, ignoring aliases. It is
+        evaluated on its group's rows only, including nested reductions and windows, where
+        a nested reduction is repeated on every row of the group. Nested over is rejected.
         """
         keys = self._frame._project(self._keys)
-        operands: dict[str, tuple[_AggregateOp, Column]] = {}
+        reductions: dict[str, _Aggregate] = {}
         for expr in exprs:
             if not isinstance(expr, Expr):
                 raise TypeError("expected an aggregate expression")
             name = output_name(expr)
-            while isinstance(expr, _Alias):
-                expr = expr.operand
-            if not isinstance(expr, _Aggregate):
+            root = root_aggregation(expr)
+            if root is None:
                 raise ShapeError("expected an aggregate at the root of the expression")
-            if name in keys or name in operands:
+            if name in keys or name in reductions:
                 raise SchemaError(f"duplicate output name: {name!r}")
-            operands[name] = expr.op, self._frame._evaluate(expr.operand)
-        columns = hash_aggregate(keys, operands, self._frame.height)
-        return DataFrame._from_columns(columns, len(next(iter(columns.values()))))
+            reductions[name] = root
+        partition = Partition.from_keys(tuple(keys.values()), self._frame.height)
+        columns = {name: column.take(partition.first_rows) for name, column in keys.items()}
+        columns |= evaluate_grouped(reductions, self._frame._columns, partition)
+        return DataFrame._from_columns(columns, len(partition.groups))

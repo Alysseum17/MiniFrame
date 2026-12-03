@@ -18,8 +18,8 @@ from miniframe.expr import (
     _Fill,
     _Literal,
     _Unary,
-    is_root_aggregation,
     output_name,
+    root_aggregation,
 )
 
 
@@ -175,11 +175,11 @@ def test_reduction_metadata(op: str) -> None:
     assert isinstance(result, _Aggregate)
     assert result.op == op
     assert result.operand is source
-    assert is_root_aggregation(result)
-    assert is_root_aggregation(result.alias("x").alias("y"))
-    assert not is_root_aggregation(result + 1)
-    assert not is_root_aggregation(result.cast(Float64))
-    assert not is_root_aggregation(source.alias("x"))
+    assert root_aggregation(result) is result
+    assert root_aggregation(result.alias("x").alias("y")) is result
+    assert root_aggregation(result + 1) is None
+    assert root_aggregation(result.cast(Float64)) is None
+    assert root_aggregation(source.alias("x")) is None
 
 
 def test_immutable_nodes_and_ambiguous_truth() -> None:

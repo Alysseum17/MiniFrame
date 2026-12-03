@@ -1,5 +1,6 @@
-"""Immutable expression syntax and output metadata."""
+"""Immutable expression syntax, structural traversal, and output metadata."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -207,11 +208,13 @@ class Expr:
         return _Shift(self, n)
 
     def over(self, *keys: str | Expr) -> Expr:
-        """Compute a root reduction per key and broadcast it to the group's input rows."""
-        root = self
-        while isinstance(root, _Alias):
-            root = root.operand
-        if not isinstance(root, _Aggregate):
+        """Compute a root reduction per key and broadcast it to the group's input rows.
+
+        The reduction sees only its group's rows, exactly as in GroupBy.agg. Its operand
+        cannot contain over, and the keys cannot contain an aggregation or over.
+        """
+        root = root_aggregation(self)
+        if root is None:
             raise ShapeError("over requires a root aggregation")
         if not keys:
             raise ValueError("over requires at least one grouping key")
@@ -301,6 +304,9 @@ class _Over(Expr):
     keys: tuple[Expr, ...]
 
 
+_ROW_LOCAL = (_ColumnRef, _Literal, _Alias, _Binary, _Unary, _Fill, _Cast)
+
+
 def _name(name: str) -> str:
     if type(name) is not str:
         raise SchemaError("column name must be a string")
@@ -321,15 +327,12 @@ def _as_expr(value: _Operand) -> Expr:
     return value if isinstance(value, Expr) else lit(value)
 
 
-def _first_column(expr: Expr) -> str | None:
+def _children(expr: Expr) -> tuple[Expr, ...]:
     match expr:
-        case _ColumnRef(name):
-            return name
-        case _Literal():
-            return None
+        case _ColumnRef() | _Literal():
+            return ()
         case _Binary(_, left, right):
-            first = _first_column(left)
-            return _first_column(right) if first is None else first
+            return left, right
         case (
             _Unary()
             | _Fill()
@@ -341,27 +344,51 @@ def _first_column(expr: Expr) -> str | None:
             | _Rank()
             | _Shift()
         ):
-            return _first_column(expr.operand)
+            return (expr.operand,)
         case _Over(operand, keys):
-            for child in (operand, *keys):
-                name = _first_column(child)
-                if name is not None:
-                    return name
-            return None
+            return operand, *keys
         case _:
             raise TypeError("expected an expression built with col() or lit()")
+
+
+def walk(expr: Expr) -> Iterator[Expr]:
+    """Yield the tree in preorder, following operands from left to right."""
+    pending = [expr]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(reversed(_children(node)))
 
 
 def output_name(expr: Expr) -> str:
     """Use the outer alias, first source name in operand order, or 'literal'."""
     if isinstance(expr, _Alias):
         return expr.name
-    name = _first_column(expr)
-    return "literal" if name is None else name
+    return next((node.name for node in walk(expr) if isinstance(node, _ColumnRef)), "literal")
 
 
-def is_root_aggregation(expr: Expr) -> bool:
-    """Whether evaluation ends in a reduction, ignoring surrounding aliases."""
+def root_aggregation(expr: Expr) -> _Aggregate | None:
+    """Return the reduction an expression ends in, looking through surrounding aliases."""
     while isinstance(expr, _Alias):
         expr = expr.operand
-    return isinstance(expr, _Aggregate)
+    return expr if isinstance(expr, _Aggregate) else None
+
+
+def is_row_local(expr: Expr) -> bool:
+    """Whether every output row depends only on the same input row.
+
+    Only node kinds known to be row-local qualify, so an unfamiliar node never does.
+    """
+    return all(isinstance(node, _ROW_LOCAL) for node in walk(expr))
+
+
+def contains_over(expr: Expr) -> bool:
+    return any(isinstance(node, _Over) for node in walk(expr))
+
+
+def contains_group_context(expr: Expr) -> bool:
+    return any(isinstance(node, (_Aggregate, _Over)) for node in walk(expr))
+
+
+def referenced_columns(expr: Expr) -> set[str]:
+    return {node.name for node in walk(expr) if isinstance(node, _ColumnRef)}

@@ -1,7 +1,7 @@
 """Internal expression execution over a mapping of equal-height columns."""
 
 from array import array
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from itertools import repeat
 from typing import cast
 
@@ -28,10 +28,15 @@ from .expr import (
     _Rolling,
     _Shift,
     _Unary,
+    contains_group_context,
+    contains_over,
+    is_row_local,
+    referenced_columns,
 )
 from .kernels import aggregate, arithmetic, compare, logic
 from .kernels.cast import cast_column
 from .ops import window
+from .ops.groupby import Partition, reduce_groups
 
 type Value = Column | Scalar
 
@@ -178,9 +183,7 @@ def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> 
         if len(column) != height:
             raise ShapeError(f"column {name!r} has length {len(column)}, expected {height}")
 
-    def visit(node: Expr, in_partition: bool = False) -> Value:
-        if in_partition and isinstance(node, (_Aggregate, _Over)):
-            raise ShapeError("nested aggregation or over inside a grouped window")
+    def visit(node: Expr) -> Value:
         match node:
             case _ColumnRef(name):
                 if name not in columns:
@@ -189,30 +192,80 @@ def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> 
             case _Literal(scalar):
                 return scalar
             case _Alias(operand, _):
-                return visit(operand, in_partition)
+                return visit(operand)
             case _Binary(op, left, right):
-                return _binary(op, visit(left, in_partition), visit(right, in_partition), height)
+                return _binary(op, visit(left), visit(right), height)
             case _Rolling(op, operand, size, minimum):
-                return window.rolling(
-                    _as_column(visit(operand, in_partition), height), op, size, minimum
-                )
+                return window.rolling(_as_column(visit(operand), height), op, size, minimum)
             case _Cumulative(op, operand):
-                return window.cumulative(_as_column(visit(operand, in_partition), height), op)
+                return window.cumulative(_as_column(visit(operand), height), op)
             case _Rank(operand, method, descending):
-                return window.rank(
-                    _as_column(visit(operand, in_partition), height), method, descending
-                )
+                return window.rank(_as_column(visit(operand), height), method, descending)
             case _Shift(operand, n):
-                return window.shift(_as_column(visit(operand, in_partition), height), n)
+                return window.shift(_as_column(visit(operand), height), n)
             case _Over(reduction, keys):
-                partitions = tuple(_as_column(visit(key, True), height) for key in keys)
-                source = _as_column(visit(reduction.operand, True), height)
-                return window.over(source, reduction.op, partitions)
+                if any(map(contains_group_context, keys)):
+                    raise ShapeError("over keys cannot contain an aggregation or over")
+                partition = Partition.from_keys(
+                    tuple(_as_column(visit(key), height) for key in keys), height
+                )
+                [reduced] = evaluate_grouped({"over": reduction}, columns, partition).values()
+                return partition.broadcast(reduced)
             case _Aggregate(op, operand):
-                return _reduce(op, visit(operand, in_partition), height)
+                return _reduce(op, visit(operand), height)
             case _Unary() | _Fill() | _Cast():
-                return _elementwise(node, visit(node.operand, in_partition))
+                return _elementwise(node, visit(node.operand))
             case _:
                 raise TypeError("expected an expression built with col() or lit()")
 
     return visit(expr)
+
+
+def _reduce_within_groups(
+    reductions: Mapping[str, _Aggregate], columns: Mapping[str, Column], partition: Partition
+) -> dict[str, Column]:
+    """Evaluate whole aggregate expressions on the gathered rows of each group."""
+    if not reductions:
+        return {}
+    names = set().union(*map(referenced_columns, reductions.values()))
+    source = {name: column for name, column in columns.items() if name in names}
+
+    def reduce(rows: Sequence[int]) -> list[Scalar]:
+        group = {name: column.take(rows) for name, column in source.items()}
+        return [
+            cast(Scalar, evaluate_expr(reduction, group, height=len(rows)))
+            for reduction in reductions.values()
+        ]
+
+    results = [reduce(rows) for rows in partition.groups]
+    schema = results[0] if results else reduce(())
+    return {
+        name: Column((scalars[i].value for scalars in results), cast(DType, schema[i].dtype))
+        for i, name in enumerate(reductions)
+    }
+
+
+def evaluate_grouped(
+    reductions: Mapping[str, _Aggregate], columns: Mapping[str, Column], partition: Partition
+) -> dict[str, Column]:
+    """Reduce every expression within each group, with one output row per group.
+
+    A row-local operand has the same value in any context, so it is evaluated once over
+    the whole frame and fed to the group accumulators. Any other operand depends on its
+    neighbours, so the aggregate is evaluated on the rows of one group at a time. With no
+    groups it is evaluated once on zero rows to validate it and determine its dtype.
+    """
+    if any(contains_over(reduction) for reduction in reductions.values()):
+        raise ShapeError("over cannot be nested inside a grouped aggregate")
+    local: dict[str, tuple[_AggregateOp, Column]] = {}
+    contextual: dict[str, _Aggregate] = {}
+    for name, reduction in reductions.items():
+        if is_row_local(reduction.operand):
+            operand = evaluate_expr(reduction.operand, columns, height=partition.height)
+            local[name] = reduction.op, _as_column(operand, partition.height)
+        else:
+            contextual[name] = reduction
+    results = reduce_groups(local, partition) | _reduce_within_groups(
+        contextual, columns, partition
+    )
+    return {name: results[name] for name in reductions}
