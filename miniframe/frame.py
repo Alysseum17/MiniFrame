@@ -10,7 +10,7 @@ from .kernels.aggregate import _distinct_indices
 from .ops.groupby import Partition
 from .ops.join import JoinMode, KeyNames, join_columns
 from .ops.sort import argsort
-from .series import Series, _infer_column
+from .series import Series, _build_column
 
 
 def _sequence(value: object) -> None:
@@ -23,6 +23,9 @@ class DataFrame:
 
     Schema entries override inference for named inputs. With no inputs the schema
     creates typed empty columns in schema order.
+
+    Each input follows the Series rules: an ordered iterable of cells, never a set, text, bytes
+    or a scalar.
     """
 
     __slots__ = ("_columns", "_height")
@@ -52,9 +55,7 @@ class DataFrame:
         columns = {}
         for name, values in data.items():
             _name(name)
-            columns[name] = (
-                Column(values, schema[name]) if name in schema else _infer_column(values)
-            )
+            columns[name] = _build_column(values, schema.get(name))
         self._set_columns(columns)
 
     def _set_columns(self, columns: dict[str, Column]) -> None:

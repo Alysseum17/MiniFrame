@@ -1,4 +1,5 @@
-from collections.abc import Callable, Iterator
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from math import copysign, isnan, nan
 
 import polars as pl
@@ -10,7 +11,9 @@ from miniframe import (
     Boolean,
     Categorical,
     ColumnNotFoundError,
+    ComputeError,
     DataFrame,
+    DType,
     Float64,
     Int64,
     SchemaError,
@@ -21,6 +24,7 @@ from miniframe import (
     lit,
 )
 from miniframe.column import Column
+from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.eval import evaluate_expr
 
 
@@ -337,3 +341,206 @@ def test_unique_all_columns_and_boolean_filter() -> None:
     assert df.unique().rows() == [(18, True), (22, None), (None, True), (16, True), (22, False)]
     assert df.filter((col("age") >= 18) & col("active")).rows() == [(18, True), (18, True)]
     assert df.filter(lit(False)).columns == ["age", "active"]
+
+
+type Build = Callable[[object, DType | None], Series]
+
+
+def build_series(values: object, dtype: DType | None = None) -> Series:
+    return Series("a", values, dtype)
+
+
+def build_frame_column(values: object, dtype: DType | None = None) -> Series:
+    return DataFrame({"a": values}, schema=None if dtype is None else {"a": dtype})["a"]
+
+
+CONSTRUCTORS = pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(build_frame_column, id="DataFrame"),
+        pytest.param(build_series, id="Series"),
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param({"x", "y", "z"}, id="set"),
+        pytest.param("abc", id="str"),
+        pytest.param(b"ab", id="bytes"),
+    ],
+)
+@pytest.mark.parametrize(
+    "construct",
+    [
+        pytest.param(lambda values: DataFrame({"a": values}), id="DataFrame"),
+        pytest.param(lambda values: Series("a", values), id="Series"),
+    ],
+)
+def test_h5_constructors_reject_unordered_or_text_values(
+    construct: Callable[[object], object], values: object
+) -> None:
+    with pytest.raises(TypeError, match="^expected a sequence$"):
+        construct(values)
+
+
+class TextSubclass(str):
+    pass
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize(
+    ("values", "dtype"),
+    [
+        pytest.param({1, 2}, Int64, id="set"),
+        pytest.param(set(), Int64, id="empty-set"),
+        pytest.param(frozenset({1, 2}), Int64, id="frozenset"),
+        pytest.param(frozenset(), Int64, id="empty-frozenset"),
+        pytest.param("abc", String, id="str"),
+        pytest.param("abc", Categorical, id="str-as-categories"),
+        pytest.param("", String, id="empty-str"),
+        pytest.param(TextSubclass("abc"), String, id="str-subclass"),
+        pytest.param(b"ab", Int64, id="bytes"),
+        pytest.param(b"", Int64, id="empty-bytes"),
+        pytest.param(bytearray(b"ab"), Int64, id="bytearray"),
+        pytest.param(bytearray(), Int64, id="empty-bytearray"),
+        pytest.param(5, Int64, id="int"),
+        pytest.param(1.5, Float64, id="float"),
+        pytest.param(True, Boolean, id="bool"),
+        pytest.param(None, Int64, id="none"),
+        pytest.param(object(), Int64, id="object"),
+    ],
+)
+@pytest.mark.parametrize("explicit", [False, True], ids=["inferred", "explicit"])
+def test_constructors_reject_scalar_and_unordered_values(
+    build: Build, values: object, dtype: DType, explicit: bool
+) -> None:
+    with pytest.raises(TypeError, match="^expected a sequence$"):
+        build(values, dtype if explicit else None)
+
+
+def test_frame_rejects_an_invalid_column_after_a_valid_one() -> None:
+    valid = [1, 2]
+    with pytest.raises(TypeError, match="^expected a sequence$"):
+        DataFrame({"a": valid, "b": {1, 2}})
+    assert valid == [1, 2]
+
+
+class IndexedOnly:
+    def __getitem__(self, index: int) -> int | None:
+        return (3, None, 1)[index]
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(list, id="list"),
+        pytest.param(tuple, id="tuple"),
+        pytest.param(deque, id="deque"),
+        pytest.param(iter, id="iterator"),
+        pytest.param(lambda values: (value for value in values), id="generator"),
+        pytest.param(lambda values: map(lambda value: value, values), id="map"),
+        pytest.param(lambda values: dict(enumerate(values)).values(), id="dict-values"),
+        pytest.param(lambda values: IndexedOnly(), id="indexed-only"),
+    ],
+)
+@pytest.mark.parametrize("dtype", [None, Int64], ids=["inferred", "explicit"])
+def test_constructors_keep_the_order_of_accepted_inputs(
+    build: Build, make: Callable[[list[int | None]], Iterable[object]], dtype: DType | None
+) -> None:
+    result = build(make([3, None, 1]), dtype)
+    assert result.dtype is Int64
+    assert result.null_count == 1
+    assert result.to_list() == [3, None, 1]
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize("dtype", [None, Int64], ids=["inferred", "explicit"])
+def test_constructors_consume_one_shot_iterators_once(build: Build, dtype: DType | None) -> None:
+    produced = []
+
+    def values() -> Iterator[int | None]:
+        for value in (None, 2, None, 1):
+            produced.append(value)
+            yield value
+
+    source = values()
+    assert build(source, dtype).to_list() == [None, 2, None, 1]
+    assert produced == [None, 2, None, 1]
+    assert next(source, "exhausted") == "exhausted"
+
+
+@CONSTRUCTORS
+def test_constructors_iterate_a_single_pass_iterable_once(build: Build) -> None:
+    source = SinglePass()
+    assert build(source, Int64).to_list() == [None, 2]
+    assert source.calls == 1
+
+
+@CONSTRUCTORS
+def test_constructors_propagate_errors_from_generators(build: Build) -> None:
+    def values() -> Iterator[int]:
+        yield 1
+        raise TypeError("broken source")
+
+    with pytest.raises(TypeError, match="^broken source$"):
+        build(values(), Int64)
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize("make", [list, tuple, iter], ids=["list", "tuple", "iterator"])
+@pytest.mark.parametrize("dtype", [Int64, Float64, Boolean, String, Categorical], ids=str)
+def test_constructors_accept_empty_inputs_with_a_dtype(
+    build: Build, make: Callable[[list[object]], Iterable[object]], dtype: DType
+) -> None:
+    result = build(make([]), dtype)
+    assert result.dtype is dtype
+    assert result.to_list() == []
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize("values", [["abc"], ["abc", None, ""], ["Київ", "b"]])
+@pytest.mark.parametrize("dtype", [None, String, Categorical], ids=["inferred", "string", "cat"])
+def test_constructors_accept_text_cells(
+    build: Build, values: list[str | None], dtype: DType | None
+) -> None:
+    original = values.copy()
+    result = build(values, dtype)
+    assert result.dtype is (String if dtype is None else dtype)
+    assert result.to_list() == original
+    assert values == original
+    result._column.check_invariants()
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize(
+    ("cell", "type_name"),
+    [
+        pytest.param({1}, "set", id="set"),
+        pytest.param(b"ab", "bytes", id="bytes"),
+        pytest.param([1], "list", id="list"),
+        pytest.param(1j, "complex", id="complex"),
+    ],
+)
+def test_constructors_reject_unsupported_cell_types(
+    build: Build, cell: object, type_name: str
+) -> None:
+    with pytest.raises(SchemaError, match=f"^cannot infer dtype from {type_name}$"):
+        build([None, cell], None)
+    with pytest.raises(SchemaError, match=f"^Int64 cannot store {type_name} at position 1$"):
+        build([1, cell], None)
+    with pytest.raises(SchemaError, match=f"^String cannot store {type_name} at position 1$"):
+        build([None, cell], String)
+
+
+@pytest.mark.parametrize("overflow", [INT64_MIN - 1, INT64_MAX + 1], ids=["below", "above"])
+@pytest.mark.parametrize("schema", [None, {"a": Int64}], ids=["inferred", "explicit"])
+def test_frame_rejects_int64_overflow(overflow: int, schema: dict[str, DType] | None) -> None:
+    values = [None, INT64_MIN, INT64_MAX, overflow]
+    original = values.copy()
+    with pytest.raises(ComputeError, match="^Int64 overflow at position 3$"):
+        DataFrame({"a": values}, schema=schema)
+    assert values == original
+    assert DataFrame({"a": values[:3]}, schema=schema)["a"].to_list() == original[:3]

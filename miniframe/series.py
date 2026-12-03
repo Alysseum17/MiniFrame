@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from itertools import chain, repeat
 from math import isnan
 from typing import Self
@@ -12,8 +12,7 @@ from .kernels.cast import cast_column
 from .ops.sort import argsort
 
 
-def _infer_column(values: Iterable[object]) -> Column:
-    iterator = iter(values)
+def _infer_column(iterator: Iterator[object]) -> Column:
     for leading_nulls, value in enumerate(iterator):
         if value is None:
             continue
@@ -22,6 +21,17 @@ def _infer_column(values: Iterable[object]) -> Column:
             raise SchemaError(f"cannot infer dtype from {type(value).__name__}")
         return Column(chain(repeat(None, leading_nulls), (value,), iterator), dtype)
     raise SchemaError("empty or all-null Series requires an explicit dtype")
+
+
+def _build_column(values: Iterable[object], dtype: DType | None) -> Column:
+    """Build a column from an ordered iterable of cells, inferring an omitted dtype."""
+    if isinstance(values, (set, frozenset, str, bytes, bytearray)):
+        raise TypeError("expected a sequence")
+    try:
+        iterator = iter(values)
+    except TypeError as error:
+        raise TypeError("expected a sequence") from error
+    return _infer_column(iterator) if dtype is None else Column(iterator, dtype)
 
 
 def _operand[T](value: Series | T) -> Column | T:
@@ -33,6 +43,9 @@ class Series:
 
     Without an explicit dtype, the first non-null built-in int, float, bool, or str
     determines the dtype. All remaining non-null values must have that same type.
+
+    Values may be any ordered iterable, including a one-shot iterator. Sets, text, bytes and
+    non-iterable scalars raise TypeError.
     """
 
     __slots__ = ("_name", "_column")
@@ -40,7 +53,7 @@ class Series:
     def __init__(self, name: str, values: Iterable[object], dtype: DType | None = None) -> None:
         if not isinstance(name, str):
             raise SchemaError("Series name must be a string")
-        self._column = _infer_column(values) if dtype is None else Column(values, dtype)
+        self._column = _build_column(values, dtype)
         self._name = name
 
     @classmethod

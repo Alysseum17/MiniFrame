@@ -31,13 +31,13 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 46 |
+| DONE | 48 |
 | PARTIAL | 10 |
-| Outstanding (TODO and IN PROGRESS) | 124 |
+| Outstanding (TODO and IN PROGRESS) | 122 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
-| Current algorithmic core, local estimate | 2,299 |
-| Remaining deficit to 3,000, local estimate | 701 |
+| Current algorithmic core, local estimate | 2,297 |
+| Remaining deficit to 3,000, local estimate | 703 |
 
 Items by priority: P0 defect 5, P1 required 100, P1 selected extension 11, P2 recommended 63, P3 optional 1, P4 alternative 2.
 
@@ -165,7 +165,7 @@ The standalone Float64 total scans were 31–35% slower. The shared state handle
 
 ### Patch 03 validation
 
-Patch 03 builds on `f3350aa` and awaits manual review. All five supported dtypes can be ordered within their existing comparison compatibility groups. The comparison kernel and ReductionSpec use the existing algorithms for Boolean, with no separate Boolean ordering branch.
+Patch 03 was committed as `ff7a815` on top of `f3350aa`. All five supported dtypes can be ordered within their existing comparison compatibility groups. The comparison kernel and ReductionSpec use the existing algorithms for Boolean, with no separate Boolean ordering branch.
 
 | Command or check | Result |
 |---|---|
@@ -179,6 +179,20 @@ Patch 03 builds on `f3350aa` and awaits manual review. All five supported dtypes
 
 The unchanged Appendix A classification applied to 2,546 production code lines measured by cloc 2.10 gives a local estimate of 2,299 core lines, five fewer than Patch 02.
 
+### Patch 04 validation
+
+Patch 04 builds on `ff7a815` and awaits manual review. `Series` and `DataFrame` build columns through one `series._build_column`, which rejects sets, text, bytes and non-iterable values.
+
+| Command or check | Result |
+|---|---|
+| `uv run ruff check .` | passed |
+| `uv run ruff format --check .` | 56 files already formatted |
+| `uv run pytest -q` | 1,637 passed |
+| `uv run pytest -q tests/test_frame.py -k h5` | 6 passed. The same six cases failed on `ff7a815`. |
+| `git diff --check` | passed |
+
+No CI-profile, coverage, mutation or benchmark run was made. cloc 2.10 counts 257 code lines in `frame.py`, two fewer than Patch 03. `series.py` stays outside the core.
+
 ## Findings
 
 ### Confirmed bugs
@@ -188,8 +202,8 @@ The unchanged Appendix A classification applied to 2,546 production code lines m
 | BUG-01 | §13 Bug 1, §4.A, H1 | Evaluate non-row-local operands of `GroupBy.agg` and `Expr.over` inside the group. Implemented by ARC-01 to ARC-06. | P0 defect | DONE | `ops/groupby.py` (`Partition`, `reduce_groups`), `eval.py` (`evaluate_grouped`). Tests `test_h1_nested_reduction_inside_agg_is_computed_per_group`, `test_h1_window_inside_agg_restarts_in_each_group` (`test_groupby.py`), `test_h1_window_inside_over_restarts_in_each_group` (`test_window.py`): all three fail on `c74832d` code and pass now. | `a20e240` |
 | BUG-02 | §13 Bug 2, H3, §7 | `write_mf` must give a new file the umask default mode and keep the mode of an existing file. Add H3. | P0 defect | TODO | — | — |
 | BUG-03 | §13 Bug 3, H2, §4.B | Choose one Int64 overflow rule for every sum, write it in design 8.5 and 10.2, implement it once, add H2. Needs PP-2, PP-3, ORC-01. | P0 defect | DONE | Design 8.5 and 10.2. Exact Int64 sum checks only emitted results. H2 fails 2 of 6 orders on `a20e240` and passes all 6 on Patch 02. PP-2, PP-3, and both final-check and prefix-check faults exercised. | `f3350aa` |
-| BUG-04 | §13 Bug 4, H4 | Decide in design 5.2 whether Booleans are ordered. Let one function decide orderable dtypes for `min`, `max`, `cum_*`, `rolling_*`, comparisons, `sort` and `rank`. Add H4 and update the twelve test items that assert rejection. | P0 defect | DONE | Design 5.2 and 8.5 define `False < True`. Comparisons retain the existing mixed-dtype rules and extrema admit every supported dtype through ReductionSpec. All eight H4 cases fail on `f3350aa` and pass with Patch 03. Boolean extrema, ordering comparisons, sort and rank stability, and numeric rejection are covered. | pending |
-| BUG-05 | §13 Bug 5, H5, §10 | Reject `set`, `str` and `bytes` columns in `DataFrame` and `Series` with `TypeError`. State accepted containers in design 4.6. Add H5, one negative test per constructor and input kind. | P0 defect | TODO | — | — |
+| BUG-04 | §13 Bug 4, H4 | Decide in design 5.2 whether Booleans are ordered. Let one function decide orderable dtypes for `min`, `max`, `cum_*`, `rolling_*`, comparisons, `sort` and `rank`. Add H4 and update the twelve test items that assert rejection. | P0 defect | DONE | Design 5.2 and 8.5 define `False < True`. Comparisons retain the existing mixed-dtype rules and extrema admit every supported dtype through ReductionSpec. All eight H4 cases fail on `f3350aa` and pass with Patch 03. Boolean extrema, ordering comparisons, sort and rank stability, and numeric rejection are covered. | `ff7a815` |
+| BUG-05 | §13 Bug 5, H5, §10 | Reject `set`, `str` and `bytes` columns in `DataFrame` and `Series` with `TypeError`. State accepted containers in design 4.6. Add H5, one negative test per constructor and input kind. | P0 defect | DONE | Design 4.4 and 4.6. `series._build_column` serves both constructors. `test_h5_constructors_reject_unordered_or_text_values`: all six cases fail on `ff7a815` and pass now. `test_constructors_reject_scalar_and_unordered_values` covers each input kind per constructor with the exact message. Ordered iterables, one-shot iterators, empty inputs and text cells are covered as accepted inputs. Tests in `test_frame.py`. | pending |
 
 ### Architecture cluster A: grouped evaluation context
 
@@ -292,7 +306,7 @@ Each item needs the same answer in the design document, code, tests and register
 |---|---|---|---|---|---|---|
 | PP-1 | §8 PP1, §4.A | Evaluation contexts agree: `agg` equals evaluation on the group's rows, `over` equals `agg` mapped back. | P1 required | DONE | `tests/test_grouped_context.py`: `test_evaluation_contexts_agree` (row-local and cross-row) with independent group selection. Cross-row fails on `c74832d`. Passes with dev (100), ci (500) and an ad hoc 2,500-example run. In a 2,000-example sample 92% of cases had several groups, 84% were interleaved, and old whole-frame evaluation differed in 47% of cross-row cases. | `a20e240` |
 | PP-2 | §8 PP2 | Integer sums do not depend on row order in any context, with values near 2^62. | P1 required | DONE | `test_pp2_permutation_invariance` covers Series, select, agg, aggregated over, and full-width rolling. It uses exact Python sums, boundary and cancellation generators, and explicit positive/negative cases. Rolling emits only when all valid observations are present. | `f3350aa` |
-| PP-3 | §8 PP3 | One reduction gives one result in six contexts. | P1 required | DONE | In Patch 02 (`f3350aa`), `test_pp3_reduction_contract` covers 11 operations across 5 dtypes and 4 core contexts, plus only the applicable cumulative and rolling operations. Independent exact sums, fractions, statistics and window slices check values, types and errors under the CI profile. Patch 03 extends the model to expect Boolean extrema in all supported contexts. | pending |
+| PP-3 | §8 PP3 | One reduction gives one result in six contexts. | P1 required | DONE | In Patch 02 (`f3350aa`), `test_pp3_reduction_contract` covers 11 operations across 5 dtypes and 4 core contexts, plus only the applicable cumulative and rolling operations. Independent exact sums, fractions, statistics and window slices check values, types and errors under the CI profile. Patch 03 extends the model to expect Boolean extrema in all supported contexts. | `ff7a815` |
 | PP-4 | §8 PP4 | Trees over every row-local operator of design 4.5 agree bit for bit with a row model on special values. The focused PP-1 generator does not replace this. | P1 required | TODO | — | — |
 | PP-5 | §8 PP5, §7 | Fail every I/O call of `write_mf` in turn, including partial writes and full disk: destination unchanged, no temporary file, retry succeeds. See MF1-01. | P1 required | TODO | — | — |
 | PP-6 | §8 PP6, §10 | Every expression, including ill-typed ones, in every context ends in a result or a documented error. See FUZ-01. | P1 required | TODO | — | — |
@@ -342,7 +356,7 @@ One item per missing or partly covered operation in the section 10 matrix. All g
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| NEG-01 | §10 constructors | `DataFrame(...)`: Int64 overflow. The wrong-type cell is BUG-05. | P1 required | TODO | — | — |
+| NEG-01 | §10 constructors | `DataFrame(...)`: Int64 overflow. The wrong-type cell is BUG-05. | P1 required | DONE | Design 4.4 and 4.6. `series._build_column` serves both constructors. `test_h5_constructors_reject_unordered_or_text_values`: all six cases fail on `ff7a815` and pass now. `test_constructors_reject_scalar_and_unordered_values` covers each input kind per constructor with the exact message. Ordered iterables, one-shot iterators, empty inputs and text cells are covered as accepted inputs. Tests in `test_frame.py`. | pending |
 | NEG-02 | §10 | `df[name] = ...` raises `TypeError` on `DataFrame`. | P1 required | TODO | — | — |
 | NEG-03 | §10 filter | Unknown column. | P1 required | TODO | — | — |
 | NEG-04 | §10 filter | Int64 overflow. | P1 required | TODO | — | — |
@@ -492,7 +506,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,299 of 3,000 (701 remaining), down from Patch 02's 2,304. The instructor's historical baseline is 2,326. CSV, direct partitioned windows and LazyFrame are planned. | pending |
+| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,297 of 3,000 (703 remaining), two below Patch 03 (`ff7a815`, 2,299). The instructor's historical baseline is 2,326. CSV, direct partitioned windows and LazyFrame are planned. | pending |
 | LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | TODO | Applied to the current estimate. Verify at the final audit. | — |
 
 ### Final validation and audit
