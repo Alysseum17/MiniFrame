@@ -1,3 +1,4 @@
+import operator
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError
 from fractions import Fraction
@@ -252,13 +253,9 @@ def test_context_errors_and_types() -> None:
     x = col("x")
     df = DataFrame(schema={"x": Boolean})
     for expr in (
-        x.rolling_max(1),
-        x.rolling_min(1),
         x.rolling_sum(1),
         x.rolling_mean(1),
         x.cum_sum(),
-        x.cum_min(),
-        x.cum_max(),
         lit(None).shift(0),
     ):
         with pytest.raises(SchemaError):
@@ -356,28 +353,27 @@ def test_properties(dtype: DType, data: st.DataObject, size: int, offset: int) -
     minimum = data.draw(st.integers(0, size))
     df = DataFrame({"x": values, "id": range(len(values))}, schema={"x": dtype, "id": Int64})
     x = col("x")
-    if dtype is not Boolean:
-        ops = ("min", "max", "sum", "mean") if dtype.is_numeric else ("min", "max")
-        for op in ops:
+    ops = ("min", "max", "sum", "mean") if dtype.is_numeric else ("min", "max")
+    for op in ops:
+        check(
+            df,
+            getattr(x, "rolling_" + op)(size, minimum),
+            Float64 if op == "mean" else dtype,
+            [
+                reference(values[max(0, i - size + 1) : i + 1], op, minimum)
+                for i in range(len(values))
+            ],
+        )
+        if op != "mean":
             check(
                 df,
-                getattr(x, "rolling_" + op)(size, minimum),
-                Float64 if op == "mean" else dtype,
+                getattr(x, "cum_" + op)(),
+                dtype,
                 [
-                    reference(values[max(0, i - size + 1) : i + 1], op, minimum)
-                    for i in range(len(values))
+                    None if v is None else reference(values[: i + 1], op, 1)
+                    for i, v in enumerate(values)
                 ],
             )
-            if op != "mean":
-                check(
-                    df,
-                    getattr(x, "cum_" + op)(),
-                    dtype,
-                    [
-                        None if v is None else reference(values[: i + 1], op, 1)
-                        for i, v in enumerate(values)
-                    ],
-                )
     descending = data.draw(st.booleans())
     for method in METHODS:
         check(
@@ -504,3 +500,132 @@ def test_text_extrema_expire_in_logical_order(dtype: DType) -> None:
 def test_h1_window_inside_over_restarts_in_each_group() -> None:
     df = DataFrame({"k": ["x", "x", "y", "y"], "a": [1, 2, 10, 20]})
     assert df.select(col("a").shift(1).sum().over("k")).rows() == [(1,), (1,), (10,), (10,)]
+
+
+BOOLEAN_FRAME = {"k": [1, 1, 1, 1], "b": [True, None, False, True]}
+
+
+@pytest.mark.parametrize(
+    ("reduce", "position"),
+    [
+        pytest.param(lambda df: df["b"].max(), -1, id="series-max"),
+        pytest.param(lambda df: df["b"].min(), 0, id="series-min"),
+        pytest.param(lambda df: df.select(col("b").max()).rows()[0][0], -1, id="select-max"),
+        pytest.param(
+            lambda df: df.group_by("k").agg(col("b").min()).rows()[0][1], 0, id="group-by-min"
+        ),
+        pytest.param(
+            lambda df: df.select(col("b").max().over("k")).rows()[0][0], -1, id="over-max"
+        ),
+        pytest.param(lambda df: df.select(col("b").cum_max()).rows()[-1][0], -1, id="cum-max"),
+        pytest.param(
+            lambda df: df.select(col("b").rolling_min(4, 1)).rows()[-1][0], 0, id="rolling-min"
+        ),
+    ],
+)
+def test_h4_boolean_extrema_follow_the_sort_order(
+    reduce: Callable[[DataFrame], object], position: int
+) -> None:
+    df = DataFrame(BOOLEAN_FRAME)
+    ordered = [v for v in df["b"].sort().to_list() if v is not None]
+    assert ordered == [False, True, True]
+    assert reduce(df) is ordered[position]
+
+
+def test_h4_boolean_comparison_follows_the_sort_order() -> None:
+    check(DataFrame(BOOLEAN_FRAME), col("b") < lit(True), Boolean, [False, None, True, False])
+
+
+@pytest.mark.parametrize(
+    ("compare", "expected"),
+    [
+        pytest.param(operator.lt, [True, False, None, False, False], id="lt"),
+        pytest.param(operator.le, [True, False, None, True, True], id="le"),
+        pytest.param(operator.gt, [False, True, None, False, False], id="gt"),
+        pytest.param(operator.ge, [False, True, None, True, True], id="ge"),
+    ],
+)
+def test_boolean_ordering_comparisons(compare: Callable, expected: list[bool | None]) -> None:
+    df = DataFrame(
+        {"b": [False, True, None, True, False], "other": [True, False, True, True, False]}
+    )
+    result = compare(df["b"], df["other"])
+    assert result.dtype is Boolean
+    assert result.to_list() == expected
+    check(df, compare(col("b"), col("other")), Boolean, expected)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param([False, False], id="false-only"),
+        pytest.param([True, True], id="true-only"),
+        pytest.param([True, False, True], id="mixed"),
+        pytest.param([None, True, None, False, True], id="nullable"),
+        pytest.param([None, None], id="all-null"),
+        pytest.param([], id="empty"),
+    ],
+)
+@pytest.mark.parametrize("op", ["min", "max"])
+def test_boolean_extrema(values: list[bool | None], op: str) -> None:
+    df = DataFrame({"k": [1] * len(values), "b": values}, schema={"k": Int64, "b": Boolean})
+    b = col("b")
+    expr = getattr(b, op)()
+    expected = reference(values, op, 0)
+    assert getattr(df["b"], op)() is expected
+    check(df, expr, Boolean, [expected] * len(values))
+    check(df, expr.over("k"), Boolean, [expected] * len(values))
+    for aggregate in (expr, getattr(b.shift(0), op)()):
+        grouped = df.group_by("k").agg(aggregate)["b"]
+        assert grouped.dtype is Boolean
+        assert grouped.to_list() == ([expected] if values else [])
+    check(
+        df,
+        getattr(b, f"cum_{op}")(),
+        Boolean,
+        [None if v is None else reference(values[: i + 1], op, 0) for i, v in enumerate(values)],
+    )
+    check(
+        df,
+        getattr(b, f"rolling_{op}")(2, 1),
+        Boolean,
+        [reference(values[max(0, i - 1) : i + 1], op, 1) for i in range(len(values))],
+    )
+    assert df["b"].to_list() == values
+
+
+def test_boolean_sort_and_rank_preserve_tie_order_and_nulls() -> None:
+    df = DataFrame({"b": [True, None, False, True, False], "id": range(5)})
+    assert df.sort("b", nulls_last=True).rows() == [
+        (False, 2),
+        (False, 4),
+        (True, 0),
+        (True, 3),
+        (None, 1),
+    ]
+    check(df, col("b").rank("ordinal"), Int64, [3, None, 1, 4, 2])
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        pytest.param(lambda b: b + 1, "expected numeric dtype, got Boolean", id="add"),
+        pytest.param(lambda b: b - 1, "expected numeric dtype, got Boolean", id="subtract"),
+        pytest.param(lambda b: b * 1, "expected numeric dtype, got Boolean", id="multiply"),
+        pytest.param(lambda b: b / 1, "expected numeric dtype, got Boolean", id="divide"),
+        pytest.param(operator.neg, "expected numeric dtype, got Boolean", id="negate"),
+        pytest.param(lambda b: b.sum(), "sum requires a numeric operand, got Boolean", id="sum"),
+        pytest.param(lambda b: b.mean(), "mean requires a numeric operand, got Boolean", id="mean"),
+        pytest.param(lambda b: b.var(), "var requires a numeric operand, got Boolean", id="var"),
+        pytest.param(lambda b: b.std(), "std requires a numeric operand, got Boolean", id="std"),
+        pytest.param(lambda b: b < 1, "cannot compare Boolean with Int64", id="mixed-comparison"),
+    ],
+)
+def test_boolean_numeric_rejections_preserve_input(build: Callable, message: str) -> None:
+    df = DataFrame(BOOLEAN_FRAME)
+    series = df["b"]
+    for run in (lambda: build(series), lambda: df.select(build(col("b")))):
+        with pytest.raises(SchemaError, match=f"^{message}$"):
+            run()
+        assert df.equals(DataFrame(BOOLEAN_FRAME))
+        assert series.to_list() == BOOLEAN_FRAME["b"]

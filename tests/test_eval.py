@@ -307,7 +307,6 @@ def test_reject_invalid_context_even_for_literal(
         (col("a") | False, SchemaError),
         (~col("a"), SchemaError),
         (col("a") == lit(False), SchemaError),
-        (lit(False) < lit(True), SchemaError),
         (lit("x").mean(), SchemaError),
         (lit(None) - None, SchemaError),
         (-lit(None), SchemaError),
@@ -323,6 +322,11 @@ def test_invalid_computations(expr: Expr, error: type[Exception]) -> None:
     with pytest.raises(error):
         evaluate_expr(expr, columns, height=1)
     assert_column(columns["a"], Int64, [1])
+
+
+def test_boolean_literal_ordering_returns_boolean_scalar() -> None:
+    result = evaluate_expr(lit(False) < lit(True), {}, height=1)
+    assert result == Scalar(True, Boolean)
 
 
 @settings(derandomize=True, deadline=None)

@@ -1,4 +1,4 @@
-"""Nullable comparisons over numeric values, Unicode text, and Boolean equality."""
+"""Nullable comparisons over numeric values, Unicode text, and Booleans with False < True."""
 
 import operator
 from array import array
@@ -46,8 +46,6 @@ def _compare(left: _Operand, right: _Operand, op: Callable[[_Scalar, _Scalar], b
     a, b = _operand_dtype(left), _operand_dtype(right)
     if not (a is b or (a.is_numeric and b.is_numeric) or {a, b} == {String, Categorical}):
         raise SchemaError(f"cannot compare {a.value} with {b.value}")
-    if a is Boolean and op not in (operator.eq, operator.ne):
-        raise SchemaError("Boolean supports only equality and inequality")
 
     if isinstance(left, Column) and isinstance(right, Column):
         validity = left._validity & right._validity
@@ -71,20 +69,20 @@ def ne(left: _Operand, right: _Operand) -> Column:
 
 
 def lt(left: _Operand, right: _Operand) -> Column:
-    """Compare numeric or text operands using strict less-than."""
+    """Compare compatible operands using strict less-than."""
     return _compare(left, right, operator.lt)
 
 
 def le(left: _Operand, right: _Operand) -> Column:
-    """Compare numeric or text operands using less-than-or-equal."""
+    """Compare compatible operands using less-than-or-equal."""
     return _compare(left, right, operator.le)
 
 
 def gt(left: _Operand, right: _Operand) -> Column:
-    """Compare numeric or text operands using strict greater-than."""
+    """Compare compatible operands using strict greater-than."""
     return _compare(left, right, operator.gt)
 
 
 def ge(left: _Operand, right: _Operand) -> Column:
-    """Compare numeric or text operands using greater-than-or-equal."""
+    """Compare compatible operands using greater-than-or-equal."""
     return _compare(left, right, operator.ge)

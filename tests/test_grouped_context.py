@@ -311,9 +311,6 @@ INVALID = [
         id="mean",
     ),
     pytest.param(
-        col("b").shift(1).max(), SchemaError, "Boolean does not support ordering", id="max"
-    ),
-    pytest.param(
         col("b").shift(1).sum(),
         SchemaError,
         "sum requires a numeric operand, got Boolean",

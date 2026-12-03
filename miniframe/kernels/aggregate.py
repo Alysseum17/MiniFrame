@@ -8,7 +8,7 @@ from math import inf, isfinite, isnan, nan
 from typing import Literal, Protocol, cast
 
 from ..column import Column, _Scalar
-from ..dtype import Boolean, DType, Float64, Int64
+from ..dtype import DType, Float64, Int64
 from ..errors import SchemaError
 from .arithmetic import _checked_int64
 
@@ -252,7 +252,6 @@ def _fold(state: _Accumulator, values: Iterable[_Scalar]) -> _Scalar:
 
 _ALL_DTYPES = frozenset(DType)
 _NUMERIC_DTYPES = frozenset(dtype for dtype in DType if dtype.is_numeric)
-_ORDERED_DTYPES = _ALL_DTYPES - {Boolean}
 
 
 def _total(dtype: DType, *, mean: bool) -> _RemovableAccumulator:
@@ -280,8 +279,8 @@ def _column_values(column: Column) -> Iterator[_Scalar]:
 _REDUCTION_SPECS: dict[_AggregateOp, ReductionSpec] = {
     "sum": ReductionSpec(_NUMERIC_DTYPES, "input", lambda dtype: _total(dtype, mean=False)),
     "mean": ReductionSpec(_NUMERIC_DTYPES, Float64, lambda dtype: _total(dtype, mean=True)),
-    "min": ReductionSpec(_ORDERED_DTYPES, "input", lambda _: _Extreme(maximum=False)),
-    "max": ReductionSpec(_ORDERED_DTYPES, "input", lambda _: _Extreme(maximum=True)),
+    "min": ReductionSpec(_ALL_DTYPES, "input", lambda _: _Extreme(maximum=False)),
+    "max": ReductionSpec(_ALL_DTYPES, "input", lambda _: _Extreme(maximum=True)),
     "count": ReductionSpec(
         _ALL_DTYPES, Int64, lambda _: _Count(include_null=False), lambda c: len(c) - c.null_count
     ),
@@ -307,9 +306,7 @@ _REDUCTION_SPECS: dict[_AggregateOp, ReductionSpec] = {
 def reduction_spec(op: _AggregateOp, dtype: DType) -> ReductionSpec:
     spec = _REDUCTION_SPECS[op]
     if dtype not in spec.accepted:
-        if spec.accepted == _NUMERIC_DTYPES:
-            raise SchemaError(f"{op} requires a numeric operand, got {dtype.value}")
-        raise SchemaError("Boolean does not support ordering")
+        raise SchemaError(f"{op} requires a numeric operand, got {dtype.value}")
     return spec
 
 

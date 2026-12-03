@@ -140,11 +140,11 @@ class Expr:
         return _Aggregate("mean", self)
 
     def min(self) -> Expr:
-        """Select the least valid numeric or text value, preserving the first tie."""
+        """Select the least valid value, preserving the first tie."""
         return _Aggregate("min", self)
 
     def max(self) -> Expr:
-        """Select the greatest valid numeric or text value, preserving the first tie."""
+        """Select the greatest valid value, preserving the first tie."""
         return _Aggregate("max", self)
 
     def count(self) -> Expr:

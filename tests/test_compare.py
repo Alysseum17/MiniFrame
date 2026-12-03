@@ -67,7 +67,7 @@ def test_logical_values_and_scalar_broadcast(left_type: DType, right_type: DType
     u, v = samples[right_type]
     a, b = [x, y, y, None, x, None], [v, u, v, u, None, None]
     left, right = Column(a, left_type), Column(b, right_type)
-    for kernel, op in comparisons[:2] if left_type is Boolean else comparisons:
+    for kernel, op in comparisons:
         assert_result(kernel(left, right), [oracle(op, x, y) for x, y in zip(a, b, strict=True)])
         assert_result(kernel(left, v), [oracle(op, value, v) for value in a])
         assert_result(kernel(u, left), [oracle(op, u, value) for value in a])
@@ -113,22 +113,16 @@ def test_packed_storage_ownership(size: int) -> None:
     assert [bitmap.to_bytes() for bitmap in sources] == before
 
 
-@pytest.mark.parametrize(("kernel", "op"), comparisons)
-def test_null_scalar_and_validation(kernel: Kernel, op: Predicate) -> None:
+@pytest.mark.parametrize("kernel", [kernel for kernel, _ in comparisons])
+def test_null_scalar_and_validation(kernel: Kernel) -> None:
     for dtype in DType:
         column = Column([None] * 3, dtype)
         assert_result(kernel(None, column), [None] * 3)
         assert_result(kernel(column, None), [None] * 3)
     for a, b in product(DType, repeat=2):
-        if (a, b) not in compatible or (a is b is Boolean and op not in (operator.eq, operator.ne)):
-            reason = (
-                "Boolean supports only equality and inequality"
-                if a is b is Boolean
-                else f"cannot compare {a.value} with {b.value}"
-            )
-            with pytest.raises(SchemaError) as error:
+        if (a, b) not in compatible:
+            with pytest.raises(SchemaError, match=f"^cannot compare {a.value} with {b.value}$"):
                 kernel(Column([], a), Column([], b))
-            assert str(error.value) == reason
     empty = Column([], Int64)
     for bad in (True, "1", object()):
         with pytest.raises(SchemaError):
@@ -160,7 +154,7 @@ def test_comparisons_against_scalar_reference(data: st.DataObject) -> None:
     rows = data.draw(st.lists(st.tuples(xs, ys), max_size=35))
     scalar = data.draw(ys)
     left, right = Column((x for x, _ in rows), a), Column((y for _, y in rows), b)
-    for kernel, op in comparisons[:2] if a is Boolean else comparisons:
+    for kernel, op in comparisons:
         assert_result(kernel(left, right), [oracle(op, x, y) for x, y in rows])
         assert_result(kernel(left, scalar), [oracle(op, x, scalar) for x, _ in rows])
         assert_result(kernel(scalar, left), [oracle(op, scalar, x) for x, _ in rows])

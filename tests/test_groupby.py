@@ -184,7 +184,6 @@ def test_empty_and_scalar_inputs() -> None:
         (lambda d: d.group_by("k").agg(col("k").sum() + 1), ShapeError),
         (lambda d: d.group_by("k").agg(col("missing").mean()), ColumnNotFoundError),
         (lambda d: d.group_by("k").agg(col("b").sum()), SchemaError),
-        (lambda d: d.group_by("k").agg(col("b").max()), SchemaError),
         (lambda d: d.group_by(lit(None)).agg(), SchemaError),
         (lambda d: d.group_by("k").agg(lit(None).first()), SchemaError),
     ],

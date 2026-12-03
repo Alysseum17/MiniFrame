@@ -124,8 +124,6 @@ def model(values: list[_Scalar], dtype: DType, op: str) -> _Scalar:
         case "n_unique":
             return len({v for v in values if not is_nan(v)}) + any(map(is_nan, values))
         case "min" | "max":
-            if dtype is Boolean:
-                raise SchemaError("Boolean does not support ordering")
             choose = min if op == "min" else max
             return choose(valid, key=lambda v: (True, 0) if is_nan(v) else (False, v), default=None)
         case "sum" | "mean" | "var" | "std":

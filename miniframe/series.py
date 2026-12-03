@@ -207,11 +207,11 @@ class Series:
         return aggregate.aggregate_mean(self._column)
 
     def min(self) -> _Scalar:
-        """Return the least valid numeric or text value, preserving the first tie."""
+        """Return the least valid value, preserving the first tie."""
         return aggregate.aggregate_min(self._column)
 
     def max(self) -> _Scalar:
-        """Return the greatest valid numeric or text value, preserving the first tie."""
+        """Return the greatest valid value, preserving the first tie."""
         return aggregate.aggregate_max(self._column)
 
     def count(self) -> int:

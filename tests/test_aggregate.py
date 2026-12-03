@@ -58,12 +58,7 @@ def test_empty_and_all_null(dtype: DType, length: int) -> None:
         for kernel in NUMERIC:
             with pytest.raises(SchemaError):
                 kernel(column)
-    for kernel in EXTREMA:
-        if dtype is Boolean:
-            with pytest.raises(SchemaError):
-                kernel(column)
-        else:
-            assert kernel(column) is None
+    assert tuple(kernel(column) for kernel in EXTREMA) == (None, None)
 
 
 @pytest.mark.parametrize(
@@ -73,8 +68,7 @@ def test_empty_and_all_null(dtype: DType, length: int) -> None:
 def test_single_valid_value(dtype: DType, value: object) -> None:
     column = Column([value], dtype)
     assert tuple(f(column) for f in GENERAL) == (1, 1, 1, value, value)
-    if dtype is not Boolean:
-        assert tuple(f(column) for f in EXTREMA) == (value, value)
+    assert tuple(f(column) for f in EXTREMA) == (value, value)
     if dtype.is_numeric:
         padded = Column([None, value, None], dtype)
         assert tuple(f(padded) for f in NUMERIC) == (value, value, None, None)

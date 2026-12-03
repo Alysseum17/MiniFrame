@@ -180,8 +180,6 @@ def test_categorical_comparisons_use_logical_text() -> None:
     assert_series("я" == left, Boolean, [True, False, None])
     with pytest.raises(SchemaError):
         operator.eq(left, 0)
-    with pytest.raises(SchemaError):
-        operator.lt(Series("x", [False]), True)
 
 
 @pytest.mark.parametrize(
@@ -370,8 +368,12 @@ def test_series_aggregate_types_and_errors() -> None:
     assert flags.first() is False
     assert flags.last() is True
     assert flags.n_unique() == 3
-    for method in (flags.sum, flags.mean, flags.var, flags.std, flags.min, flags.max):
-        with pytest.raises(SchemaError):
+    assert flags.min() is False
+    assert flags.max() is True
+    for method in (flags.sum, flags.mean, flags.var, flags.std):
+        with pytest.raises(
+            SchemaError, match=f"^{method.__name__} requires a numeric operand, got Boolean$"
+        ):
             method()
     text = Series("text", ["last", "first"], Categorical)
     assert (text.min(), text.max()) == ("first", "last")
