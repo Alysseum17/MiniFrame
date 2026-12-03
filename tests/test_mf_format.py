@@ -2,13 +2,13 @@ import os
 import subprocess
 import sys
 import tracemalloc
-from collections.abc import Callable
-from errno import EACCES, EIO, ENOENT
-from io import BufferedReader, BytesIO, FileIO
+from collections.abc import Buffer, Callable
+from errno import EACCES, EBADF, EIO, ENOENT, ENOSPC
+from io import BufferedReader, BufferedWriter, BytesIO, FileIO
 from pathlib import Path
 from stat import S_IMODE
 from struct import calcsize, pack, pack_into, unpack, unpack_from
-from typing import BinaryIO, cast
+from typing import BinaryIO, Literal, cast
 from zlib import crc32
 
 import pytest
@@ -468,6 +468,137 @@ def test_dictionary_budget_spans_columns(tmp_path: Path, monkeypatch: pytest.Mon
     assert str(exc.value) == "Column 'b' dictionary: invalid entry count"
     with pytest.raises(mf.SchemaError):
         mf.write_mf(df, path)
+
+
+def assert_limit_boundary(
+    path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+    maximum: int,
+    accepted: mf.DataFrame,
+    over_limit: mf.DataFrame,
+    writer_message: str,
+    decoder_message: str,
+) -> tuple[bytes, bytes]:
+    with monkeypatch.context() as relaxed:
+        relaxed.setattr(mf_format, limit, maximum + 2)
+        mf.write_mf(over_limit, path)
+    oversized = path.read_bytes()
+    monkeypatch.setattr(mf_format, limit, maximum)
+    mf.write_mf(accepted, path)
+    canonical = path.read_bytes()
+    assert_same(mf_format._decode_mf(BytesIO(canonical), len(canonical)), accepted)
+    with pytest.raises(mf.SchemaError) as error:
+        mf.write_mf(over_limit, path)
+    assert str(error.value) == writer_message
+    assert path.read_bytes() == canonical
+    rejected(oversized, decoder_message)
+    return canonical, oversized
+
+
+@pytest.mark.parametrize(
+    ("limit", "maximum", "accepted_shape", "rejected_shape"),
+    [
+        pytest.param("_MAX_ROWS", 3, (3, 0), (4, 0), id="rows"),
+        pytest.param("_MAX_COLUMNS", 4096, (0, 4096), (0, 4097), id="columns"),
+        pytest.param("_MAX_CELLS", 4, (2, 2), (1, 5), id="cells"),
+    ],
+)
+def test_inclusive_shape_limits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+    maximum: int,
+    accepted_shape: tuple[int, int],
+    rejected_shape: tuple[int, int],
+) -> None:
+    def frame(shape: tuple[int, int]) -> mf.DataFrame:
+        height, width = shape
+        columns = {str(i): Column([False] * height, mf.Boolean) for i in range(width)}
+        return mf.DataFrame._from_columns(columns, height)
+
+    assert_limit_boundary(
+        tmp_path / "shapes",
+        monkeypatch,
+        limit,
+        maximum,
+        frame(accepted_shape),
+        frame(rejected_shape),
+        "DataFrame exceeds MF1 dimension limits",
+        "MF1 dimension limits exceeded",
+    )
+
+
+@pytest.mark.parametrize("dtype", [mf.String, mf.Categorical], ids=["utf8", "dictionary"])
+def test_inclusive_buffer_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtype: mf.DType
+) -> None:
+    if dtype is mf.String:
+        maximum_text, extra_text = "123456789", "1234567890"
+        tag = 4
+        prefix = pack("<2i", 0, len(maximum_text))
+        payload, oversized_payload = maximum_text.encode(), extra_text.encode()
+        message = "Column 's': MF1 buffer limit exceeded"
+    else:
+        maximum_text, extra_text = "a", "ab"
+        tag = 5
+        prefix = pack("<i", 0)
+        payload = pack("<II", 1, 1) + maximum_text.encode()
+        oversized_payload = pack("<II", 1, 2) + extra_text.encode()
+        message = "Column 's': dictionary exceeds MF1 buffer limit"
+    canonical, oversized = assert_limit_boundary(
+        tmp_path / "buffers",
+        monkeypatch,
+        "_MAX_BUFFER",
+        9,
+        mf.DataFrame({"s": [maximum_text]}, schema={"s": dtype}),
+        mf.DataFrame({"s": [extra_text]}, schema={"s": dtype}),
+        message,
+        "Column 's': invalid buffer bounds",
+    )
+    large_prefix = pack("<2i", 0, len(extra_text)) if dtype is mf.String else prefix
+    assert canonical == wire(1, [(b"s", tag, 0, [prefix, payload])])
+    assert oversized == wire(1, [(b"s", tag, 0, [large_prefix, oversized_payload])])
+    assert (len(payload), len(oversized_payload)) == (9, 10)
+
+
+def test_inclusive_dictionary_entry_limit_is_cumulative(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schema = {"a": mf.Categorical, "b": mf.Categorical}
+    accepted = mf.DataFrame({"a": ["", None], "b": ["", None]}, schema=schema)
+    over_limit = mf.DataFrame({"a": ["", None], "b": ["", "x"]}, schema=schema)
+    assert_limit_boundary(
+        tmp_path / "dictionaries",
+        monkeypatch,
+        "_MAX_ENTRIES",
+        2,
+        accepted,
+        over_limit,
+        "MF1 dictionary entry limit exceeded",
+        "Column 'b' dictionary: invalid entry count",
+    )
+
+
+def test_inclusive_file_limit_counts_all_columns_and_buffers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    accepted = mf.DataFrame({"a": [1, None], "b": ["xx", None]})
+    over_limit = mf.DataFrame({"a": [1, None], "b": ["xxx", None]})
+    canonical, oversized = assert_limit_boundary(
+        tmp_path / "cumulative",
+        monkeypatch,
+        "_MAX_FILE",
+        164,
+        accepted,
+        over_limit,
+        "MF1 file size limit exceeded",
+        "Invalid MF1 file size",
+    )
+    integer = (b"a", 1, 1, [b"\x01", pack("<2q", 1, 0)])
+    assert canonical == wire(2, [integer, (b"b", 4, 1, [b"\x01", pack("<3i", 0, 2, 2), b"xx"])])
+    assert oversized == wire(2, [integer, (b"b", 4, 1, [b"\x01", pack("<3i", 0, 3, 3), b"xxx"])])
+    assert (len(canonical), len(oversized)) == (164, 165)
 
 
 def test_failed_writes_preserve_destination(
@@ -955,6 +1086,306 @@ def test_failed_first_write_leaves_nothing_and_can_be_retried(
     mf.write_mf(NEW, path)
     assert_same(mf.read_mf(path), NEW)
     assert list(tmp_path.iterdir()) == [path]
+
+
+WRITER_BUFFERS = (
+    "header",
+    "integer-validity",
+    "integer-values",
+    "string-validity",
+    "string-offsets",
+    "string-utf8",
+    "footer",
+)
+
+type WriteFault = Literal["immediate", "partial-enospc", "short"]
+
+
+class WriterProbe:
+    def __init__(
+        self,
+        patch: pytest.MonkeyPatch,
+        destination: Path,
+        stage: str | None,
+        fault: WriteFault = "immediate",
+        *,
+        cleanup_fails: bool = False,
+        close_error: OSError | None = None,
+    ) -> None:
+        self.events: list[str] = []
+        self.stream: BinaryIO | None = None
+        self.descriptor: int | None = None
+        self.temporary: Path | None = None
+        self.cleanup_error: OSError | None = None
+        errno = ENOSPC if fault == "partial-enospc" or stage == "flush" else EIO
+        self.error = OSError(errno, f"simulated {stage} failure")
+        lstat, replace, unlink = os.lstat, os.replace, Path.unlink
+
+        def reaches(operation: str) -> bool:
+            self.events.append(operation)
+            return stage == operation
+
+        def lookup(filename: str, *, dir_fd: int | None = None) -> os.stat_result:
+            if filename == str(destination) and reaches("metadata"):
+                raise self.error
+            return lstat(filename, dir_fd=dir_fd)
+
+        class ProbedWriter(BufferedWriter):
+            def __init__(stream, raw: FileIO) -> None:
+                super().__init__(raw)
+                stream.write_calls = 0
+                stream.closing = False
+
+            def write(stream, buffer: Buffer, /) -> int:
+                operation = WRITER_BUFFERS[stream.write_calls]
+                stream.write_calls += 1
+                if not reaches(operation):
+                    return super().write(buffer)
+                if fault == "immediate":
+                    raise self.error
+                data = memoryview(buffer)
+                part = len(data) // 2
+                assert 0 < part < len(data)
+                super().flush()
+                before = os.fstat(stream.fileno()).st_size
+                written = super().write(data[:part])
+                super().flush()
+                assert os.fstat(stream.fileno()).st_size - before == written == part
+                if fault == "short":
+                    return written
+                raise self.error
+
+            def flush(stream) -> None:
+                if not stream.closing and reaches("flush"):
+                    raise self.error
+                super().flush()
+
+            def close(stream) -> None:
+                if not stream.closed:
+                    stream.closing = True
+                    super().close()
+                    if reaches("close"):
+                        raise self.error
+                    if close_error is not None:
+                        raise close_error
+
+        def create(filename: Path, mode: str, *, opener: Callable[[str, int], int]) -> BinaryIO:
+            assert filename.parent == destination.parent and mode == "xb"
+            if reaches("create"):
+                raise self.error
+            stream = ProbedWriter(FileIO(filename, mode, opener=opener))
+            self.stream = stream
+            self.descriptor = stream.fileno()
+            self.temporary = filename
+            return stream
+
+        def commit(source: Path, target: str) -> None:
+            assert source == self.temporary and target == str(destination)
+            assert self.stream is not None and self.stream.closed
+            if reaches("replace"):
+                raise self.error
+            replace(source, target)
+
+        def cleanup(filename: Path, missing_ok: bool = False) -> None:
+            if filename == self.temporary:
+                reaches("cleanup")
+                if cleanup_fails:
+                    self.cleanup_error = PermissionError(
+                        EACCES, "simulated unlink failure", filename
+                    )
+                    raise self.cleanup_error
+            unlink(filename, missing_ok=missing_ok)
+
+        if os.name == "posix":
+            change_mode = os.fchmod
+
+            def chmod(descriptor: int, mode: int) -> None:
+                assert descriptor == self.descriptor
+                if reaches("permissions"):
+                    raise self.error
+                change_mode(descriptor, mode)
+
+            patch.setattr(mf_format.os, "lstat", lookup)
+            patch.setattr(mf_format.os, "fchmod", chmod)
+        patch.setattr(mf_format, "open", create, raising=False)
+        patch.setattr(mf_format.os, "replace", commit)
+        patch.setattr(Path, "unlink", cleanup)
+
+    def assert_closed(self) -> None:
+        if self.stream is not None:
+            assert self.stream.closed
+            assert self.descriptor is not None
+            with pytest.raises(OSError) as failure:
+                os.fstat(self.descriptor)
+            assert failure.value.errno == EBADF
+
+
+@pytest.fixture
+def writer_case(tmp_path: Path) -> tuple[mf.DataFrame, Path, bytes]:
+    frame = NEW.vstack(NEW).vstack(NEW)
+    clean = tmp_path / "clean.mf"
+    mf.write_mf(frame, clean)
+    canonical = clean.read_bytes()
+    clean.unlink()
+    return frame, tmp_path / "destination.mf", canonical
+
+
+def initial_destination(path: Path, existing: bool) -> tuple[bytes | None, str | None]:
+    if not existing:
+        return None, None
+    mf.write_mf(OLD, path)
+    if os.name == "posix":
+        path.chmod(0o640)
+    return path.read_bytes(), permissions(path)
+
+
+def assert_destination(path: Path, data: bytes | None, mode: str | None) -> None:
+    if data is None:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == data
+        assert permissions(path) == mode
+
+
+@pytest.mark.parametrize(
+    ("stage", "fault", "existing"),
+    [
+        pytest.param(
+            stage, fault, existing, id=f"{stage}-{fault}-{'existing' if existing else 'new'}"
+        )
+        for stage in (*WRITER_BUFFERS, "create", "flush", "close", "replace")
+        for fault in (
+            ("immediate", "partial-enospc", "short") if stage in WRITER_BUFFERS else ("immediate",)
+        )
+        for existing in (False, True)
+    ]
+    + [
+        pytest.param(
+            "metadata",
+            "immediate",
+            existing,
+            marks=POSIX,
+            id=f"metadata-{'existing' if existing else 'new'}",
+        )
+        for existing in (False, True)
+    ]
+    + [pytest.param("permissions", "immediate", True, marks=POSIX, id="permissions-existing")],
+)
+def test_pp5_each_writer_io_failure(
+    writer_case: tuple[mf.DataFrame, Path, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    fault: WriteFault,
+    existing: bool,
+) -> None:
+    frame, path, canonical = writer_case
+    before, mode = initial_destination(path, existing)
+    with monkeypatch.context() as patch:
+        probe = WriterProbe(patch, path, stage, fault)
+        with pytest.raises(OSError) as failure:
+            mf.write_mf(frame, path)
+    if fault == "short":
+        assert failure.value.errno == EIO
+        assert failure.value.strerror == "Short write to MF1 temporary file"
+        assert failure.value.filename == str(probe.temporary)
+    else:
+        assert failure.value is probe.error
+    assert probe.events.count(stage) == 1
+    if probe.temporary is not None:
+        assert probe.events[-1] == "cleanup"
+    probe.assert_closed()
+    assert_destination(path, before, mode)
+    assert list(path.parent.iterdir()) == ([path] if existing else [])
+    mf.write_mf(frame, path)
+    assert path.read_bytes() == canonical
+    if mode is not None:
+        assert permissions(path) == mode
+    assert list(path.parent.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+def test_pp5_unlink_failure_preserves_primary_error(
+    writer_case: tuple[mf.DataFrame, Path, bytes], monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    frame, path, canonical = writer_case
+    before, mode = initial_destination(path, existing)
+    with monkeypatch.context() as patch:
+        probe = WriterProbe(patch, path, "footer", "partial-enospc", cleanup_fails=True)
+        with pytest.raises(OSError) as failure:
+            mf.write_mf(frame, path)
+    assert failure.value is probe.error
+    assert probe.cleanup_error is not None
+    assert getattr(failure.value, "__notes__", ()) == [
+        f"MF1 temporary file cleanup failed: {probe.cleanup_error}"
+    ]
+    probe.assert_closed()
+    assert_destination(path, before, mode)
+    temporary = probe.temporary
+    assert temporary is not None
+    partial = temporary.read_bytes()
+    assert partial == canonical[:-2]
+    assert set(path.parent.iterdir()) == ({temporary, path} if existing else {temporary})
+    mf.write_mf(frame, path)
+    assert path.read_bytes() == canonical
+    if mode is not None:
+        assert permissions(path) == mode
+    assert temporary.read_bytes() == partial
+    assert set(path.parent.iterdir()) == {path, temporary}
+
+
+def test_pp5_preserves_write_error_when_close_also_fails(
+    writer_case: tuple[mf.DataFrame, Path, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frame, path, canonical = writer_case
+    close_error = OSError(EIO, "simulated secondary close failure")
+    with monkeypatch.context() as patch:
+        probe = WriterProbe(patch, path, "header", "partial-enospc", close_error=close_error)
+        with pytest.raises(OSError) as failure:
+            mf.write_mf(frame, path)
+    assert failure.value is probe.error
+    assert getattr(failure.value, "__notes__", ()) == [
+        f"MF1 temporary file close failed: {close_error}"
+    ]
+    probe.assert_closed()
+    assert list(path.parent.iterdir()) == []
+    mf.write_mf(frame, path)
+    assert path.read_bytes() == canonical
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+def test_successful_replacement_skips_cleanup(
+    writer_case: tuple[mf.DataFrame, Path, bytes], monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    frame, path, canonical = writer_case
+    initial_destination(path, existing)
+    with monkeypatch.context() as patch:
+        probe = WriterProbe(patch, path, None, cleanup_fails=True)
+        mf.write_mf(frame, path)
+    expected = ["metadata"] if os.name == "posix" else []
+    expected.extend(("create", *WRITER_BUFFERS, "flush"))
+    if existing and os.name == "posix":
+        expected.append("permissions")
+    expected.extend(("close", "replace"))
+    assert probe.events == expected
+    probe.assert_closed()
+    assert path.read_bytes() == canonical
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_missing_destination_directory_names_requested_path(tmp_path: Path) -> None:
+    destination = tmp_path / "missing" / "frame.mf"
+    with pytest.raises(FileNotFoundError) as failure:
+        mf.write_mf(NEW, destination)
+    error = failure.value
+    assert (error.errno, error.strerror, error.filename) == (
+        ENOENT,
+        os.strerror(ENOENT),
+        str(destination),
+    )
+    cause = error.__cause__
+    assert isinstance(cause, FileNotFoundError)
+    assert cause.errno == error.errno
+    assert list(tmp_path.iterdir()) == []
 
 
 def occupy_with_file(path: Path, victim: Path) -> None:

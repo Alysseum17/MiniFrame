@@ -29,9 +29,9 @@ A dictionary starts with a u32 entry count. Each entry is a u32 byte length foll
 
 ## Implementation limits and errors
 
-Both APIs support at most 8,388,608 rows, 4,096 columns, 33,554,432 cells, 65,535 UTF-8 bytes per name, and 1,000,000 dictionary entries summed across columns. A buffer can occupy at most 64 MiB and the entire file at most 128 MiB. These limits also apply to zero-width or zero-height shapes as applicable.
+Both APIs support at most 8,388,608 rows, 4,096 columns, 33,554,432 cells, 65,535 UTF-8 bytes per name, and 1,000,000 dictionary entries summed across columns. Each buffer can occupy at most 64 MiB and the entire file at most 128 MiB. The maxima are inclusive and apply to zero-width and zero-height shapes where relevant. The file-size budget counts the preamble, all column metadata and descriptors, the header CRC, every payload buffer and the trailer. Each column's dictionary contributes its full entry count, including unused entries and values also present in other columns' dictionaries.
 
-Both `read_mf` and `write_mf` accept `str` paths and `os.PathLike` objects returning `str`. Integer descriptors, `bytes` paths and path-like objects returning `bytes` raise `TypeError`. Both APIs propagate filesystem `OSError` subclasses, including `FileNotFoundError` and `PermissionError`, with their original error details. Invalid MF1 data, including truncated data and exceeded limits, raise `CorruptedFileError`. Unrepresentable frames raise `SchemaError` on write.
+Both `read_mf` and `write_mf` accept `str` paths and `os.PathLike` objects returning `str`. Integer descriptors, `bytes` paths and path-like objects returning `bytes` raise `TypeError`. Both APIs propagate filesystem `OSError` subclasses. A missing destination directory raises `FileNotFoundError` with the requested destination as its filename and the original temporary-file creation error as its cause. Invalid MF1 data, including truncated data and exceeded limits, raise `CorruptedFileError`. Unrepresentable frames raise `SchemaError` on write.
 
 ## Reading files
 
@@ -45,7 +45,11 @@ Corruption and fuzz tests exercise the same decoder with `io.BytesIO`. The exhau
 
 ## Writing files
 
-The writer exclusively creates a randomly named temporary file in the destination directory, writes and closes it, and then atomically replaces the destination with `os.replace`. An occupied temporary name is skipped and never opened. If writing, closing, changing permissions or replacing raises, the destination stays unchanged and the temporary file is removed. A killed process can leave the temporary file behind.
+The writer exclusively creates a randomly named temporary file in the destination directory. It writes the header, each payload buffer and the trailer separately, flushes buffered bytes, applies any preserved permission bits, and closes the file before committing with `os.replace`. A short write raises `OSError` with `EIO` before replacement. A filesystem failure such as `ENOSPC` propagates even if the failing call wrote part of its data.
+
+A failure before replacement leaves an existing destination's bytes and permissions intact and leaves a previously absent destination absent. The writer closes the temporary file and attempts to remove it if one was created. If closing or unlinking also raises, the primary exception carries a note describing the secondary failure. An unlink failure or a killed process can leave a temporary file behind. A retry starts with a new exclusive temporary file and writes the same canonical bytes. Successful replacement needs no separate unlink.
+
+The PP5 regression matrix injects errors at metadata lookup, creation, the header, each payload buffer, the trailer, flush, permission changes, close, replacement and cleanup. It checks immediate errors, partial writes with `ENOSPC`, short write counts, and retries with both new and existing destinations.
 
 On POSIX, a new file gets mode 0666 restricted by the process umask, as with an ordinary `open`. Replacing an existing regular file keeps its nine permission bits whatever the umask is, and the temporary file is accessible only to its owner until all data is written. Special mode bits, ownership, ACLs, extended attributes, timestamps and links are not preserved. On other platforms no permissions are preserved.
 

@@ -3,7 +3,8 @@
 import os
 from array import array
 from dataclasses import dataclass
-from errno import EEXIST
+from errno import EEXIST, EIO, ENOENT
+from itertools import chain
 from pathlib import Path
 from secrets import token_hex
 from stat import S_ISREG
@@ -166,8 +167,9 @@ def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
     Filesystem OSError subclasses propagate. Unrepresentable frames raise SchemaError.
 
     On POSIX a new file gets the ordinary mode under the umask, and replacing a regular file
-    keeps its permission bits. A failed write leaves the destination unchanged. The write is
-    not flushed to the storage device.
+    keeps its permission bits. Failures before replacement leave the destination unchanged.
+    If temporary-file cleanup also fails, the primary error carries a diagnostic note.
+    A missing destination directory is reported using the destination path. No fsync is used.
     """
     if not isinstance(df, DataFrame):
         raise TypeError("df must be a DataFrame")
@@ -175,18 +177,33 @@ def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
     header, payload = _prepare(df)
     directory = Path(filename).parent.absolute()
     mode = _replaced_mode(filename)
-    temporary, stream = _create_temporary(directory, 0o666 if mode is None else 0o600)
     try:
-        with stream:
-            stream.write(header)
-            stream.writelines(payload)
-            stream.write(_MAGIC)
-            if mode is not None:
-                stream.flush()
-                os.fchmod(stream.fileno(), mode)
+        temporary, stream = _create_temporary(directory, 0o666 if mode is None else 0o600)
+    except FileNotFoundError as error:
+        if error.errno != ENOENT:
+            raise
+        raise FileNotFoundError(error.errno, error.strerror, filename) from error
+
+    try:
+        for buffer in chain((header,), payload, (_MAGIC,)):
+            if stream.write(buffer) != len(buffer):
+                raise OSError(EIO, "Short write to MF1 temporary file", str(temporary))
+        stream.flush()
+        if mode is not None:
+            os.fchmod(stream.fileno(), mode)
+        stream.close()
         os.replace(temporary, filename)
-    finally:
-        temporary.unlink(missing_ok=True)
+    except BaseException as error:
+        if not stream.closed:
+            try:
+                stream.close()
+            except OSError as close_error:
+                error.add_note(f"MF1 temporary file close failed: {close_error}")
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            error.add_note(f"MF1 temporary file cleanup failed: {cleanup_error}")
+        raise
 
 
 class _BufferDescriptor(NamedTuple):
