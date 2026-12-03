@@ -7,11 +7,11 @@ import polars as pl
 from hypothesis import strategies as st
 
 import miniframe as mf
-from miniframe import Boolean, DType, Expr, Float64, Int64, col, lit
-from miniframe.column import Column, _Scalar
+from miniframe import Boolean, CellValue, DType, Expr, Float64, Int64, col, lit
+from miniframe.column import Column
 
 TEXT = st.text(max_size=16) | st.sampled_from(["", "é", "猫", 'q,u"o\nte'])
-SCALARS: dict[DType, st.SearchStrategy[_Scalar]] = {
+SCALARS: dict[DType, st.SearchStrategy[CellValue]] = {
     mf.Int64: st.integers(-(2**63), 2**63 - 1) | st.sampled_from([-(2**63), 2**63 - 1]),
     mf.Float64: st.floats(width=64)
     | st.sampled_from([-0.0, 0.0, float("inf"), float("-inf"), float("nan")]),
@@ -21,14 +21,14 @@ SCALARS: dict[DType, st.SearchStrategy[_Scalar]] = {
 }
 
 
-type Row = dict[str, _Scalar]
+type Row = dict[str, CellValue]
 
 
 @dataclass(frozen=True, eq=False)
 class TreeCase:
     expr: Expr
     polars: pl.Expr
-    row_value: Callable[[Row], _Scalar]
+    row_value: Callable[[Row], CellValue]
     columnar: bool
 
 
@@ -56,7 +56,7 @@ def tree_cases(draw: st.DrawFn, dtype: DType, numeric: DType, depth: int) -> Tre
     left = draw(tree_cases(child_type, numeric, depth - 1))
     right = draw(tree_cases(child_type, numeric, depth - 1))
 
-    def row_value(row: Row) -> _Scalar:
+    def row_value(row: Row) -> CellValue:
         a, b = left.row_value(row), right.row_value(row)
         if operation is operator.and_ and (a is False or b is False):
             return False
@@ -73,7 +73,7 @@ def tree_cases(draw: st.DrawFn, dtype: DType, numeric: DType, depth: int) -> Tre
 
 
 @st.composite
-def values(draw: st.DrawFn, dtype: DType, size: int) -> list[_Scalar]:
+def values(draw: st.DrawFn, dtype: DType, size: int) -> list[CellValue]:
     mode = draw(st.sampled_from(["mixed", "all null", "all valid", "constant", "sparse", "dense"]))
     if mode == "all null":
         return [None] * size
@@ -90,7 +90,7 @@ def values(draw: st.DrawFn, dtype: DType, size: int) -> list[_Scalar]:
 
 
 @st.composite
-def frame_inputs(draw: st.DrawFn) -> tuple[int, dict[str, DType], dict[str, list[_Scalar]]]:
+def frame_inputs(draw: st.DrawFn) -> tuple[int, dict[str, DType], dict[str, list[CellValue]]]:
     height = draw(st.integers(0, 17))
     types = draw(st.lists(st.sampled_from(list(DType)), max_size=7))
     schema = {f"{i}_{dtype.value}": dtype for i, dtype in enumerate(types)}
@@ -98,7 +98,7 @@ def frame_inputs(draw: st.DrawFn) -> tuple[int, dict[str, DType], dict[str, list
 
 
 def make_frame(
-    height: int, schema: dict[str, DType], data: dict[str, list[_Scalar]]
+    height: int, schema: dict[str, DType], data: dict[str, list[CellValue]]
 ) -> mf.DataFrame:
     if not schema:
         return mf.DataFrame({"x": range(height)}, schema={"x": Int64}).select()
@@ -137,5 +137,5 @@ def physical_snapshot(column: Column) -> tuple:
     return column.dtype, len(column), column.null_count, column.validity.to_bytes(), buffers
 
 
-def scalar_bits(value: _Scalar) -> object:
+def scalar_bits(value: CellValue) -> object:
     return pack("<d", value) if type(value) is float else value

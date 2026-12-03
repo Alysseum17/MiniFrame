@@ -123,7 +123,7 @@ def test_null_scalar_and_validation(kernel: Kernel) -> None:
             with pytest.raises(SchemaError, match=f"^cannot compare {a.value} with {b.value}$"):
                 kernel(Column([], a), Column([], b))
     empty = Column([], Int64)
-    for bad in (True, "1", object()):
+    for bad in (True, "1"):
         with pytest.raises(SchemaError):
             kernel(bad, empty)
         with pytest.raises(SchemaError):
@@ -133,8 +133,10 @@ def test_null_scalar_and_validation(kernel: Kernel) -> None:
             kernel(bad_int, empty)
     with pytest.raises(ShapeError):
         kernel(Column([1], Int64), Column([1, 2], Int64))
-    with pytest.raises(SchemaError, match="^unsupported comparison operand: object$"):
+    with pytest.raises(TypeError, match="^unsupported comparison operand: object$"):
         kernel(empty, object())
+    with pytest.raises(TypeError, match="^unsupported comparison operand: object$"):
+        kernel(object(), empty)
     with pytest.raises(TypeError, match="^at least one operand must be a Column$"):
         kernel(1, 2)
 

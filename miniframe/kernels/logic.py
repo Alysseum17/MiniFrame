@@ -1,14 +1,18 @@
 from ..bitmap import Bitmap
 from ..column import Column
-from ..dtype import Boolean
+from ..dtype import Boolean, DType
 from ..errors import SchemaError
+
+
+def require_boolean_dtype(dtype: DType) -> None:
+    if dtype is not Boolean:
+        raise SchemaError(f"expected Boolean dtype, got {dtype.value}")
 
 
 def _boolean_buffers(column: Column) -> tuple[Bitmap, Bitmap]:
     if not isinstance(column, Column):
         raise TypeError(f"expected a Column, got {type(column).__name__}")
-    if column.dtype is not Boolean:
-        raise SchemaError(f"expected Boolean dtype, got {column.dtype.value}")
+    require_boolean_dtype(column.dtype)
     return column.boolean_storage(), column.validity
 
 

@@ -6,8 +6,8 @@ from itertools import repeat
 from typing import cast
 
 from .bitmap import Bitmap
-from .column import Column, _Scalar
-from .dtype import Boolean, DType
+from .column import Column
+from .dtype import Boolean, CellValue, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
 from .expr import (
     Expr,
@@ -93,18 +93,12 @@ def _scalar_at_zero(column: Column) -> Scalar:
     return Scalar(column.get(0), column.dtype)
 
 
-def _kernel_operand(value: Value, height: int) -> Column | _Scalar:
+def _kernel_operand(value: Value, height: int) -> Column | CellValue:
     if isinstance(value, Column):
         return value
     if value.value is None and value.dtype is not None:
         return broadcast_scalar(value, height=height)
     return value.value
-
-
-def _numeric_operand(value: Column | _Scalar) -> Column | int | float | None:
-    if isinstance(value, Column) or value is None or type(value) in (int, float):
-        return cast(Column | int | float | None, value)
-    raise SchemaError(f"expected a numeric operand, got {type(value).__name__}")
 
 
 def _binary(op: _BinaryOp, left: Value, right: Value, height: int) -> Value:
@@ -125,7 +119,7 @@ def _binary(op: _BinaryOp, left: Value, right: Value, height: int) -> Value:
                 raise SchemaError("arithmetic on two untyped nulls requires a numeric dtype")
         a, b = _kernel_operand(left, length), _kernel_operand(right, length)
         if op in _ARITHMETIC:
-            result = _ARITHMETIC[op](_numeric_operand(a), _numeric_operand(b))
+            result = _ARITHMETIC[op](a, b)
         else:
             result = _COMPARISON[op](a, b)
     return _scalar_at_zero(result) if scalar_result else result

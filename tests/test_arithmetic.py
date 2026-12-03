@@ -144,9 +144,9 @@ def test_binary_validation(kernel: Kernel) -> None:
         kernel(1, 2.0)
     with pytest.raises(ShapeError):
         kernel(Column([1], Int64), Column([2, 3], Int64))
-    for invalid in (True, "4", object()):
+    for invalid, error in ((True, SchemaError), ("4", SchemaError), (object(), TypeError)):
         for left, right in ((invalid, empty), (empty, invalid)):
-            with pytest.raises(TypeError):
+            with pytest.raises(error):
                 kernel(left, right)
     for oversized in (INT64_MIN - 1, INT64_MAX + 1):
         for left, right in ((oversized, empty), (empty, oversized)):

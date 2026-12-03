@@ -14,6 +14,7 @@ from hypothesis import strategies as st
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ColumnNotFoundError,
     ComputeError,
     DataFrame,
@@ -27,7 +28,7 @@ from miniframe import (
     col,
     lit,
 )
-from miniframe.column import Column, _Scalar
+from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.expr import output_name, root_aggregation
 from miniframe.ops import window
@@ -35,20 +36,20 @@ from miniframe.ops import window
 METHODS = ("average", "min", "max", "dense", "ordinal")
 
 
-def order(value: _Scalar) -> tuple[bool, _Scalar]:
+def order(value: CellValue) -> tuple[bool, CellValue]:
     if isinstance(value, float) and isnan(value):
         return True, 0
     return False, value
 
 
-def same(values: list[_Scalar], expected: list[_Scalar]) -> None:
+def same(values: list[CellValue], expected: list[CellValue]) -> None:
     assert list(map(order, values)) == list(map(order, expected))
     for actual, wanted in zip(values, expected, strict=True):
         if wanted == 0 and (type(wanted) is float or type(actual) is float):
             assert copysign(1.0, actual) == copysign(1.0, wanted)
 
 
-def check(df: DataFrame, expr: Expr, dtype: DType, expected: list[_Scalar]) -> None:
+def check(df: DataFrame, expr: Expr, dtype: DType, expected: list[CellValue]) -> None:
     result = df.select(expr)
     assert result.shape == (df.height, 1)
     series = result[result.columns[0]]
@@ -56,7 +57,7 @@ def check(df: DataFrame, expr: Expr, dtype: DType, expected: list[_Scalar]) -> N
     same(series.to_list(), expected)
 
 
-def reference(values: list[_Scalar], op: str, minimum: int) -> _Scalar:
+def reference(values: list[CellValue], op: str, minimum: int) -> CellValue:
     valid = [v for v in values if v is not None]
     if len(valid) < minimum:
         return None
@@ -79,7 +80,7 @@ def reference(values: list[_Scalar], op: str, minimum: int) -> _Scalar:
         return -inf if total < 0 else inf
 
 
-def ranks(values: list[_Scalar], method: str, descending: bool) -> list[_Scalar]:
+def ranks(values: list[CellValue], method: str, descending: bool) -> list[CellValue]:
     valid = [order(v) for v in values if v is not None]
     result = []
     for i, value in enumerate(values):
@@ -194,7 +195,7 @@ def test_int_overflow_only_on_emission(limit: int, step: int) -> None:
     ],
 )
 def test_tie_blocks(
-    dtype: DType, values: list[_Scalar], method: window.RankMethod, descending: bool
+    dtype: DType, values: list[CellValue], method: window.RankMethod, descending: bool
 ) -> None:
     check(
         DataFrame({"x": values}, schema={"x": dtype}),
@@ -430,7 +431,7 @@ def test_large_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     reads = 0
     original_get = Column.get
 
-    def counted(column: Column, i: int) -> _Scalar:
+    def counted(column: Column, i: int) -> CellValue:
         nonlocal reads
         reads += 1
         return original_get(column, i)
@@ -467,7 +468,7 @@ def test_large_windows(monkeypatch: pytest.MonkeyPatch) -> None:
         (Float64, [nan, None, -0.0]),
     ],
 )
-def test_shift_boundaries(dtype: DType, values: list[_Scalar]) -> None:
+def test_shift_boundaries(dtype: DType, values: list[CellValue]) -> None:
     df = DataFrame({"x": values}, schema={"x": dtype})
     for offset in (-(10**100), -3, -1, 0, 1, 3, 10**100):
         check(

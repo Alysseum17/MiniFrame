@@ -14,6 +14,7 @@ from hypothesis import strategies as st
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ComputeError,
     DataFrame,
     DType,
@@ -24,7 +25,6 @@ from miniframe import (
     String,
     col,
 )
-from miniframe.column import _Scalar
 from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.kernels.aggregate import reduction_spec
 
@@ -85,7 +85,7 @@ APPLICABILITY = [
 ]
 
 
-def frame(values: list[_Scalar], dtype: DType = Int64) -> DataFrame:
+def frame(values: list[CellValue], dtype: DType = Int64) -> DataFrame:
     return DataFrame({"k": [0] * len(values), "x": values}, schema={"k": Int64, "x": dtype})
 
 
@@ -112,7 +112,7 @@ def output_dtype(dtype: DType, op: str) -> DType:
     return dtype
 
 
-def model(values: list[_Scalar], dtype: DType, op: str) -> _Scalar:
+def model(values: list[CellValue], dtype: DType, op: str) -> CellValue:
     valid = [value for value in values if value is not None]
     match op:
         case "len":
@@ -158,11 +158,11 @@ def model(values: list[_Scalar], dtype: DType, op: str) -> _Scalar:
     raise AssertionError(op)
 
 
-def is_nan(value: _Scalar) -> bool:
+def is_nan(value: CellValue) -> bool:
     return isinstance(value, float) and isnan(value)
 
 
-def assert_value(actual: _Scalar, expected: _Scalar, op: str) -> None:
+def assert_value(actual: CellValue, expected: CellValue, op: str) -> None:
     assert type(actual) is type(expected)
     if is_nan(expected):
         assert is_nan(actual)
@@ -175,7 +175,7 @@ def assert_value(actual: _Scalar, expected: _Scalar, op: str) -> None:
         assert actual == expected
 
 
-def assert_column(result: DataFrame, dtype: DType, expected: list[_Scalar], op: str) -> None:
+def assert_column(result: DataFrame, dtype: DType, expected: list[CellValue], op: str) -> None:
     series = result["x"]
     assert series.dtype is dtype
     assert len(series) == len(expected)
@@ -277,7 +277,7 @@ def test_pp3_reduction_contract(
     if cumulative:
         prefix = getattr(X, f"cum_{op}")()
 
-        def prefixes() -> list[_Scalar]:
+        def prefixes() -> list[CellValue]:
             model([], dtype, op)
             return [
                 None if v is None else model(values[: i + 1], dtype, op)
@@ -290,7 +290,7 @@ def test_pp3_reduction_contract(
         minimum = data.draw(st.none() | st.integers(0, size))
         window = getattr(X, f"rolling_{op}")(size, minimum)
 
-        def windows() -> list[_Scalar]:
+        def windows() -> list[CellValue]:
             model([], dtype, op)
             result = []
             for i in range(len(values)):
@@ -307,7 +307,7 @@ def test_pp3_reduction_contract(
 
 
 def assert_window(
-    df: DataFrame, expr: Expr, dtype: DType, op: str, model_values: Callable[[], list[_Scalar]]
+    df: DataFrame, expr: Expr, dtype: DType, op: str, model_values: Callable[[], list[CellValue]]
 ) -> None:
     try:
         expected = model_values()

@@ -4,30 +4,25 @@ import operator
 from collections.abc import Callable
 
 from ..bitmap import Bitmap
-from ..column import Column, _Scalar
-from ..dtype import Boolean, Categorical, DType, Float64, Int64, String
+from ..column import Column
+from ..dtype import Boolean, Categorical, CellValue, DType, Int64, String, scalar_dtype
 from ..errors import ComputeError, SchemaError
 
-type _Operand = Column | _Scalar
+type _Operand = Column | CellValue
 
 
 def _operand_dtype(operand: _Operand) -> DType:
     if isinstance(operand, Column):
         return operand.dtype
-    if type(operand) is int:
-        if not Int64.accepts(operand):
-            raise ComputeError("Int64 overflow")
-        return Int64
-    if type(operand) is float:
-        return Float64
-    if type(operand) is bool:
-        return Boolean
-    if type(operand) is str:
-        return String
-    raise SchemaError(f"unsupported comparison operand: {type(operand).__name__}")
+    dtype = scalar_dtype(operand)
+    if dtype is None:
+        raise TypeError(f"unsupported comparison operand: {type(operand).__name__}")
+    if dtype is Int64 and not Int64.accepts(operand):
+        raise ComputeError("Int64 overflow")
+    return dtype
 
 
-def _reader(operand: _Operand) -> Callable[[int], _Scalar]:
+def _reader(operand: _Operand) -> Callable[[int], CellValue]:
     if isinstance(operand, Column):
         if operand.dtype.is_numeric:
             return operand.numeric_storage().__getitem__

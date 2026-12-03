@@ -4,8 +4,8 @@ from collections import deque
 from collections.abc import Iterator
 from typing import Literal, cast
 
-from ..column import Column, _Scalar
-from ..dtype import Float64, Int64
+from ..column import Column
+from ..dtype import CellValue, Float64, Int64
 from ..kernels.aggregate import _distinct_key, _Extreme, _RemovableAccumulator, reduction_spec
 from .join import _gather
 from .sort import argsort
@@ -41,7 +41,7 @@ def validate_shift(n: int) -> None:
 
 def _rolling_total(
     column: Column, size: int, minimum: int, state: _RemovableAccumulator
-) -> Iterator[_Scalar]:
+) -> Iterator[CellValue]:
     for i in range(len(column)):
         if i >= size:
             state.remove(column.get(i - size))
@@ -49,13 +49,15 @@ def _rolling_total(
         yield state.finish() if state.count >= minimum else None
 
 
-def _rolling_extreme(column: Column, size: int, minimum: int, state: _Extreme) -> Iterator[_Scalar]:
+def _rolling_extreme(
+    column: Column, size: int, minimum: int, state: _Extreme
+) -> Iterator[CellValue]:
     candidates: deque[int] = deque()
     count = 0
     empty = state.finish()
     for i in range(len(column)):
         if i >= size:
-            count -= column._is_valid(i - size)
+            count -= column.validity.get(i - size)
             if candidates and candidates[0] == i - size:
                 candidates.popleft()
         value = column.get(i)
@@ -86,7 +88,7 @@ def cumulative(column: Column, op: CumulativeOp) -> Column:
     spec = reduction_spec(op, column.dtype)
     state = spec.accumulator(column.dtype)
 
-    def prefixes() -> Iterator[_Scalar]:
+    def prefixes() -> Iterator[CellValue]:
         for i in range(len(column)):
             value = column.get(i)
             if value is None:

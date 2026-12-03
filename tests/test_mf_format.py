@@ -114,6 +114,22 @@ def test_golden_nullable_boolean(tmp_path: Path) -> None:
     assert path.read_bytes() == GOLDEN
 
 
+@pytest.mark.parametrize("height", [0, 2], ids=["empty", "nonempty"])
+@pytest.mark.parametrize("alongside", [False, True], ids=["only-name", "with-named-column"])
+def test_mf1_roundtrips_empty_column_names(tmp_path: Path, height: int, alongside: bool) -> None:
+    source = mf.DataFrame({"x": range(height)}, schema={"x": mf.Int64})
+    original = (
+        source.select(mf.col("x").alias(""), mf.col("x")) if alongside else source.rename({"x": ""})
+    )
+    path = tmp_path / "empty-name.mf"
+    mf.write_mf(original, path)
+    raw = path.read_bytes()
+    (name_length,) = unpack_from("<H", raw, PREFIX_SIZE)
+    assert name_length == 0
+    assert_same(mf.read_mf(path), original)
+    assert_same(mf_format._decode_mf(BytesIO(raw), len(raw)), original)
+
+
 def test_schema_descriptors_and_physical_bytes(tmp_path: Path) -> None:
     nan_bits = 0xFFF8000000000042
     df = mf.DataFrame(
@@ -209,6 +225,7 @@ def test_sliced_category_dictionaries_stay_independent(tmp_path: Path) -> None:
 
 
 def test_every_prefix_and_byte_replacement() -> None:
+    """Reject every truncation and single-byte change with the original checksums."""
     for original in (GOLDEN, wire(5, []), wire(0, [(b"s", 4, 0, [bytes(4), b""])])):
         for stop in range(len(original)):
             rejected(original[:stop])
@@ -291,8 +308,10 @@ def test_checksums_footer_and_extra_bytes() -> None:
 @pytest.mark.parametrize(
     ("columns", "message"),
     [
-        ([(b"", 1, 0, [b""])], "Empty or duplicate MF1 column name: ''"),
-        ([(b"n", 1, 0, [b""])] * 2, "Empty or duplicate MF1 column name: 'n'"),
+        pytest.param(
+            [(b"", 1, 0, [b""])] * 2, "Duplicate MF1 column name: ''", id="duplicate-empty"
+        ),
+        ([(b"n", 1, 0, [b""])] * 2, "Duplicate MF1 column name: 'n'"),
         ([(b"b", 3, 1, [b"", b""])], "Column 'b': redundant validity bitmap"),
         ([(b"b", 3, 1, [b""])], "Truncated MF1 header"),
     ],
@@ -404,7 +423,6 @@ def test_name_and_dimension_boundaries(tmp_path: Path) -> None:
         assert_same(mf.read_mf(path), original)
     for invalid in [
         mf.DataFrame(schema={limit_name + "x": mf.Boolean}),
-        mf.DataFrame(schema={"": mf.Int64}),
         mf.DataFrame(schema={"\ud800": mf.Int64}),
         mf.DataFrame({"cat": ["\ud800"]}, schema={"cat": mf.Categorical}),
         mf.DataFrame._from_columns({}, 8_388_609),

@@ -5,16 +5,16 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from miniframe import Categorical, DType, Float64, Int64, ShapeError, String
-from miniframe.column import Column, _Scalar
+from miniframe import Categorical, CellValue, DType, Float64, Int64, ShapeError, String
+from miniframe.column import Column
 from miniframe.ops.groupby import Partition
 
 
-def key_token(row: tuple[_Scalar, ...]) -> tuple[object, ...]:
+def key_token(row: tuple[CellValue, ...]) -> tuple[object, ...]:
     return tuple("NaN" if isinstance(x, float) and isnan(x) else x for x in row)
 
 
-def partition_of(rows: list[tuple[_Scalar, ...]], dtypes: tuple[DType, ...]) -> Partition:
+def partition_of(rows: list[tuple[CellValue, ...]], dtypes: tuple[DType, ...]) -> Partition:
     keys = [Column([row[i] for row in rows], dtype) for i, dtype in enumerate(dtypes)]
     return Partition.from_keys(keys, len(rows))
 
@@ -76,7 +76,7 @@ def test_broadcast_repeats_each_group_value_at_its_rows() -> None:
         max_size=30,
     )
 )
-def test_partition_invariants(rows: list[tuple[_Scalar, ...]]) -> None:
+def test_partition_invariants(rows: list[tuple[CellValue, ...]]) -> None:
     partition = partition_of(rows, (Float64, String))
     tokens = list(map(key_token, rows))
     order = list(dict.fromkeys(tokens))

@@ -9,11 +9,11 @@ from typing import cast
 
 from ..bitmap import Bitmap
 from ..column import Column
-from ..dtype import INT64_MAX, INT64_MIN, DType, Float64, Int64
+from ..dtype import INT64_MAX, INT64_MIN, CellValue, DType, Float64, Int64, scalar_dtype
 from ..errors import ComputeError, SchemaError
 
 type _Number = int | float
-type _Operand = Column | int | float | None
+type _Operand = Column | CellValue
 type _Operation = Callable[[_Number, _Number], _Number]
 
 
@@ -35,13 +35,15 @@ def _numeric_dtype(operand: _Operand) -> DType | None:
         return Float64
     if operand is None:
         return None
+    if scalar_dtype(operand) is not None:
+        raise SchemaError(f"expected a numeric operand, got {type(operand).__name__}")
     raise TypeError(f"expected a numeric Column, int, float or None, got {type(operand).__name__}")
 
 
-def _values(operand: Column | _Number, length: int) -> Iterable[_Number]:
+def _values(operand: Column | int | float | bool | str, length: int) -> Iterable[_Number]:
     if isinstance(operand, Column):
         return operand.numeric_storage()
-    return repeat(operand, length)
+    return repeat(cast(_Number, operand), length)
 
 
 def _divide(left: _Number, right: _Number) -> float:

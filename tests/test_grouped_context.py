@@ -13,6 +13,7 @@ import miniframe.expr as syntax
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ColumnNotFoundError,
     ComputeError,
     DataFrame,
@@ -26,7 +27,7 @@ from miniframe import (
     col,
     lit,
 )
-from miniframe.column import Column, _Scalar
+from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.eval import _reduce_within_groups, evaluate_grouped
 from miniframe.expr import is_row_local, root_aggregation, walk
@@ -45,11 +46,11 @@ def interleaved() -> DataFrame:
     return DataFrame({"k": ["x", "y", "x", "y", "x"], "a": [3, 10, None, 30, 1]})
 
 
-def key_token(row: tuple[_Scalar, ...]) -> tuple[object, ...]:
+def key_token(row: tuple[CellValue, ...]) -> tuple[object, ...]:
     return tuple("NaN" if isinstance(x, float) and isnan(x) else x for x in row)
 
 
-def observed(value: _Scalar) -> object:
+def observed(value: CellValue) -> object:
     if isinstance(value, float):
         return "NaN" if isnan(value) else (float, value, copysign(1.0, value))
     return type(value), value
@@ -59,12 +60,12 @@ def snapshot(df: DataFrame) -> list[tuple]:
     return [(name, physical_snapshot(df[name]._column)) for name in df.columns]
 
 
-def reduced(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[_Scalar]:
+def reduced(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[CellValue]:
     result = df.group_by(*keys or ("k",)).agg(expr.alias("out"))["out"]
     return result.to_list()
 
 
-def spread(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[_Scalar]:
+def spread(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[CellValue]:
     result = df.select(expr.over(*keys or ("k",)).alias("out"))["out"]
     return result.to_list()
 
@@ -91,7 +92,7 @@ def spread(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[_Scalar]:
         pytest.param(lit(1).cum_sum().sum(), [3, 3], id="literal-window"),
     ],
 )
-def test_aggregates_see_only_their_group(expr: Expr, expected: list[_Scalar]) -> None:
+def test_aggregates_see_only_their_group(expr: Expr, expected: list[CellValue]) -> None:
     df = sample()
     before = snapshot(df)
     assert reduced(df, expr) == expected
@@ -152,7 +153,7 @@ def test_computed_keys_are_evaluated_over_the_whole_frame() -> None:
         pytest.param(A.cum_min().n_unique(), 1, id="n-unique"),
     ],
 )
-def test_all_null_operands(expr: Expr, expected: _Scalar) -> None:
+def test_all_null_operands(expr: Expr, expected: CellValue) -> None:
     df = DataFrame({"k": ["x", "x"], "a": [None, None]}, schema={"a": Int64})
     assert reduced(df, expr) == [expected]
     assert spread(df, expr) == [expected] * 2
@@ -520,7 +521,7 @@ SCHEMA = {
 }
 AGGREGATES = ("sum", "mean", "min", "max", "count", "len", "n_unique", "std", "var", "first")
 NONNUMERIC = ("count", "len", "n_unique", "first", "last")
-type Record = tuple[_Scalar, ...]
+type Record = tuple[CellValue, ...]
 
 
 @dataclass(frozen=True, eq=False)

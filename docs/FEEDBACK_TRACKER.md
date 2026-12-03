@@ -31,13 +31,13 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 64 |
-| PARTIAL | 17 |
-| Outstanding (TODO and IN PROGRESS) | 99 |
+| DONE | 80 |
+| PARTIAL | 18 |
+| Outstanding (TODO and IN PROGRESS) | 82 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
-| Current algorithmic core, local estimate | 2,418 |
-| Remaining deficit to 3,000, local estimate | 582 |
+| Current algorithmic core, local estimate | 2,433 |
+| Remaining deficit to 3,000, local estimate | 567 |
 
 Items by priority: P0 defect 5, P1 required 100, P1 selected extension 11, P2 recommended 63, P3 optional 1, P4 alternative 2.
 
@@ -246,7 +246,7 @@ The exhaustive reader sweep is included in mutmut. No mutation or CI-profile run
 
 ### Patch 08 validation
 
-Patch 08 builds on `18ab6fe` and awaits manual review. PP5 observes the concrete write stages on real temporary files. Short writes fail before replacement, and a secondary close or unlink error appears on the original exception as a note. The missing-parent error identifies the requested destination.
+Patch 08 was committed as `d94c561` on top of `18ab6fe`. PP5 observes the concrete write stages on real temporary files. Short writes fail before replacement, and a secondary close or unlink error appears on the original exception as a note. The missing-parent error identifies the requested destination.
 
 | Command | Result |
 |---|---|
@@ -259,6 +259,23 @@ Patch 08 builds on `18ab6fe` and awaits manual review. PP5 observes the concrete
 
 Boundary fixtures exercise all nine historical MUT-05 scenarios and cumulative accounting for MUT-06. Neither mutation verification nor a CI-profile run was performed. cloc 2.10 counts 333 code lines in `mf_format.py`, up 15, for a local core estimate of 2,418.
 
+### Patch 09 validation
+
+Patch 09 builds on `d94c561` and awaits manual review. MiniFrame preserves the signed infinity and NaN results for division by zero in design 5.2. The requested reference to a division-by-zero ComputeError conflicts with this existing contract.
+
+| Command or check | Result |
+|---|---|
+| Focused pytest for column, frame, series, eval, expr, arithmetic, compare, cast, join, window and MF1 | 1,291 passed in 23.13 s |
+| `uv run ruff check .` | passed |
+| `uv run ruff format --check .` | 56 files already formatted |
+| `uv run mypy miniframe tests/test_column.py tests/strategies.py tests/test_mf_format.py` | passed, 25 files |
+| `uv run pytest -q` | 1,876 passed in 75.22 s under the default dev profile |
+| `git diff --check` | passed |
+
+Local probes used Polars 2.1.0, DuckDB 2.0.0 and PyArrow 26.0.1. Polars and DuckDB returned true for NaN equality and greater-than against 1.0. PyArrow returned false for both. Polars reported equality for the mixed numeric example and kept the right key name and order when requested. The full executable oracle registry and mutation verification remain separate work.
+
+cloc 2.10 estimates 2,433 algorithmic core lines, up 15 from Patch 08 using the same file classification.
+
 ## Findings
 
 ### Confirmed bugs
@@ -269,7 +286,7 @@ Boundary fixtures exercise all nine historical MUT-05 scenarios and cumulative a
 | BUG-02 | §13 Bug 2, H3, §7 | `write_mf` must give a new file the umask default mode and keep the mode of an existing file. Add H3. | P0 defect | DONE | Design 8.6 and `docs/mf1-format.md`. H3 (verbatim run and `test_h3_written_file_gets_ordinary_permissions`) fails on `abec4ac` with `0o600` twice and passes now. `test_new_file_follows_the_umask` (022, 027, 077) and `test_replacement_keeps_permissions_under_any_umask` (six mode and umask pairs) run in subprocesses with their own umask. | `5df4722` |
 | BUG-03 | §13 Bug 3, H2, §4.B | Choose one Int64 overflow rule for every sum, write it in design 8.5 and 10.2, implement it once, add H2. Needs PP-2, PP-3, ORC-01. | P0 defect | DONE | Design 8.5 and 10.2. Exact Int64 sum checks only emitted results. H2 fails 2 of 6 orders on `a20e240` and passes all 6 on Patch 02. PP-2, PP-3, and both final-check and prefix-check faults exercised. | `f3350aa` |
 | BUG-04 | §13 Bug 4, H4 | Decide in design 5.2 whether Booleans are ordered. Let one function decide orderable dtypes for `min`, `max`, `cum_*`, `rolling_*`, comparisons, `sort` and `rank`. Add H4 and update the twelve test items that assert rejection. | P0 defect | DONE | Design 5.2 and 8.5 define `False < True`. Comparisons retain the existing mixed-dtype rules and extrema admit every supported dtype through ReductionSpec. All eight H4 cases fail on `f3350aa` and pass with Patch 03. Boolean extrema, ordering comparisons, sort and rank stability, and numeric rejection are covered. | `ff7a815` |
-| BUG-05 | §13 Bug 5, H5, §10 | Reject `set`, `str` and `bytes` columns in `DataFrame` and `Series` with `TypeError`. State accepted containers in design 4.6. Add H5, one negative test per constructor and input kind. | P0 defect | DONE | Design 4.4 and 4.6. `series._build_column` serves both constructors. `test_h5_constructors_reject_unordered_or_text_values`: all six cases fail on `ff7a815` and pass now. `test_constructors_reject_scalar_and_unordered_values` covers each input kind per constructor with the exact message. Ordered iterables, one-shot iterators, empty inputs and text cells are covered as accepted inputs. Tests in `test_frame.py`. | `abec4ac` |
+| BUG-05 | §13 Bug 5, H5, §10 | Reject `set`, `str` and `bytes` columns in `DataFrame` and `Series` with `TypeError`. State accepted containers in design 4.6. Add H5, one negative test per constructor and input kind. | P0 defect | DONE | Design 4.4 and 4.6. `series._build_column` serves both constructors. `test_h5_constructors_reject_unordered_or_text_values`: all six cases fail on `ff7a815` and pass now. `test_constructors_reject_scalar_and_unordered_values` covers each input kind per constructor with the exact message. Ordered iterables, one-shot iterators, empty inputs and text cells are covered as accepted inputs. Tests in `test_frame.py` (`abec4ac`). Patch 09 also rejects a custom collections.abc.Set through both constructors and tests ordered mapping keys and memoryview. | pending |
 
 ### Architecture cluster A: grouped evaluation context
 
@@ -310,39 +327,39 @@ Each item needs the same answer in the design document, code, tests and register
 |---|---|---|---|---|---|---|
 | DEC-01 | §4 decisions row 1 | A reduction in `select` repeats on every row. | P1 required | DONE | Kept. Design 4.5, register row 9. `tests/test_grouped_context.py`: `test_selected_reduction_repeats_on_every_row_unlike_polars`. | `a20e240` |
 | DEC-02 | §4 decisions row 2, §4.A | A reduction of a literal or nested reduction uses the broadcast scalar. | P1 required | DONE | Kept, with rationale. Design 4.5, register row 9. `tests/test_grouped_context.py`: `test_literal_reductions_span_their_context`, `test_scalar_broadcast_deviates_from_polars`. | `a20e240` |
-| DEC-03 | §4 decisions row 3 | Output name ignores inner aliases and literal-first operands. | P1 required | TODO | — | — |
+| DEC-03 | §4 decisions row 3 | Output name ignores inner aliases and literal-first operands. | P1 required | DONE | Design 4.5 and registry row 13 document naming. test_output_names checks root and inner aliases, literal-first expressions and empty source names. Probed Polars 2.1.0 for both examples. | pending |
 | DEC-04 | §4 decisions row 4 | NaN is the largest value in `min`, `max`, `cum_max`, `rolling_*`. | P1 required | DONE | Design 5.2, 8.5 and register row 11. PP-3 includes NaN in the applicable extrema contexts. `test_nan_max_deviates_from_polars` records the pinned Polars behavior. | `f3350aa` |
-| DEC-05 | §4 decisions row 5, §7 | NaN comparisons are IEEE 754. Register row 7 is wrong: Polars 2.1.0 and DuckDB 2.0.0 answer `NaN == NaN` with true. Name the oracle each rule follows. | P1 required | TODO | — | — |
-| DEC-06 | §4 decisions row 6 | Strictness of single-value casts (`1.5` to Int64, `2**53 + 1` to Float64, `nan`, `inf`, `1e-400` strings). | P1 required | TODO | — | — |
-| DEC-07 | §4 decisions row 7 | Supported casts, including that support is checked by dtype even for empty columns. | P1 required | TODO | — | — |
-| DEC-08 | §4 decisions row 8 | Int64 against Float64 compares exactly. | P1 required | TODO | — | — |
-| DEC-09 | §4 decisions row 9 | Right join layout, key names and row order. Register row 6 covers only the full join. | P1 required | TODO | — | — |
+| DEC-05 | §4 decisions row 5, §7 | NaN comparisons are IEEE 754. Register row 7 is wrong: Polars 2.1.0 and DuckDB 2.0.0 answer `NaN == NaN` with true. Name the oracle each rule follows. | P1 required | DONE | Design 5.2 and registry row 7 distinguish IEEE expressions, total-order extrema and normalized keys. Expression and kernel regressions verify MiniFrame. Polars 2.1.0 and DuckDB 2.0.0 return true for the two NaN comparisons; PyArrow 26.0.1 returns false. | pending |
+| DEC-06 | §4 decisions row 6 | Strictness of single-value casts (`1.5` to Int64, `2**53 + 1` to Float64, `nan`, `inf`, `1e-400` strings). | P1 required | DONE | Design 5.2 and row 14 document fractional, precision, nonfinite-text and underflow rejections. Cast tests exercise those cases, including 1.5 and 1e-400. Probed installed Polars and DuckDB. | pending |
+| DEC-07 | §4 decisions row 7 | Supported casts, including that support is checked by dtype even for empty columns. | P1 required | DONE | Design 5.2 documents the five-by-five cast matrix. The cast suite checks every pair on empty, all-null and populated inputs. Registry row 15 records the probed Boolean-to-Float64 difference. | pending |
+| DEC-08 | §4 decisions row 8 | Int64 against Float64 compares exactly. | P1 required | DONE | Expression and comparison tests distinguish 2**53 + 1 from float(2**53). A Polars 2.1.0 probe gives equality. Design 5.2 and registry row 16 record the contract. | pending |
+| DEC-09 | §4 decisions row 9 | Right join layout, key names and row order. Register row 6 covers only the full join. | P1 required | DONE | Design 4.7 and row 6 cover right and full join. test_exact_order_and_schema checks left names and positions, left-major matches and trailing unmatched right rows. Probed Polars right join with maintain_order=right. | pending |
 | DEC-10 | §4 decisions row 10 | Exact float sums against oracle rounding. | P1 required | DONE | Design 8.5 and register row 12. `test_exact_float_sum_deviates_from_polars`, `test_std_before_float_rounding_deviates_from_polars`, and exact-rational tests cover cancellation and taking the square root before rounding. | `f3350aa` |
-| DEC-11 | §4 decisions row 11 | Positional access: `Series[-1]` and out-of-range `slice` raise. See API-02, API-03. | P1 required | TODO | — | — |
+| DEC-11 | §4 decisions row 11 | Positional access: `Series[-1]` and out-of-range `slice` raise. See API-02, API-03. | P1 required | DONE | Design 4.4 and the Column/Series tests specify built-in nonnegative indexing, strict slice bounds and an empty slice at the end. See API-02 and API-03. | pending |
 | DEC-12 | §11 group 4 | Which of two tied zeros `min` and `max` return. See MUT-04. | P2 recommended | DONE | Design 5.2 and 8.5. `test_extrema_keep_the_first_tied_zero` covers both orders of signed zero, both extrema, and all applicable contexts, including expiry from a rolling window. | `f3350aa` |
 
 ### API design
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| API-01 | §4 API | Add `TypeError`, `ValueError` and `IndexError` to the error contract of design 4.10. | P2 recommended | TODO | — | — |
-| API-02 | §4 API | Position errors in the user's terms, for example `row 5 out of range for length 1`. | P2 recommended | TODO | — | — |
-| API-03 | §4 API | `Column` checks positions itself before any storage read. Run index tests on columns with and without nulls. | P2 recommended | TODO | — | — |
-| API-04 | §4 API | `Series` and expressions raise one class for the same misuse (`+ "x"`, `& 1`). | P2 recommended | TODO | — | — |
+| API-01 | §4 API | Add `TypeError`, `ValueError` and `IndexError` to the error contract of design 4.10. | P2 recommended | DONE | Design 4.10 distinguishes domain errors, invalid argument type/value, invalid position, filesystem failures and internal invariant violations. Design 10.6 treats documented argument errors according to context. | pending |
+| API-02 | §4 API | Position errors in the user's terms, for example `row 5 out of range for length 1`. | P2 recommended | DONE | Exact messages identify the row or slice and column length. Series and Column tests cover dense and nullable input, empty columns and all five dtypes. | pending |
+| API-03 | §4 API | `Column` checks positions itself before any storage read. Run index tests on columns with and without nulls. | P2 recommended | DONE | Column validates positions and slices before physical reads. Fault guards in the positional suite verify the order, including String and Categorical take. | pending |
+| API-04 | §4 API | `Series` and expressions raise one class for the same misuse (`+ "x"`, `& 1`). | P2 recommended | DONE | Shared kernel checks reject incompatible logical types with SchemaError. Eager/expression tests include reflected operators. Unsupported arbitrary objects still raise TypeError. Design 5.2 preserves IEEE division by zero. | pending |
 | API-05 | §4 API | Decide how `read_mf` reports `OSError`, in particular a missing file. | P2 recommended | DONE | Both public MF1 functions propagate filesystem errors. Tests check the real missing-file errno and filename and preserve injected open, fstat and read errors by identity. | `18ab6fe` |
 | API-06 | §4 API | Accept and document the same path kinds in `read_mf` and `write_mf` (file descriptor, `bytes` path). | P2 recommended | DONE | Shared path normalization accepts text paths and text-returning path-like objects. Tests reject bytes, bytes-returning path-like objects and descriptors in both APIs and confirm the descriptor stays open. | `18ab6fe` |
-| API-07 | §4 API, §10 | `write_mf` into a missing directory must name the destination, not the temporary file. Add the missing negative test. | P2 recommended | DONE | A missing destination directory raises FileNotFoundError with ENOENT and the requested filename. The original exclusive-create error is chained. | pending |
-| API-08 | §4 API | Docstrings for `rank` result dtypes, `DataFrame.equals`, `shift` direction, and one wording for `n_unique`. | P2 recommended | TODO | — | — |
-| API-09 | §4 API | Export `GroupBy`. Publish one cell-value type instead of private `_Scalar` and `Column` in public signatures. See STY-02. | P2 recommended | TODO | — | — |
-| API-10 | §4 API | Empty column names: reject in the constructor or allow in MF1, and document in design 4.9. | P2 recommended | TODO | — | — |
-| API-11 | §4 API | Describe the typed null in design 4.5. Reject or document `fill_null(None)`. | P2 recommended | TODO | — | — |
+| API-07 | §4 API, §10 | `write_mf` into a missing directory must name the destination, not the temporary file. Add the missing negative test. | P2 recommended | DONE | A missing destination directory raises FileNotFoundError with ENOENT and the requested filename. The original exclusive-create error is chained. | `d94c561` |
+| API-08 | §4 API | Docstrings for `rank` result dtypes, `DataFrame.equals`, `shift` direction, and one wording for `n_unique`. | P2 recommended | DONE | Docstrings and design 4.4–4.6 specify rank output types, shift direction, equality and n_unique. Window and equality tests verify the contracts, including non-reflexive equality with null_equal=False. | pending |
+| API-09 | §4 API | Export `GroupBy`. Publish one cell-value type instead of private `_Scalar` and `Column` in public signatures. See STY-02. | P2 recommended | DONE | CellValue and GroupBy are publicly exported. Series comparisons omit Column annotations while accepting the same internal operands at runtime. Export and annotation tests pass. | pending |
+| API-10 | §4 API | Empty column names: reject in the constructor or allow in MF1, and document in design 4.9. | P2 recommended | DONE | MF1 permits a zero-byte name with the same version-1 layout. Round trips for empty and populated frames pass. The reader still rejects duplicate names including duplicate empty names, and existing malformed-name cases pass. | pending |
+| API-11 | §4 API | Describe the typed null in design 4.5. Reject or document `fill_null(None)`. | P2 recommended | DONE | Typed null and fill_null(None) documented and tested in both expression and eager paths where applicable. | pending |
 
 ### Code quality and maintainability
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | STY-01 | §5 | Read-only `Column.storage` and `validity`. Remove underscores from helpers that other modules import. | P2 recommended | PARTIAL | Read-only storage and validity properties and typed accessors replace cross-module physical field access. Other package-private helper names remain. | `0e82e4d` |
-| STY-02 | §5 | One name per concept: cell value, mode flags passed by keyword, unit in every offset and length name. | P2 recommended | PARTIAL | Reduction state uses keyword-only mode flags and `_Scalar` for logical cells. Broader naming and unit work remains. | `f3350aa` |
+| STY-02 | §5 | One name per concept: cell value, mode flags passed by keyword, unit in every offset and length name. | P2 recommended | PARTIAL | Reduction state uses keyword-only mode flags (`f3350aa`). CellValue is shared across production signatures and repository tests. Broader naming and unit work remains. | pending |
 | STY-03 | §5 | Use `window_size` and `min_periods` throughout. Rename `periods` to a verb. | P2 recommended | TODO | — | — |
 | STY-04 | §5, §3 | One shared root-aggregation traversal used by `Expr.over` and `GroupBy.agg`. | P2 recommended | DONE | `expr.root_aggregation` replaces `is_root_aggregation` and both inline loops. `test_expr.py::test_reduction_metadata`, `test_window.py::test_expr_composition_and_scalar_broadcast`. | `a20e240` |
 | STY-05 | §5 | Document cross-field invariants of `_FloatTotal`, `_SlidingTotal` and `_StringStorage` at their declarations. Rename `_FloatTotal.total`. Separate the Int64 window total. | P2 recommended | PARTIAL | `_FloatTotal` documents its numerator/denominator invariant and reversible nonfinite counts. Int64 windows have their own integer state. String storage documentation remains. | `f3350aa` |
@@ -358,8 +375,8 @@ Each item needs the same answer in the design document, code, tests and register
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | ORC-01 | §7 oracles | Rewrite the overflow oracles in `test_aggregate.py` and `test_groupby.py::test_checked_sums` from the design rule, not the code's prefix loop. Depends on BUG-03. | P1 required | DONE | `test_nullable_numeric_reductions` and `test_checked_sums` now use Python's exact sum and final bounds. Cumulative overflow checks remain. H2 and PP-2 distinguish prefix and result checking. | `f3350aa` |
-| ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | PARTIAL | Patch 01 covered row 9 against Polars and probed row 10. Patch 02 adds Polars tests for rows 11 and 12 and locally probed DuckDB Float64 cancellation. Full parametrization across both oracles remains. | `f3350aa` |
-| ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | PARTIAL | Patch 01 added rows 9 and 10. Patch 02 clarifies row 3 and adds rows 11 and 12 for NaN extrema and exact Float64 reduction differences. The other deviations and row 7 correction remain. | `f3350aa` |
+| ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | PARTIAL | Patch 01 covered row 9 against Polars and probed row 10. Patch 02 (`f3350aa`) added Polars tests for rows 11 and 12 and probed DuckDB cancellation. Patch 09 locally probes naming, NaN, casts, mixed numeric comparisons and right joins. A full executable registry remains. | pending |
+| ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | PARTIAL | Patch 01 added rows 9 and 10. Patch 02 (`f3350aa`) clarified row 3 and added rows 11 and 12. Patch 09 corrects rows 6 and 7 and adds rows 13–16. Registry completion remains open. | pending |
 | ORC-04 | §7 register | Optional: keep register rows as data that differential tests import. | P3 optional | TODO | — | — |
 | ORC-05 | §7 comparison layer | Make `same` in `test_window.py` compare the sign of zero. Keep `canonical` in `test_join.py` as it is. | P2 recommended | DONE | `test_window.py::same` and PP-3 compare zero signs while normalizing NaN. The join key oracle is unchanged. The tied-extrema injection fails all 4 explicit cases. | `f3350aa` |
 | ORC-06 | §7 table | Add the pandas comparison where semantics agree. | P2 recommended | TODO | — | — |
@@ -374,7 +391,7 @@ Each item needs the same answer in the design document, code, tests and register
 | PP-2 | §8 PP2 | Integer sums do not depend on row order in any context, with values near 2^62. | P1 required | DONE | `test_pp2_permutation_invariance` covers Series, select, agg, aggregated over, and full-width rolling. It uses exact Python sums, boundary and cancellation generators, and explicit positive/negative cases. Rolling emits only when all valid observations are present. | `f3350aa` |
 | PP-3 | §8 PP3 | One reduction gives one result in six contexts. | P1 required | DONE | In Patch 02 (`f3350aa`), `test_pp3_reduction_contract` covers 11 operations across 5 dtypes and 4 core contexts, plus only the applicable cumulative and rolling operations. Independent exact sums, fractions, statistics and window slices check values, types and errors under the CI profile. Patch 03 extends the model to expect Boolean extrema in all supported contexts. | `ff7a815` |
 | PP-4 | §8 PP4 | Trees over every row-local operator of design 4.5 agree bit for bit with a row model on special values. The focused PP-1 generator does not replace this. | P1 required | TODO | — | — |
-| PP-5 | §8 PP5, §7 | Fail every I/O call of `write_mf` in turn, including partial writes and full disk: destination unchanged, no temporary file, retry succeeds. See MF1-01. | P1 required | DONE | Patch 05 (`5df4722`) covered fchmod and os.replace faults. The PP5 matrix now covers every applicable pre-commit stage, plus unlink failure. It checks immediate errors, partial ENOSPC, short returns, preserved bytes and mode or absence, closed descriptors, cleanup and canonical retries. | pending |
+| PP-5 | §8 PP5, §7 | Fail every I/O call of `write_mf` in turn, including partial writes and full disk: destination unchanged, no temporary file, retry succeeds. See MF1-01. | P1 required | DONE | Patch 05 (`5df4722`) covered fchmod and os.replace faults. The PP5 matrix now covers every applicable pre-commit stage, plus unlink failure. It checks immediate errors, partial ENOSPC, short returns, preserved bytes and mode or absence, closed descriptors, cleanup and canonical retries. | `d94c561` |
 | PP-6 | §8 PP6, §10 | Every expression, including ill-typed ones, in every context ends in a result or a documented error. See FUZ-01. | P1 required | TODO | — | — |
 
 ### Generator coverage
@@ -402,7 +419,7 @@ Each item needs the same answer in the design document, code, tests and register
 |---|---|---|---|---|---|---|
 | FUZ-01 | §7, §8, §10, design 10.6 | Random schemas and expressions, including ill-typed ones, raise only documented errors. Implemented by PP-6. | P1 required | TODO | — | — |
 | FUZ-02 | §8 fuzzing | Add the planned MF1 timeout check. | P2 recommended | TODO | — | — |
-| FUZ-03 | §10 | Positional access (`Series[i]`, `slice`) raised the only uncontrolled exceptions in the instructor's 16,000 trees. See API-01, API-02, DEC-11. | P2 recommended | TODO | — | — |
+| FUZ-03 | §10 | Positional access (`Series[i]`, `slice`) raised the only uncontrolled exceptions in the instructor's 16,000 trees. See API-01, API-02, DEC-11. | P2 recommended | PARTIAL | The targeted positional cases are documented and covered by API-01, API-02 and DEC-11. The full expression fuzz campaign was not rerun. | pending |
 
 ### Test readability
 
@@ -447,7 +464,7 @@ One item per missing or partly covered operation in the section 10 matrix. All g
 | NEG-23 | §10 rolling | Input unchanged after failure. | P1 required | DONE | Text dtype rejection and emitted-window overflow tests assert that the input frame is unchanged. | `f3350aa` |
 | NEG-24 | §10 cum | Unknown column. | P1 required | TODO | — | — |
 | NEG-25 | §10 cum | Input unchanged after failure. | P1 required | DONE | `test_emitted_sum_overflow_leaves_input_unchanged[cumulative]` checks the exact error and unchanged frame. | `f3350aa` |
-| NEG-26 | §10 positional access | `Series[i]` and `slice` out of range on columns without nulls. See API-03. | P1 required | TODO | — | — |
+| NEG-26 | §10 positional access | `Series[i]` and `slice` out of range on columns without nulls. See API-03. | P1 required | DONE | Dense Series tests cover both sides of the index boundary and strict slices for every dtype. Column tests also cover nullable and zero-length inputs and take. | pending |
 | NEG-27 | §10 what to do | One helper that checks error type, exact message and unchanged input. | P2 recommended | TODO | — | — |
 
 ### Mutation-testing gaps
@@ -460,8 +477,8 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 | MUT-02 | §11 group 2 | `mean`, `var`, `std` of Boolean in group by and `over` (6 mutants). | P1 required | DONE | The six old grouped validation mutants survived Patch 01 at `a20e240`. That guard was replaced with registry validation. Allowing Boolean mean, var and std in the registry fails all 12 grouped and over cases. | `f3350aa` |
 | MUT-03 | §11 group 3 | `var().over(k)` without 50-digit precision (1 mutant). | P1 required | DONE | Patch 01 at `a20e240` removed old window.over and set precision in reduce_groups. Patch 02 moves ownership to `_Welford`. The replacement 28-digit fault fails 10 precision cases spanning Series, select, group-by, over and the group-local path. | `f3350aa` |
 | MUT-04 | §11 group 4 | Tied zeros in grouped `max` and `min` (2 mutants). | P1 required | DONE | Both old grouped comparison mutants survived Patch 01 at `a20e240`. The shared strict comparison now serves all extrema. Replacing ties with the last value fails all 4 dedicated cases. | `f3350aa` |
-| MUT-05 | §11 group 5 | MF1 limits at their documented values (9 mutants). | P1 required | PARTIAL | Tests accept each inclusive boundary and reject maximum plus one through the writer and decoder. Exact file and dictionary limits also exercise zero-based size counters, incremental dictionary encoding and decoder layout checks. Mutation verification remains. | pending |
-| MUT-06 | §11 group 6 | Writer file-size check uses all columns (1 mutant). | P1 required | PARTIAL | Two nullable columns with five payload buffers serialize to exactly 164 bytes. Adding one UTF-8 byte makes both APIs reject the frame under that budget. Independent wire bytes check the header, descriptors, CRC, all payloads and footer. Mutation verification remains. | pending |
+| MUT-05 | §11 group 5 | MF1 limits at their documented values (9 mutants). | P1 required | PARTIAL | Tests accept each inclusive boundary and reject maximum plus one through the writer and decoder. Exact file and dictionary limits also exercise zero-based size counters, incremental dictionary encoding and decoder layout checks. Mutation verification remains. | `d94c561` |
+| MUT-06 | §11 group 6 | Writer file-size check uses all columns (1 mutant). | P1 required | PARTIAL | Two nullable columns with five payload buffers serialize to exactly 164 bytes. Adding one UTF-8 byte makes both APIs reject the frame under that budget. Independent wire bytes check the header, descriptors, CRC, all payloads and footer. Mutation verification remains. | `d94c561` |
 | MUT-07 | §11 group 7 | A set of Booleans as `descending` flags (1 mutant). | P1 required | TODO | — | — |
 | MUT-08 | §11 group 8 | Reader keeps the file-system error message (1 mutant). | P1 required | DONE | The old wrapping branch was removed. Open and read failure regressions assert the original exception object, preserving its error message and metadata. No mutation run was made. | `18ab6fe` |
 | MUT-09 | §11 group 9 | `lit(1).cum_sum()` returns values (1 mutant). | P1 required | DONE | `test_aggregates_see_only_their_group[literal-window]` evaluates it. The cumulative-height mutant of `evaluate_expr` is killed in the local run. | `a20e240` |
@@ -496,9 +513,9 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| MF1-01 | §7 fault injection | Fault tests for temporary-file creation, each write, partial write, close, full disk, cleanup and retry. Implemented by PP-5. | P1 required | DONE | Patch 05 (`5df4722`) covered collisions and exhaustion, permission changes, replacement, cleanup and retry. PP-5 now covers metadata, creation, every write, flush, close and both short and partial writes. Separate cleanup faults verify exception notes and the retained temporary file when unlink fails. | pending |
+| MF1-01 | §7 fault injection | Fault tests for temporary-file creation, each write, partial write, close, full disk, cleanup and retry. Implemented by PP-5. | P1 required | DONE | Patch 05 (`5df4722`) covered collisions and exhaustion, permission changes, replacement, cleanup and retry. PP-5 now covers metadata, creation, every write, flush, close and both short and partial writes. Separate cleanup faults verify exception notes and the retained temporary file when unlink fails. | `d94c561` |
 | MF1-02 | §7 | Split `read_mf` into opening and `decode_mf(stream, size)`. Run unit and fuzz tests from memory and keep the byte sweep under mutation. | P2 recommended | DONE | read_mf owns the file and delegates to the bounded stream decoder. Corruption and fuzz tests use BytesIO. The unchanged exhaustive sweep is selected under mutmut. | `18ab6fe` |
-| MF1-03 | §7 | State in `docs/mf1-format.md` which failures the writer survives (no `fsync`). | P2 recommended | DONE | Design 8.6 and the MF1 specification document the no-fsync durability boundary (`5df4722`). Patch 08 details pre-replacement failures, short writes, ENOSPC, failed cleanup and canonical retries. | pending |
+| MF1-03 | §7 | State in `docs/mf1-format.md` which failures the writer survives (no `fsync`). | P2 recommended | DONE | Design 8.6 and the MF1 specification document the no-fsync durability boundary (`5df4722`). Patch 08 details pre-replacement failures, short writes, ENOSPC, failed cleanup and canonical retries. | `d94c561` |
 | MF1-04 | §7, §13 Bug 2 | Test file metadata, not only bytes. See BUG-02. | P1 required | DONE | File modes are checked by the BUG-02 tests, `test_replacement_is_private_until_its_permissions_are_set`, `test_special_mode_bits_are_not_copied` and `test_new_file_matches_an_ordinary_file`. | `5df4722` |
 
 ### Global invariant verification
@@ -572,7 +589,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,418 of 3,000 (582 remaining), up from 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. CSV, direct partitioned windows and LazyFrame are planned. | pending |
+| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,433 of 3,000 (567 remaining), up from 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. CSV, direct partitioned windows and LazyFrame are planned. | pending |
 | LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | TODO | Applied to the current estimate. Verify at the final audit. | — |
 
 ### Final validation and audit

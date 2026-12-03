@@ -1,8 +1,8 @@
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Self
 
-from .column import Column, _Scalar
-from .dtype import Boolean, DType
+from .column import Column
+from .dtype import Boolean, CellValue, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
 from .eval import broadcast_scalar, evaluate_expr, evaluate_grouped
 from .expr import Expr, Scalar, _Aggregate, _name, col, output_name, root_aggregation
@@ -255,7 +255,7 @@ class DataFrame:
         checks = [column for column in self._subset(subset) if column.null_count]
         if not checks:
             return self._from_columns(self._columns.copy(), self.height)
-        return self._take([i for i in range(self.height) if all(c._is_valid(i) for c in checks)])
+        return self._take([i for i in range(self.height) if all(c.validity.get(i) for c in checks)])
 
     def vstack(self, other: DataFrame) -> Self:
         if not isinstance(other, DataFrame):
@@ -267,18 +267,23 @@ class DataFrame:
         }
         return self._from_columns(columns, self.height + other.height)
 
-    def rows(self) -> list[tuple[_Scalar, ...]]:
+    def rows(self) -> list[tuple[CellValue, ...]]:
         return [
             tuple(column.get(i) for column in self._columns.values()) for i in range(self.height)
         ]
 
-    def to_dicts(self) -> list[dict[str, _Scalar]]:
+    def to_dicts(self) -> list[dict[str, CellValue]]:
         return [
             {name: column.get(i) for name, column in self._columns.items()}
             for i in range(self.height)
         ]
 
     def equals(self, other: DataFrame, *, null_equal: bool = True) -> bool:
+        """Compare shape, ordered column names, dtypes, and values.
+
+        Paired NaNs compare equal, as do signed zeros. With null_equal=False, a frame
+        containing nulls does not equal itself.
+        """
         if not isinstance(other, DataFrame):
             raise TypeError("other must be a DataFrame")
         if type(null_equal) is not bool:

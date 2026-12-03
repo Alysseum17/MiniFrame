@@ -9,14 +9,18 @@ from hypothesis import strategies as st
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ComputeError,
+    DataFrame,
     DType,
+    Expr,
     Float64,
     Int64,
     SchemaError,
     Series,
     ShapeError,
     String,
+    col,
 )
 from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
@@ -138,7 +142,7 @@ def test_numeric_edge_cases() -> None:
         -Series("x", [INT64_MIN])
     with pytest.raises(ComputeError):
         Series("x", [INT64_MAX]) + 1
-    with pytest.raises(TypeError):
+    with pytest.raises(SchemaError, match="^expected a numeric operand, got bool$"):
         Series("x", [1]) * False
     with pytest.raises(SchemaError):
         Series("x", ["2"]) / 2
@@ -217,7 +221,7 @@ def test_boolean_empty_and_all_null(values: list[Scalar]) -> None:
     assert_series(source | True, Boolean, [True] * len(values))
     assert_series(False & source, Boolean, [False] * len(values))
     for invalid in (0, 1):
-        with pytest.raises(TypeError):
+        with pytest.raises(SchemaError, match="^expected Boolean dtype, got Int64$"):
             operator.and_(source, invalid)
     with pytest.raises(SchemaError):
         operator.or_(source, Series("y", values, Int64))
@@ -411,3 +415,66 @@ def test_series_sort_owns_result(dtype: DType, low: Scalar, high: Scalar) -> Non
 def test_series_sort_requires_boolean_flags(options: dict[str, object]) -> None:
     with pytest.raises(TypeError):
         Series("key", [], Int64).sort(**options)
+
+
+@pytest.mark.parametrize(
+    ("operation", "dtype", "invalid", "reason"),
+    [
+        pytest.param(operator.add, Int64, "x", "expected a numeric operand, got str", id="add"),
+        pytest.param(
+            operator.sub, Int64, True, "expected a numeric operand, got bool", id="subtract"
+        ),
+        pytest.param(
+            operator.mul, Int64, "x", "expected a numeric operand, got str", id="multiply"
+        ),
+        pytest.param(
+            operator.truediv, Int64, False, "expected a numeric operand, got bool", id="divide"
+        ),
+        pytest.param(operator.eq, Int64, "x", "cannot compare Int64 with String", id="equal"),
+        pytest.param(operator.lt, Int64, True, "cannot compare Int64 with Boolean", id="order"),
+        pytest.param(operator.and_, Boolean, 1, "expected Boolean dtype, got Int64", id="and"),
+        pytest.param(operator.or_, Boolean, "x", "expected Boolean dtype, got String", id="or"),
+    ],
+)
+@pytest.mark.parametrize("reflected", [False, True], ids=["forward", "reflected"])
+def test_operand_schema_errors_match_eager_and_expression(
+    operation: Callable[[Series | Expr | CellValue, Series | Expr | CellValue], Series | Expr],
+    dtype: DType,
+    invalid: CellValue,
+    reason: str,
+    reflected: bool,
+) -> None:
+    frame = DataFrame({"x": [None]}, schema={"x": dtype})
+    series = frame["x"]
+    expression = col("x")
+    with pytest.raises(SchemaError, match=f"^{reason}$"):
+        operation(invalid, series) if reflected else operation(series, invalid)
+    result = operation(invalid, expression) if reflected else operation(expression, invalid)
+    assert isinstance(result, Expr)
+    with pytest.raises(SchemaError, match=f"^{reason}$"):
+        frame.select(result)
+
+
+@pytest.mark.parametrize(
+    "operation", [operator.add, operator.lt, operator.and_], ids=["add", "lt", "and"]
+)
+def test_arbitrary_objects_are_invalid_operand_arguments(
+    operation: Callable[[Series | Expr, object], Series | Expr],
+) -> None:
+    series = Series("x", [True]) if operation is operator.and_ else Series("x", [1])
+    with pytest.raises(TypeError):
+        operation(series, object())
+    with pytest.raises(TypeError, match="^unsupported scalar type: object$"):
+        operation(col("x"), object())
+
+
+@pytest.mark.parametrize(("dtype", "value"), SAMPLES, ids=[d.value for d, _ in SAMPLES])
+def test_public_position_errors_on_dense_series(dtype: DType, value: CellValue) -> None:
+    series = Series("x", [value], dtype)
+    for index in (-1, 1):
+        with pytest.raises(IndexError, match=f"^row {index} out of range for length 1$"):
+            series[index]
+    with pytest.raises(IndexError) as failure:
+        series.slice(1, 1)
+    assert str(failure.value) == "slice [1, 2) out of range for length 1"
+    assert series.slice(1, 0).to_list() == []

@@ -7,8 +7,8 @@ from math import inf, isfinite, isnan, nan
 from operator import lt
 from typing import Literal, Protocol, cast
 
-from ..column import Column, _Scalar
-from ..dtype import DType, Float64, Int64
+from ..column import Column
+from ..dtype import CellValue, DType, Float64, Int64
 from ..errors import SchemaError
 from .arithmetic import _checked_int64
 
@@ -29,8 +29,8 @@ class _Accumulator(Protocol):
     Updates may continue after a successful finish. Each instance owns its mutable state.
     """
 
-    def update(self, value: _Scalar) -> None: ...
-    def finish(self) -> _Scalar: ...
+    def update(self, value: CellValue) -> None: ...
+    def finish(self) -> CellValue: ...
 
 
 class _RemovableAccumulator(_Accumulator, Protocol):
@@ -38,7 +38,7 @@ class _RemovableAccumulator(_Accumulator, Protocol):
 
     count: int
 
-    def remove(self, value: _Scalar) -> None: ...
+    def remove(self, value: CellValue) -> None: ...
 
 
 @dataclass(slots=True, kw_only=True)
@@ -47,12 +47,12 @@ class _IntegerTotal:
     total: int = 0
     count: int = 0
 
-    def update(self, value: _Scalar) -> None:
+    def update(self, value: CellValue) -> None:
         if value is not None:
             self.total += cast(int, value)
             self.count += 1
 
-    def remove(self, value: _Scalar) -> None:
+    def remove(self, value: CellValue) -> None:
         if value is not None:
             self.total -= cast(int, value)
             self.count -= 1
@@ -80,7 +80,7 @@ class _FloatTotal:
     positive_inf: int = 0
     negative_inf: int = 0
 
-    def update(self, value: _Scalar, direction: int = 1) -> None:
+    def update(self, value: CellValue, direction: int = 1) -> None:
         if value is None:
             return
         number = cast(float, value)
@@ -98,7 +98,7 @@ class _FloatTotal:
         else:
             self.negative_inf += direction
 
-    def remove(self, value: _Scalar) -> None:
+    def remove(self, value: CellValue) -> None:
         self.update(value, -1)
 
     def finish(self) -> float | None:
@@ -127,10 +127,10 @@ class _Welford:
     m2: Decimal = Decimal(0)
     _context: Context = field(default_factory=_WELFORD_CONTEXT.copy)
 
-    def update(self, value: _Scalar) -> None:
+    def update(self, value: CellValue) -> None:
         self.extend((value,))
 
-    def extend(self, values: Iterable[_Scalar]) -> None:
+    def extend(self, values: Iterable[CellValue]) -> None:
         with localcontext(self._context):
             for number in cast(Iterable[_Number | None], values):
                 if number is None:
@@ -157,7 +157,7 @@ class _Count:
     include_null: bool
     count: int = 0
 
-    def update(self, value: _Scalar) -> None:
+    def update(self, value: CellValue) -> None:
         if self.include_null or value is not None:
             self.count += 1
 
@@ -169,7 +169,7 @@ class _Count:
 class _Distinct:
     seen: set[object] = field(default_factory=set)
 
-    def update(self, value: _Scalar) -> None:
+    def update(self, value: CellValue) -> None:
         self.seen.add(_distinct_key(value))
 
     def finish(self) -> int:
@@ -180,14 +180,14 @@ class _Distinct:
 class _Endpoint:
     first: bool
     initialized: bool = False
-    value: _Scalar = None
+    value: CellValue = None
 
-    def update(self, value: _Scalar) -> None:
+    def update(self, value: CellValue) -> None:
         if not self.first or not self.initialized:
             self.value = value
             self.initialized = True
 
-    def finish(self) -> _Scalar:
+    def finish(self) -> CellValue:
         return self.value
 
 
@@ -198,7 +198,7 @@ def _float_order(value: float) -> tuple[bool, float]:
 @dataclass(slots=True, kw_only=True)
 class _Extreme:
     maximum: bool
-    value: _Scalar = None
+    value: CellValue = None
 
     def dominates(self, value: _Number | str, previous: _Number | str) -> bool:
         """Compare strictly so the first observation wins ties, including signed zero."""
@@ -207,11 +207,11 @@ class _Extreme:
             return incoming > current if self.maximum else incoming < current
         return lt(previous, value) if self.maximum else lt(value, previous)
 
-    def update(self, value: _Scalar) -> None:
+    def update(self, value: CellValue) -> None:
         if value is not None and (self.value is None or self.dominates(value, self.value)):
             self.value = value
 
-    def finish(self) -> _Scalar:
+    def finish(self) -> CellValue:
         return self.value
 
 
@@ -222,12 +222,12 @@ class ReductionSpec:
     accepted: frozenset[DType]
     result: DType | Literal["input"]
     accumulator: Callable[[DType], _Accumulator]
-    column_fast_path: Callable[[Column], _Scalar] | None = None
+    column_fast_path: Callable[[Column], CellValue] | None = None
 
     def output_dtype(self, dtype: DType) -> DType:
         return dtype if self.result == "input" else self.result
 
-    def reduce(self, column: Column) -> _Scalar:
+    def reduce(self, column: Column) -> CellValue:
         if self.column_fast_path is not None:
             return self.column_fast_path(column)
         state = self.accumulator(column.dtype)
@@ -237,11 +237,11 @@ class ReductionSpec:
             return state.finish()
         return _fold(state, _column_values(column))
 
-    def reduce_values(self, dtype: DType, values: Iterable[_Scalar]) -> _Scalar:
+    def reduce_values(self, dtype: DType, values: Iterable[CellValue]) -> CellValue:
         return _fold(self.accumulator(dtype), values)
 
 
-def _fold(state: _Accumulator, values: Iterable[_Scalar]) -> _Scalar:
+def _fold(state: _Accumulator, values: Iterable[CellValue]) -> CellValue:
     if isinstance(state, _Welford):
         state.extend(values)
     else:
@@ -264,11 +264,11 @@ def _valid_numeric_values(column: Column) -> Iterator[_Number]:
         yield from values
     else:
         for i, value in enumerate(values):
-            if column._is_valid(i):
+            if column.validity.get(i):
                 yield value
 
 
-def _column_values(column: Column) -> Iterator[_Scalar]:
+def _column_values(column: Column) -> Iterator[CellValue]:
     if column.dtype.is_numeric and column.null_count == 0:
         yield from column.numeric_storage()
     else:
@@ -310,7 +310,7 @@ def reduction_spec(op: _AggregateOp, dtype: DType) -> ReductionSpec:
     return spec
 
 
-def _reduce_column(column: Column, op: _AggregateOp) -> _Scalar:
+def _reduce_column(column: Column, op: _AggregateOp) -> CellValue:
     if not isinstance(column, Column):
         raise TypeError("expected a Column")
     return reduction_spec(op, column.dtype).reduce(column)
@@ -326,12 +326,12 @@ def aggregate_mean(column: Column) -> float | None:
     return cast(float | None, _reduce_column(column, "mean"))
 
 
-def aggregate_min(column: Column) -> _Scalar:
+def aggregate_min(column: Column) -> CellValue:
     """Return the first minimum valid value, ordering NaN above all numbers."""
     return _reduce_column(column, "min")
 
 
-def aggregate_max(column: Column) -> _Scalar:
+def aggregate_max(column: Column) -> CellValue:
     """Return the first maximum valid value, ordering NaN above all numbers."""
     return _reduce_column(column, "max")
 
@@ -346,7 +346,7 @@ def aggregate_len(column: Column) -> int:
     return cast(int, _reduce_column(column, "len"))
 
 
-def _distinct_key(value: _Scalar) -> object:
+def _distinct_key(value: CellValue) -> object:
     return _NAN_KEY if isinstance(value, float) and isnan(value) else value
 
 
@@ -364,7 +364,7 @@ def _distinct_indices(columns: tuple[Column, ...], height: int) -> list[int]:
 
 
 def aggregate_n_unique(column: Column) -> int:
-    """Count distinct logical values, grouping nulls, NaNs, and signed zeros respectively."""
+    """Count distinct values, counting null and NaN once each when present."""
     return cast(int, _reduce_column(column, "n_unique"))
 
 
@@ -378,11 +378,11 @@ def aggregate_std(column: Column) -> float | None:
     return cast(float | None, _reduce_column(column, "std"))
 
 
-def aggregate_first(column: Column) -> _Scalar:
+def aggregate_first(column: Column) -> CellValue:
     """Return the first position, including null, or None for an empty column."""
     return _reduce_column(column, "first")
 
 
-def aggregate_last(column: Column) -> _Scalar:
+def aggregate_last(column: Column) -> CellValue:
     """Return the last position, including null, or None for an empty column."""
     return _reduce_column(column, "last")

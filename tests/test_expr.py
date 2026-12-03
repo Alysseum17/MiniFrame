@@ -5,8 +5,19 @@ from math import inf, isnan, nan
 
 import pytest
 
-from miniframe import Boolean, ComputeError, Expr, Float64, Int64, SchemaError, String, col, lit
-from miniframe.column import Column, _Scalar
+from miniframe import (
+    Boolean,
+    CellValue,
+    ComputeError,
+    Expr,
+    Float64,
+    Int64,
+    SchemaError,
+    String,
+    col,
+    lit,
+)
+from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN, DType
 from miniframe.expr import (
     Scalar,
@@ -37,7 +48,7 @@ from miniframe.expr import (
         (inf, Float64),
     ],
 )
-def test_literal(value: _Scalar, dtype: DType | None) -> None:
+def test_literal(value: CellValue, dtype: DType | None) -> None:
     expr = lit(value)
     assert isinstance(expr, _Literal)
     assert expr.scalar.dtype is dtype
@@ -121,7 +132,9 @@ def test_binary_nodes(operation: Callable, kind: str) -> None:
         (operator.or_, "or", False),
     ],
 )
-def test_reflection_preserves_operand_order(operation: Callable, kind: str, value: _Scalar) -> None:
+def test_reflection_preserves_operand_order(
+    operation: Callable, kind: str, value: CellValue
+) -> None:
     source = col("x")
     expr = operation(value, source)
     assert isinstance(expr, _Binary)

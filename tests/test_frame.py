@@ -1,5 +1,5 @@
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Set
 from math import copysign, isnan, nan
 
 import polars as pl
@@ -388,11 +388,23 @@ class TextSubclass(str):
     pass
 
 
+class CustomSet(Set[int]):
+    def __contains__(self, item: object) -> bool:
+        return item in {1, 2}
+
+    def __iter__(self) -> Iterator[int]:
+        return iter((2, 1))
+
+    def __len__(self) -> int:
+        return 2
+
+
 @CONSTRUCTORS
 @pytest.mark.parametrize(
     ("values", "dtype"),
     [
         pytest.param({1, 2}, Int64, id="set"),
+        pytest.param(CustomSet(), Int64, id="custom-set"),
         pytest.param(set(), Int64, id="empty-set"),
         pytest.param(frozenset({1, 2}), Int64, id="frozenset"),
         pytest.param(frozenset(), Int64, id="empty-frozenset"),
@@ -542,3 +554,15 @@ def test_frame_rejects_int64_overflow(overflow: int, schema: dict[str, DType] | 
         DataFrame({"a": values}, schema=schema)
     assert values == original
     assert DataFrame({"a": values[:3]}, schema=schema)["a"].to_list() == original[:3]
+
+
+@CONSTRUCTORS
+def test_constructors_accept_mapping_keys_and_memoryview(build: Build) -> None:
+    assert build({3: "ignored", 1: "also ignored"}, None).to_list() == [3, 1]
+    assert build(memoryview(b"\x03\x01"), None).to_list() == [3, 1]
+
+
+def test_non_reflexive_frame_equality_when_nulls_do_not_match() -> None:
+    frame = DataFrame({"x": [1, None]})
+    assert frame.equals(frame)
+    assert frame.equals(frame, null_equal=False) is False

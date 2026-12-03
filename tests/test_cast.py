@@ -103,7 +103,7 @@ def test_integer_precision_loss(value: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "value", [0.5, -1.5, nan, inf, -inf, float(2**63), nextafter(float(INT64_MIN), -inf)]
+    "value", [0.5, 1.5, -1.5, nan, inf, -inf, float(2**63), nextafter(float(INT64_MIN), -inf)]
 )
 def test_invalid_float_to_int(value: float) -> None:
     with pytest.raises(ComputeError):
@@ -125,11 +125,26 @@ def test_decimal_grammar_and_limits() -> None:
 
 @pytest.mark.parametrize("target", [Int64, Float64])
 def test_invalid_numeric_text(target: DType) -> None:
-    invalid = ["", " ", " 1", "1\n", "1_0", "٥", "0xff", "+", "1e", "true", "inf", "NaN", "🍋"]
+    invalid = [
+        "",
+        " ",
+        " 1",
+        "1\n",
+        "1_0",
+        "٥",
+        "0xff",
+        "+",
+        "1e",
+        "true",
+        "inf",
+        "NaN",
+        "nan",
+        "🍋",
+    ]
     if target is Int64:
         invalid += [str(INT64_MAX + 1), str(INT64_MIN - 1), "1.0", "2e3", "9" * 5000]
     else:
-        invalid += ["1e309", "-1e-9999"]
+        invalid += ["1e309", "-1e-9999", "1e-400"]
     for value in invalid:
         column = Column(["1", None, value], String)
         with pytest.raises(ComputeError):

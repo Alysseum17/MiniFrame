@@ -98,8 +98,8 @@ def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
     entries = 0
     for name, column in df._columns.items():
         encoded = _encode_text(name, "Column name")
-        if not 1 <= len(encoded) <= 65535:
-            raise SchemaError("MF1 column name must occupy 1 to 65535 UTF-8 bytes")
+        if len(encoded) > 65535:
+            raise SchemaError("MF1 column name must occupy 0 to 65535 UTF-8 bytes")
         if len(column) != df.height:
             raise SchemaError(f"Column {name!r}: length differs from frame height")
         try:
@@ -267,8 +267,8 @@ def _read_header(stream: BinaryIO, end: int) -> tuple[int, dict[str, _ColumnMeta
     for _ in range(width):
         (length,) = _U16.unpack(take(_U16.size))
         name = _text(take(length), "Column name")
-        if not name or name in columns:
-            raise CorruptedFileError(f"Empty or duplicate MF1 column name: {name!r}")
+        if name in columns:
+            raise CorruptedFileError(f"Duplicate MF1 column name: {name!r}")
         tag, flag = take(2)
         if tag not in _DTYPES:
             raise CorruptedFileError(f"Column {name!r}: unknown MF1 dtype tag {tag}")

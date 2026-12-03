@@ -5,6 +5,9 @@ INT64_MIN: Final = -(2**63)
 INT64_MAX: Final = 2**63 - 1
 
 
+type CellValue = int | float | bool | str | None
+
+
 @unique
 class DType(Enum):
     """Logical column types with nullable values and a separate validity bitmap.
@@ -61,3 +64,11 @@ Float64: Final = DType.Float64
 Boolean: Final = DType.Boolean
 String: Final = DType.String
 Categorical: Final = DType.Categorical
+
+
+_SCALAR_DTYPES = {int: Int64, float: Float64, bool: Boolean, str: String}
+
+
+def scalar_dtype(value: object) -> DType | None:
+    """Look up the dtype of an exact built-in scalar type."""
+    return _SCALAR_DTYPES.get(type(value))

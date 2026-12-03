@@ -11,7 +11,7 @@ All integers use little-endian byte order and the stated width. Fields and buffe
 | Payload | Every described buffer in column and descriptor order |
 | Trailer | The same four magic bytes, ending at EOF |
 
-Names must be nonempty and unique as decoded. Text is stored without Unicode normalization. Each descriptor contains a u64 absolute offset, u64 byte length and u32 CRC32 over exactly those buffer bytes. The first offset is immediately after the header checksum. Each subsequent offset is the previous offset plus its length, including for empty buffers. The final buffer ends at the trailer. Both checksum types use standard unsigned CRC-32 as computed by `zlib.crc32(data)`, including CRC 0 for empty input.
+Column names must be unique as decoded and may occupy zero to 65,535 UTF-8 bytes. Older version-1 readers that require nonempty names may reject files containing empty names. Text is stored without Unicode normalization. Each descriptor contains a u64 absolute offset, u64 byte length and u32 CRC32 over exactly those buffer bytes. The first offset is immediately after the header checksum. Each subsequent offset is the previous offset plus its length, including for empty buffers. The final buffer ends at the trailer. Both checksum types use standard unsigned CRC-32 as computed by `zlib.crc32(data)`, including CRC 0 for empty input.
 
 | Tag | DType | Buffers after optional validity |
 | --- | --- | --- |

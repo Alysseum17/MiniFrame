@@ -2,6 +2,7 @@ import operator
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from math import inf, isnan, nan, sqrt
+from typing import get_type_hints
 
 import polars as pl
 import pytest
@@ -9,9 +10,11 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import tree_cases
 
+import miniframe as mf
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ColumnNotFoundError,
     ComputeError,
     DType,
@@ -24,13 +27,13 @@ from miniframe import (
     col,
     lit,
 )
-from miniframe.column import Column, _Scalar
+from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.eval import Scalar, Value, broadcast_scalar, evaluate_expr
 from miniframe.kernels import arithmetic, compare, logic
 
 
-def assert_column(result: Value, dtype: DType, values: list[_Scalar]) -> None:
+def assert_column(result: Value, dtype: DType, values: list[CellValue]) -> None:
     assert isinstance(result, Column)
     assert result.dtype is dtype
     assert len(result) == len(values)
@@ -59,7 +62,7 @@ def assert_column(result: Value, dtype: DType, values: list[_Scalar]) -> None:
         (col("a").alias("inner").cast(Float64).alias("outer"), Float64, [1.0, None, 3.0]),
     ],
 )
-def test_numeric_context(expr: Expr, dtype: DType, expected: list[_Scalar]) -> None:
+def test_numeric_context(expr: Expr, dtype: DType, expected: list[CellValue]) -> None:
     columns = {"a": Column([1, None, 3], Int64), "b": Column([10, 20, 30], Int64)}
     assert_column(evaluate_expr(expr, columns, height=3), dtype, expected)
     assert_column(columns["a"], Int64, [1, None, 3])
@@ -97,7 +100,7 @@ def test_numeric_context(expr: Expr, dtype: DType, expected: list[_Scalar]) -> N
     ],
 )
 def test_scalar_expressions(
-    height: int, expr: Expr, dtype: DType | None, expected: _Scalar
+    height: int, expr: Expr, dtype: DType | None, expected: CellValue
 ) -> None:
     result = evaluate_expr(expr, {}, height=height)
     assert result == Scalar(expected, dtype)
@@ -150,7 +153,7 @@ def test_broadcast_errors() -> None:
         (col("a").mean() + col("a").sum(), Float64, 6.0),
     ],
 )
-def test_global_reductions(expr: Expr, dtype: DType, expected: _Scalar) -> None:
+def test_global_reductions(expr: Expr, dtype: DType, expected: CellValue) -> None:
     result = evaluate_expr(expr, {"a": Column([None, 1, 3], Int64)}, height=3)
     assert result == Scalar(expected, dtype)
     assert type(result.value) is type(expected)
@@ -252,7 +255,7 @@ def test_ieee_and_strict_cast() -> None:
         (col("f").fill_null(False), [True, False, False]),
     ],
 )
-def test_boolean_context(expr: Expr, expected: list[_Scalar]) -> None:
+def test_boolean_context(expr: Expr, expected: list[CellValue]) -> None:
     data = [True, None, False]
     columns = {"f": Column(data, Boolean)}
     assert_column(evaluate_expr(expr, columns, height=3), Boolean, expected)
@@ -379,3 +382,29 @@ def test_composed_kernels(xs: list[int | None]) -> None:
     result = evaluate_expr((a * -2 > 4) | (a == 0), {"a": column}, height=len(xs))
     assert_column(result, Boolean, direct.to_list())
     assert_column(column, Int64, xs)
+
+
+def test_public_exports_and_typed_null_contract() -> None:
+    assert {"CellValue", "GroupBy"} <= set(mf.__all__)
+    assert get_type_hints(mf.Series.__getitem__)["return"] is mf.CellValue
+    source = mf.DataFrame({"x": [1, None]})
+    assert type(source.group_by("x")) is mf.GroupBy
+    with pytest.raises(mf.SchemaError, match="^an untyped null needs a dtype to broadcast$"):
+        source.select(mf.lit(None))
+    result = source.select(mf.lit(None).cast(mf.Int64).alias("x"))
+    assert result.schema == {"x": mf.Int64}
+    assert result.rows() == [(None,), (None,)]
+    assert source.select(mf.col("x").fill_null(None)).equals(source)
+    assert source["x"].fill_null(None).equals(source["x"])
+
+
+def test_ieee_nan_comparisons_and_exact_mixed_numeric_expressions() -> None:
+    source = mf.DataFrame({"x": [nan, 0.0], "i": [2**53 + 1, 1], "f": [float(2**53), 1.0]})
+    result = source.select(
+        (mf.col("x") == mf.col("x")).alias("self_equal"),
+        (mf.col("x") > 1.0).alias("greater"),
+        (mf.col("i") == mf.col("f")).alias("mixed_equal"),
+        (mf.col("i") > mf.col("f")).alias("mixed_greater"),
+    )
+    assert result.rows() == [(False, False, False, True), (True, False, True, False)]
+    assert source.select(mf.col("x").n_unique()).rows() == [(2,), (2,)]

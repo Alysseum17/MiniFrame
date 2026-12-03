@@ -1,18 +1,16 @@
 from array import array
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import chain, pairwise
 from math import copysign
 from sys import byteorder
 from typing import Literal, Self, cast, overload
 
 from .bitmap import Bitmap
-from .dtype import Boolean, Categorical, DType, Float64, Int64, String
+from .dtype import Boolean, Categorical, CellValue, DType, Float64, Int64, String
 from .errors import ComputeError, SchemaError
 
 _INT32_MAX = 2**31 - 1
-
-type _Scalar = int | float | bool | str | None
 
 
 class InvariantViolation(Exception):
@@ -156,7 +154,7 @@ class Column:
 
         valid = bytearray()
 
-        def checked_values() -> Iterator[_Scalar]:
+        def checked_values() -> Iterator[CellValue]:
             for position, value in enumerate(values):
                 if not dtype.accepts(value):
                     if dtype is Int64 and type(value) is int:
@@ -165,7 +163,7 @@ class Column:
                         f"{dtype.value} cannot store {type(value).__name__} at position {position}"
                     )
                 valid.append(value is not None)
-                yield cast(_Scalar, value)
+                yield cast(CellValue, value)
 
         scalars = checked_values()
         storage: _Storage
@@ -275,14 +273,19 @@ class Column:
     def __len__(self) -> int:
         return self._length
 
-    def _is_valid(self, index: int) -> bool:
+    def _check_index(self, index: int) -> None:
         if type(index) is not int:
             raise TypeError("column index must be an int")
-        return self._validity.get(index)
+        if not 0 <= index < self._length:
+            raise IndexError(f"row {index} out of range for length {self._length}")
 
-    def get(self, index: int) -> _Scalar:
+    def get(self, index: int) -> CellValue:
         """Read a zero-based position. Indices must be built-in integers."""
-        if not self._is_valid(index):
+        self._check_index(index)
+        return self._get_at(index)
+
+    def _get_at(self, index: int) -> CellValue:
+        if not self._validity.get(index):
             return None
         values = self.storage
         if isinstance(values, Bitmap):
@@ -293,8 +296,8 @@ class Column:
             return values.dictionary[values.codes[index]]
         return values[index]
 
-    def to_list(self) -> list[_Scalar]:
-        return [self.get(index) for index in range(self._length)]
+    def to_list(self) -> list[CellValue]:
+        return [self._get_at(index) for index in range(self._length)]
 
     def _concat(self, other: Column) -> Self:
         """Append a column with the same dtype, rebuilding text storage from logical values."""
@@ -353,6 +356,12 @@ class Column:
         """Copy a range wholly inside the column. An empty range may start at the end."""
         if type(offset) is not int or type(length) is not int:
             raise TypeError("slice offset and length must be ints")
+        if length < 0:
+            raise ValueError("slice length must be nonnegative")
+        if offset < 0 or offset + length > self._length:
+            raise IndexError(
+                f"slice [{offset}, {offset + length}) out of range for length {self._length}"
+            )
         validity = self._validity.slice(offset, length)
         values = self.storage
         selected: _Storage
@@ -368,26 +377,31 @@ class Column:
 
     def take(self, indices: Iterable[int]) -> Self:
         """Copy the selected positions in order, including repeated positions."""
-        values = self.storage
-        if not isinstance(values, (_StringStorage, _CategoricalStorage)):
+        if self.dtype not in (String, Categorical):
             return self.from_list((self.get(index) for index in indices), self._dtype)
 
         valid = bytearray()
 
         def checked_indices() -> Iterator[int]:
             for index in indices:
-                valid.append(self._is_valid(index))
+                self._check_index(index)
+                valid.append(self._validity.get(index))
                 yield index
 
+        checked = checked_indices()
+        first = next(checked, None)
+        positions = () if first is None else chain((first,), checked)
         selected: _StringStorage | _CategoricalStorage
-        if isinstance(values, _StringStorage):
+        if self.dtype is String:
+            values = self.string_storage()
             data = memoryview(values.data)
             selected = _StringStorage.from_chunks(
-                data[values.offsets[i] : values.offsets[i + 1]] for i in checked_indices()
+                data[values.offsets[i] : values.offsets[i + 1]] for i in positions
             )
         else:
-            codes = array("i", (values.codes[i] for i in checked_indices()))
-            selected = _CategoricalStorage(codes, values.dictionary)
+            categories = self.categorical_storage()
+            codes = array("i", (categories.codes[i] for i in positions))
+            selected = _CategoricalStorage(codes, categories.dictionary)
         return self.with_storage(selected, Bitmap.from_bools(map(bool, valid)))
 
     def check_invariants(self) -> None:

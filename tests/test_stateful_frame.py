@@ -10,10 +10,10 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 from strategies import frame_inputs, make_frame, physical_snapshot, scalar_bits, values
 
 import miniframe as mf
-from miniframe.column import _Scalar
+from miniframe import CellValue
 
 
-def key(value: _Scalar) -> tuple:
+def key(value: CellValue) -> tuple:
     if value is None:
         return (0,)
     if type(value) is float and isnan(value):

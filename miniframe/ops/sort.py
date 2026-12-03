@@ -2,10 +2,11 @@ from collections.abc import Sequence
 from math import isnan
 from operator import lt
 
-from ..column import Column, _Scalar
+from ..column import Column
+from ..dtype import CellValue
 from ..errors import ShapeError
 
-type _Key = tuple[Sequence[_Scalar], bool, bool]
+type _Key = tuple[Sequence[CellValue], bool, bool]
 
 
 def _flags(value: bool | Sequence[bool], count: int, name: str) -> tuple[bool, ...]:
@@ -41,7 +42,7 @@ def _compare_rows(keys: list[_Key], left: int, right: int) -> int:
     return 0
 
 
-def _key_values(column: Column) -> Sequence[_Scalar]:
+def _key_values(column: Column) -> Sequence[CellValue]:
     if column.null_count == 0 and column.dtype.is_numeric:
         return column.numeric_storage()
     return column.to_list()

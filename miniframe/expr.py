@@ -4,8 +4,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
-from .column import _Scalar
-from .dtype import Boolean, DType, Float64, Int64, String
+from .dtype import CellValue, DType, Int64, scalar_dtype
 from .errors import ComputeError, SchemaError, ShapeError
 from .kernels.aggregate import _AggregateOp
 from .ops import window
@@ -14,14 +13,14 @@ type _Arithmetic = Literal["add", "sub", "mul", "div"]
 type _Comparison = Literal["eq", "ne", "lt", "le", "gt", "ge"]
 type _BinaryOp = _Arithmetic | _Comparison | Literal["and", "or"]
 type _UnaryOp = Literal["neg", "not", "is_null", "is_not_null"]
-type _Operand = Expr | _Scalar
+type _Operand = Expr | CellValue
 
 
 @dataclass(frozen=True, slots=True)
 class Scalar:
     """Internal evaluation value. Only a bare null may lack a dtype."""
 
-    value: _Scalar
+    value: CellValue
     dtype: DType | None = None
 
     def __post_init__(self) -> None:
@@ -29,7 +28,7 @@ class Scalar:
         if dtype is None:
             if self.value is None:
                 return
-            dtype = {int: Int64, float: Float64, bool: Boolean, str: String}.get(type(self.value))
+            dtype = scalar_dtype(self.value)
             if dtype is None:
                 raise TypeError(f"unsupported scalar type: {type(self.value).__name__}")
             object.__setattr__(self, "dtype", dtype)
@@ -52,25 +51,25 @@ class Expr:
     def __add__(self, other: _Operand) -> Expr:
         return _Binary("add", self, _as_expr(other))
 
-    def __radd__(self, other: _Scalar) -> Expr:
+    def __radd__(self, other: CellValue) -> Expr:
         return _Binary("add", lit(other), self)
 
     def __sub__(self, other: _Operand) -> Expr:
         return _Binary("sub", self, _as_expr(other))
 
-    def __rsub__(self, other: _Scalar) -> Expr:
+    def __rsub__(self, other: CellValue) -> Expr:
         return _Binary("sub", lit(other), self)
 
     def __mul__(self, other: _Operand) -> Expr:
         return _Binary("mul", self, _as_expr(other))
 
-    def __rmul__(self, other: _Scalar) -> Expr:
+    def __rmul__(self, other: CellValue) -> Expr:
         return _Binary("mul", lit(other), self)
 
     def __truediv__(self, other: _Operand) -> Expr:
         return _Binary("div", self, _as_expr(other))
 
-    def __rtruediv__(self, other: _Scalar) -> Expr:
+    def __rtruediv__(self, other: CellValue) -> Expr:
         return _Binary("div", lit(other), self)
 
     def __neg__(self) -> Expr:
@@ -97,13 +96,13 @@ class Expr:
     def __and__(self, other: _Operand) -> Expr:
         return _Binary("and", self, _as_expr(other))
 
-    def __rand__(self, other: _Scalar) -> Expr:
+    def __rand__(self, other: CellValue) -> Expr:
         return _Binary("and", lit(other), self)
 
     def __or__(self, other: _Operand) -> Expr:
         return _Binary("or", self, _as_expr(other))
 
-    def __ror__(self, other: _Scalar) -> Expr:
+    def __ror__(self, other: CellValue) -> Expr:
         return _Binary("or", lit(other), self)
 
     def __invert__(self) -> Expr:
@@ -117,8 +116,8 @@ class Expr:
         """Mark valid positions with True in a fully valid Boolean result."""
         return _Unary("is_not_null", self)
 
-    def fill_null(self, value: _Scalar) -> Expr:
-        """Replace nulls with a scalar accepted by the operand's dtype."""
+    def fill_null(self, value: CellValue) -> Expr:
+        """Replace nulls with a compatible scalar. None leaves the operand unchanged."""
         return _Fill(self, Scalar(value))
 
     def cast(self, dtype: DType) -> Expr:
@@ -156,7 +155,7 @@ class Expr:
         return _Aggregate("len", self)
 
     def n_unique(self) -> Expr:
-        """Count distinct logical values, counting null once when present."""
+        """Count distinct values, counting null and NaN once each when present."""
         return _Aggregate("n_unique", self)
 
     def std(self) -> Expr:
@@ -202,12 +201,15 @@ class Expr:
         return _Cumulative("max", self)
 
     def rank(self, method: window.RankMethod = "average", descending: bool = False) -> Expr:
-        """Rank valid rows from one, breaking ordinal ties in original row order."""
+        """Rank valid rows from one. Average returns Float64, other methods Int64.
+
+        Null rows stay null. Ordinal ties follow original row order.
+        """
         window.validate_rank(method, descending)
         return _Rank(self, method, descending)
 
     def shift(self, n: int) -> Expr:
-        """Move values n rows forward (backward for negative n), padding with null."""
+        """Move values later for positive n and earlier for negative n, filling gaps with null."""
         window.validate_shift(n)
         return _Shift(self, n)
 
@@ -322,8 +324,8 @@ def col(name: str) -> Expr:
     return _ColumnRef(_name(name))
 
 
-def lit(value: _Scalar) -> Expr:
-    """Describe a built-in scalar, including an untyped null."""
+def lit(value: CellValue) -> Expr:
+    """Describe a built-in scalar. Use lit(None).cast(dtype) to materialize a null column."""
     return _Literal(Scalar(value))
 
 

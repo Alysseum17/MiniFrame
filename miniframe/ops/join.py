@@ -65,7 +65,7 @@ def _sorted_valid_rows(keys: Sequence[Column]) -> list[int]:
     nullable = [column for column in keys if column.null_count]
     if not nullable:
         return argsort(keys)
-    valid = [i for i in range(len(keys[0])) if all(column._is_valid(i) for column in nullable)]
+    valid = [i for i in range(len(keys[0])) if all(column.validity.get(i) for column in nullable)]
     permutation = argsort([column.take(valid) for column in keys])
     return [valid[i] for i in permutation]
 

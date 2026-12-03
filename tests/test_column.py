@@ -226,24 +226,55 @@ def test_unsupported_dtype(dtype: DType) -> None:
     ],
 )
 @pytest.mark.parametrize(("dtype", "zero", "other"), EXAMPLES)
+@pytest.mark.parametrize("nullable", [False, True], ids=["dense", "nullable"])
 def test_invalid_get_and_take_indices(
-    dtype: DType, zero: Scalar, other: Scalar, index: int, error: type[Exception]
+    dtype: DType, zero: Scalar, other: Scalar, index: int, error: type[Exception], nullable: bool
 ) -> None:
-    values = [zero, None, other]
+    values = [zero, None if nullable else zero, other]
     column = Column.from_list(values, dtype)
-    with pytest.raises(error):
+    message = (
+        f"row {index} out of range for length 3"
+        if error is IndexError
+        else "column index must be an int"
+    )
+    with pytest.raises(error, match=f"^{message}$"):
         column.get(index)
-    with pytest.raises(error):
+    with pytest.raises(error, match=f"^{message}$"):
         column.take(iter([0, index]))
     assert_column(column, dtype, values)
 
 
-def test_nonempty_selection_from_empty_column() -> None:
-    column = Column.from_list([], Boolean)
-    with pytest.raises(IndexError):
+@pytest.mark.parametrize("dtype", list(DType), ids=lambda dtype: dtype.value)
+def test_nonempty_selection_from_empty_column(dtype: DType) -> None:
+    column = Column.from_list([], dtype)
+    with pytest.raises(IndexError, match="^row 0 out of range for length 0$"):
         column.get(0)
-    with pytest.raises(IndexError):
-        column.take([0])
+    with pytest.raises(IndexError, match="^row -1 out of range for length 0$"):
+        column.take([-1])
+    assert_column(column.slice(0, 0), dtype, [])
+
+
+@pytest.mark.parametrize(
+    ("dtype", "zero", "other"), EXAMPLES, ids=[d.value for d, _, _ in EXAMPLES]
+)
+def test_invalid_positions_are_rejected_before_storage_access(
+    monkeypatch: pytest.MonkeyPatch, dtype: DType, zero: Scalar, other: Scalar
+) -> None:
+    column = Column([zero, other], dtype)
+
+    def unexpected_read(*args: object) -> None:
+        pytest.fail("invalid position reached physical storage")
+
+    monkeypatch.setattr(Bitmap, "get", unexpected_read)
+    monkeypatch.setattr(Bitmap, "slice", unexpected_read)
+    monkeypatch.setattr(Column, "storage", property(unexpected_read))
+    with pytest.raises(IndexError, match="^row -1 out of range for length 2$"):
+        column.get(-1)
+    with pytest.raises(IndexError, match="^row 2 out of range for length 2$"):
+        column.take([2])
+    with pytest.raises(IndexError) as failure:
+        column.slice(2, 1)
+    assert str(failure.value) == "slice [2, 3) out of range for length 2"
 
 
 @pytest.mark.parametrize(
@@ -260,11 +291,21 @@ def test_nonempty_selection_from_empty_column() -> None:
         (0, False, TypeError),
     ],
 )
-def test_invalid_slice(offset: int, length: int, error: type[Exception]) -> None:
-    column = Column.from_list([False, None, True], Boolean)
-    with pytest.raises(error):
+@pytest.mark.parametrize(("dtype", "zero", "other"), EXAMPLES)
+def test_invalid_slice(
+    offset: int, length: int, error: type[Exception], dtype: DType, zero: Scalar, other: Scalar
+) -> None:
+    column = Column.from_list([zero, None, other], dtype)
+    with pytest.raises(error) as failure:
         column.slice(offset, length)
-    assert_column(column, Boolean, [False, None, True])
+    messages = {
+        IndexError: f"slice [{offset}, {offset + length}) out of range for length 3",
+        ValueError: "slice length must be nonnegative",
+        TypeError: "slice offset and length must be ints",
+    }
+    assert str(failure.value) == messages[error]
+    assert_column(column.slice(3, 0), dtype, [])
+    assert_column(column, dtype, [zero, None, other])
 
 
 @pytest.mark.parametrize(("dtype", "zero", "other"), EXAMPLES)
