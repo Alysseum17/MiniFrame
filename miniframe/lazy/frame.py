@@ -168,8 +168,8 @@ class LazyFrame:
 
         Every call executes the whole plan again and leaves it unchanged, also on failure. With
         optimize=False operations run in the order they were built. Optimization folds constant
-        expressions and merges consecutive filters that cannot fail. Both modes give the same
-        result or the same error.
+        expressions, merges filters that cannot fail and moves them towards the sources, and
+        drops unneeded columns early. Both modes give the same result or the same error.
         """
         return execute(self._selected_plan(optimize))
 

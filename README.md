@@ -11,8 +11,6 @@ A lightweight columnar DataFrame engine built from scratch in Python 3.14, featu
 - CSV reading with type inference and explicit schemas, and atomic CSV writing
 - Deferred queries with LazyFrame
 
-Predicate and projection pushdown for LazyFrame are planned.
-
 ## Partitioned windows
 
 ```python
@@ -88,8 +86,9 @@ SELECT ['city', 'double']
 ```
 
 `collect` runs the plan through the DataFrame methods each time it is called. By default the
-plan is optimized first: constant expressions are folded, and consecutive filters are merged
-when neither can fail. The result or the error is the same with `optimize=False`.
+plan is optimized first. Constant expressions are folded, filters that cannot fail are merged
+and moved towards the sources, and columns no later operation needs are dropped early. The
+result or the error is the same with `optimize=False`.
 
 ```python
 filtered = orders.lazy().filter(col("sales") > lit(5) * 3).filter(col("city") != "Lviv")
@@ -105,6 +104,28 @@ FILTER [(col('city') != lit('Lviv'))]
 
 FILTER [((col('sales') > lit(15)) & (col('city') != lit('Lviv')))]
   SOURCE ['city': String, 'sales': Int64] rows=3
+```
+
+Here the filter moves below the renaming `select`, and the unused `note` column is dropped
+before filtering.
+
+```python
+items = DataFrame({"id": [1, 2], "amount": [10, 20], "note": ["a", "b"]})
+pushed = items.lazy().select("id", col("amount").alias("total")).filter(col("total") > 15)
+
+print(pushed.explain(optimize=False))
+print(pushed.explain(optimize=True))
+```
+
+```text
+FILTER [(col('total') > lit(15))]
+  SELECT ['id', col('amount').alias('total')]
+    SOURCE ['id': Int64, 'amount': Int64, 'note': String] rows=2
+
+SELECT ['id', col('amount').alias('total')]
+  FILTER [(col('amount') > lit(15))]
+    SELECT ['id', 'amount']
+      SOURCE ['id': Int64, 'amount': Int64, 'note': String] rows=2
 ```
 
 ## Documentation

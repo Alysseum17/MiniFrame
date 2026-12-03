@@ -29,6 +29,8 @@ from miniframe import (
 )
 from miniframe.dtype import INT64_MAX
 from miniframe.lazy import plan
+from miniframe.lazy.explain import explain
+from miniframe.lazy.optimizer import optimize_plan
 from miniframe.ops.join import JoinMode
 
 type Frame = Any
@@ -65,6 +67,8 @@ def assert_equivalent(build: Pipeline, df: DataFrame) -> DataFrame:
         assert contents(result) == contents(expected)
         for column in result._columns.values():
             column.check_invariants()
+    once = optimize_plan(query._plan)
+    assert explain(optimize_plan(once)) == explain(once)
     assert physical(df) == before
     return expected
 
@@ -459,7 +463,6 @@ SELECT ['k', lit('x\\n').alias('text')]
                     FILTER [((col('i') > lit(0)) & (~col('b')))]
                       SOURCE ['k': String, 'i': Int64, 'f': Float64, 'b': Boolean, \
 'c': Categorical] rows=6"""
-    assert query.explain() == expected
     assert query.explain(optimize=False) == expected
 
 

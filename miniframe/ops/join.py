@@ -3,9 +3,10 @@
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from math import isnan
 from operator import lt
-from typing import Literal, cast
+from typing import Literal, NamedTuple, cast
 
 from ..column import Column
+from ..dtype import DType
 from ..errors import ColumnNotFoundError, SchemaError
 from ..kernels.aggregate import _distinct_key
 from .sort import argsort
@@ -132,28 +133,66 @@ def _names(spec: KeyNames) -> tuple[str, ...]:
     return names
 
 
-def _key_columns(columns: Mapping[str, Column], names: tuple[str, ...]) -> list[Column]:
+def _key_dtypes(schema: Mapping[str, DType | None], names: tuple[str, ...]) -> list[DType | None]:
     try:
-        return [columns[name] for name in names]
+        return [schema[name] for name in names]
     except KeyError as error:
         raise ColumnNotFoundError(f"column not found: {error.args[0]!r}") from None
 
 
 def _right_payload(
-    left: Mapping[str, Column],
-    right: Mapping[str, Column],
+    left: Mapping[str, object],
+    right: Mapping[str, object],
     right_names: tuple[str, ...],
     suffix: str,
-) -> dict[str, Column]:
-    payload = {}
-    for name, column in right.items():
+) -> dict[str, str]:
+    payload: dict[str, str] = {}
+    for name in right:
         if name in right_names:
             continue
         output = name + suffix if name in left else name
         if output in left or output in payload:
             raise SchemaError(f"duplicate join output name: {output!r}")
-        payload[output] = column
+        payload[output] = name
     return payload
+
+
+class JoinLayout(NamedTuple):
+    """Key names of both inputs and the right column behind each right payload output."""
+
+    left_keys: tuple[str, ...]
+    right_keys: tuple[str, ...]
+    payload: dict[str, str]
+
+
+def join_layout(
+    left: Mapping[str, DType | None],
+    right: Mapping[str, DType | None],
+    *,
+    on: KeyNames | None,
+    left_on: KeyNames | None,
+    right_on: KeyNames | None,
+    how: JoinMode,
+    suffix: str,
+) -> JoinLayout:
+    """Validate a join and name its outputs from the input schemas alone."""
+    if how not in ("inner", "left", "right", "full"):
+        raise ValueError(f"unsupported join mode: {how!r}")
+    if type(suffix) is not str:
+        raise TypeError("suffix must be a string")
+    if on is not None and left_on is None and right_on is None:
+        left_names = right_names = _names(on)
+    elif on is None and left_on is not None and right_on is not None:
+        left_names, right_names = _names(left_on), _names(right_on)
+    else:
+        raise SchemaError("specify either on or both left_on and right_on")
+    if len(left_names) != len(right_names):
+        raise SchemaError("join key counts must match")
+    left_dtypes = _key_dtypes(left, left_names)
+    right_dtypes = _key_dtypes(right, right_names)
+    if any(a is not b for a, b in zip(left_dtypes, right_dtypes, strict=True)):
+        raise SchemaError("corresponding join keys must have identical dtypes")
+    return JoinLayout(left_names, right_names, _right_payload(left, right, right_names, suffix))
 
 
 def _gather(column: Column, indices: list[int | None]) -> Column:
@@ -194,24 +233,18 @@ def join_columns(
     how: JoinMode,
     suffix: str,
 ) -> tuple[dict[str, Column], int]:
-    if how not in ("inner", "left", "right", "full"):
-        raise ValueError(f"unsupported join mode: {how!r}")
-    if type(suffix) is not str:
-        raise TypeError("suffix must be a string")
-    if on is not None and left_on is None and right_on is None:
-        left_names = right_names = _names(on)
-    elif on is None and left_on is not None and right_on is not None:
-        left_names, right_names = _names(left_on), _names(right_on)
-    else:
-        raise SchemaError("specify either on or both left_on and right_on")
-    if len(left_names) != len(right_names):
-        raise SchemaError("join key counts must match")
-    left_keys = _key_columns(left, left_names)
-    right_keys = _key_columns(right, right_names)
-    for a, b in zip(left_keys, right_keys, strict=True):
-        if a.dtype is not b.dtype:
-            raise SchemaError("corresponding join keys must have identical dtypes")
-    payload = _right_payload(left, right, right_names, suffix)
+    layout = join_layout(
+        {name: column.dtype for name, column in left.items()},
+        {name: column.dtype for name, column in right.items()},
+        on=on,
+        left_on=left_on,
+        right_on=right_on,
+        how=how,
+        suffix=suffix,
+    )
+    left_keys = [left[name] for name in layout.left_keys]
+    right_keys = [right[name] for name in layout.right_keys]
     pairs = hash_join_pairs(left_keys, right_keys, how=how)
-    coalesced = dict(zip(left_names, right_keys, strict=True))
+    payload = {output: right[name] for output, name in layout.payload.items()}
+    coalesced = dict(zip(layout.left_keys, right_keys, strict=True))
     return _materialize(left, payload, coalesced, pairs), len(pairs)

@@ -228,7 +228,8 @@ SELECT ['s', (col('total') - lit(2))]
     SORT ['s', (col('f') * lit(2))] descending=[False, True], nulls_last=False
       WITH_COLUMNS [(col('f') * lit(2)).alias('g')]
         FILTER [(col('f') < lit(2))]
-          SOURCE ["""
+          SELECT ['a', 'f', 's']
+            SOURCE ["""
     assert optimized(build(DF.lazy())).startswith(expected)
     assert_agreement(build)
 
@@ -480,7 +481,7 @@ def test_unsafe_predicate_splits_a_chain() -> None:
 @pytest.mark.parametrize(
     ("prepare", "predicates"),
     [
-        (lambda f: f.select("a", "b"), (B, A > 0)),
+        (lambda f: f.select("b", "a"), (B, A > 0)),
         (lambda f: f.with_columns((A > 0).alias("new")), (B, A > 0)),
         (lambda f: f.group_by("a").agg(B.first()), (B, A > 0)),
         (lambda f: f.join(DF.select("a"), on="a"), (B, A > 0)),
@@ -488,14 +489,54 @@ def test_unsafe_predicate_splits_a_chain() -> None:
         (lambda f: f.drop("s"), (B, A > 0)),
     ],
 )
-def test_unknown_schemas_prevent_combination(
+def test_derived_schemas_allow_combination(
     prepare: Pipeline, predicates: tuple[Expr, Expr]
 ) -> None:
     def build(frame: Frame) -> Frame:
         return prepare(frame).filter(predicates[0]).filter(predicates[1])
 
-    assert filters(build(DF.lazy())) == 2
+    assert filters(build(DF.lazy())) == 1
     assert_agreement(build)
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        lambda f: f.with_columns(A.cum_max().alias("new")),
+        lambda f: f.with_columns(A.sum().over("s").cast(Int64).rank().alias("new")),
+        lambda f: f.group_by("a", "b").agg(A.cum_sum().max().alias("new")),
+    ],
+)
+def test_unknown_dtypes_prevent_combination(prepare: Pipeline) -> None:
+    df = DF.filter(A < 100)
+
+    def build(frame: Frame) -> Frame:
+        return prepare(frame).filter(col("new") > 0).filter(B)
+
+    assert filters(build(df.lazy())) == 2
+    assert_agreement(build, df)
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        lambda f: f.select("b", "a", A),
+        lambda f: f.with_columns(A, A * 2),
+        lambda f: f.drop("s", "s"),
+        lambda f: f.drop("missing"),
+        lambda f: f.rename({"c": "b"}),
+        lambda f: f.rename({"missing": "x"}),
+        lambda f: f.join(DF.select("b"), on="a"),
+        lambda f: f.join(DF.select("b"), left_on="a", right_on="b"),
+        lambda f: f.group_by("a").agg(A.sum()),
+    ],
+)
+def test_invalid_schemas_prevent_combination(prepare: Pipeline) -> None:
+    def build(frame: Frame) -> Frame:
+        return prepare(frame).filter(B).filter(A > 0)
+
+    assert filters(build(DF.lazy())) == 2
+    assert_same_failure(build, SchemaError)
 
 
 FAILING_QUERIES: list[Any] = [
@@ -550,9 +591,9 @@ def test_unchanged_subplans_are_shared() -> None:
     base = DF.lazy().sort("a").head(3)
     query = base.join(base, on="a").vstack(base.join(base, on="a"))
     assert optimize_plan(query._plan) is query._plan
-    changed = base.select((lit(1) + 1).alias("n"))
+    changed = base.with_columns((lit(1) + 1).alias("n"))
     result = optimize_plan(changed._plan)
-    assert isinstance(result, plan.Select)
+    assert isinstance(result, plan.WithColumns)
     assert result.child is base._plan
 
 

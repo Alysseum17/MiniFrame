@@ -1,6 +1,6 @@
 # Stage 1 fault injection
 
-All eleven applicable faults were experimentally detected. Each row below had a passing control on the original code and a failing pytest assertion after changing a single behavior in an isolated source copy. Each run used a fresh Python process, the local source tree, the mutation Hypothesis profile and `pytest -xq`. The runner restored the source after each experiment. No injected implementation is included in the package.
+All twelve faults were experimentally detected, the twelfth after LazyFrame was implemented. The settings below describe the first eleven runs. Each row below had a passing control on the original code and a failing pytest assertion after changing a single behavior in an isolated source copy. Each run used a fresh Python process, the local source tree, the mutation Hypothesis profile and `pytest -xq`. The runner restored the source after each experiment. No injected implementation is included in the package.
 
 | # | Temporary change | Detecting test in `tests/` | Observed failure |
 |---|---|---|---|
@@ -15,6 +15,6 @@ All eleven applicable faults were experimentally detected. Each row below had a 
 | 9 | Leave expired front indices in the rolling extrema deque | `test_window.py::test_text_extrema_expire_in_logical_order` | At row 6, the expired value “a” replaced the expected “猫”. |
 | 10 | Remove the absolute-offset check while retaining length limits | `test_mf_format.py::test_header_structure` | The reader accepted a checksum-valid descriptor with offset 18 inside the header. |
 | 11 | Bypass the per-buffer CRC check | `test_mf_format.py::test_checksums_footer_and_extra_bytes` | The reader accepted a flipped Boolean value bit that still satisfied every physical invariant. |
-| 12 | Push a right-side predicate across a left join in a lazy plan | N/A — LazyFrame not implemented | No experiment applies to the eager engine. |
+| 12 | Push a right-side predicate across a left join in a lazy plan | `test_lazy_pushdown.py::test_left_join_keeps_right_predicates_above` | Run later, in Patch 15, under the dev profile: six of the six selected tests failed, and the optimized result became (1, None), (2, 20), (3, None), expected (2, 20). |
 
 These targeted experiments use separate faults from the generated mutmut population. They contribute zero observations to the reported mutation score.
