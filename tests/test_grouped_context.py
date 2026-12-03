@@ -396,10 +396,13 @@ def test_over_keys_reject_grouped_expressions(key: Expr, rows: int) -> None:
         df.select(A.len().over("k", key))
 
 
-def test_direct_windows_still_require_a_root_aggregation() -> None:
-    for expr in (A.cum_sum(), A.shift(1).alias("s"), A.sum() + 1):
-        with pytest.raises(ShapeError, match="^over requires a root aggregation$"):
+def test_over_and_agg_require_their_supported_roots() -> None:
+    for expr in (A, A + 1, A.sum() + 1):
+        with pytest.raises(
+            ShapeError, match="^over requires a root aggregation or window operation$"
+        ):
             expr.over("k")
+    for expr in (A.cum_sum(), A.shift(1).alias("s"), A.sum() + 1):
         with pytest.raises(ShapeError, match="^expected an aggregate at the root"):
             sample().group_by("k").agg(expr.alias("out"))
 

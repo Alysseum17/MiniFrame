@@ -28,6 +28,7 @@ from .expr import (
     _Rolling,
     _Shift,
     _Unary,
+    _Window,
     contains_group_context,
     contains_over,
     is_row_local,
@@ -184,14 +185,16 @@ def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> 
                 return window.rank(_as_column(visit(operand), height), method, descending)
             case _Shift(operand, n):
                 return window.shift(_as_column(visit(operand), height), n)
-            case _Over(reduction, keys):
+            case _Over(operand, keys):
                 if any(map(contains_group_context, keys)):
                     raise ShapeError("over keys cannot contain an aggregation or over")
                 partition = Partition.from_keys(
                     tuple(_as_column(visit(key), height) for key in keys), height
                 )
-                [reduced] = evaluate_grouped({"over": reduction}, columns, partition).values()
-                return partition.broadcast(reduced)
+                if isinstance(operand, _Aggregate):
+                    [reduced] = evaluate_grouped({"over": operand}, columns, partition).values()
+                    return partition.broadcast(reduced)
+                return _window_within_groups(operand, columns, partition)
             case _Aggregate(op, operand):
                 return _reduce(op, visit(operand), height)
             case _Unary() | _Fill() | _Cast():
@@ -200,6 +203,28 @@ def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> 
                 raise TypeError("expected an expression built with col() or lit()")
 
     return visit(expr)
+
+
+def _gather_group(columns: Mapping[str, Column], rows: Sequence[int]) -> dict[str, Column]:
+    return {name: column.take(rows) for name, column in columns.items()}
+
+
+def _window_within_groups(
+    expr: _Window, columns: Mapping[str, Column], partition: Partition
+) -> Column:
+    if contains_over(expr):
+        raise ShapeError("over cannot be nested inside a partitioned window")
+    source = {name: columns[name] for name in referenced_columns(expr) if name in columns}
+
+    def evaluate(rows: Sequence[int]) -> Column:
+        result = evaluate_expr(expr, _gather_group(source, rows), height=len(rows))
+        if not isinstance(result, Column) or len(result) != len(rows):
+            raise ShapeError("partitioned window must return one value per group row")
+        return result
+
+    if not partition.groups:
+        return evaluate(())
+    return partition.scatter(evaluate(rows) for rows in partition.groups)
 
 
 def _reduce_within_groups(
@@ -212,7 +237,7 @@ def _reduce_within_groups(
     source = {name: column for name, column in columns.items() if name in names}
 
     def reduce(rows: Sequence[int]) -> list[Scalar]:
-        group = {name: column.take(rows) for name, column in source.items()}
+        group = _gather_group(source, rows)
         return [
             cast(Scalar, evaluate_expr(reduction, group, height=len(rows)))
             for reduction in reductions.values()

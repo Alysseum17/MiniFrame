@@ -214,14 +214,15 @@ class Expr:
         return _Shift(self, n)
 
     def over(self, *keys: str | Expr) -> Expr:
-        """Compute a root reduction per key and broadcast it to the group's input rows.
+        """Evaluate a root aggregation or window independently within each partition.
 
-        The reduction sees only its group's rows, exactly as in GroupBy.agg. Its operand
-        cannot contain over, and the keys cannot contain an aggregation or over.
+        Aggregates broadcast their result. Cumulative, rolling, rank and shift operations
+        return one value per row in input order. Nested over is disallowed, and keys
+        cannot contain an aggregation or over.
         """
-        root = root_aggregation(self)
-        if root is None:
-            raise ShapeError("over requires a root aggregation")
+        root = _without_aliases(self)
+        if not isinstance(root, (_Aggregate, _Cumulative, _Rolling, _Rank, _Shift)):
+            raise ShapeError("over requires a root aggregation or window operation")
         if not keys:
             raise ValueError("over requires at least one grouping key")
         if any(not isinstance(key, (str, Expr)) for key in keys):
@@ -304,9 +305,12 @@ class _Shift(Expr):
     n: int
 
 
+type _Window = _Cumulative | _Rolling | _Rank | _Shift
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class _Over(Expr):
-    operand: _Aggregate
+    operand: _Aggregate | _Window
     keys: tuple[Expr, ...]
 
 
@@ -373,10 +377,15 @@ def output_name(expr: Expr) -> str:
     return next((node.name for node in walk(expr) if isinstance(node, _ColumnRef)), "literal")
 
 
-def root_aggregation(expr: Expr) -> _Aggregate | None:
-    """Return the reduction an expression ends in, looking through surrounding aliases."""
+def _without_aliases(expr: Expr) -> Expr:
     while isinstance(expr, _Alias):
         expr = expr.operand
+    return expr
+
+
+def root_aggregation(expr: Expr) -> _Aggregate | None:
+    """Return the reduction an expression ends in, looking through surrounding aliases."""
+    expr = _without_aliases(expr)
     return expr if isinstance(expr, _Aggregate) else None
 
 

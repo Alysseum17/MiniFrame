@@ -31,13 +31,13 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 80 |
+| DONE | 83 |
 | PARTIAL | 18 |
-| Outstanding (TODO and IN PROGRESS) | 82 |
+| Outstanding (TODO and IN PROGRESS) | 79 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
-| Current algorithmic core, local estimate | 2,433 |
-| Remaining deficit to 3,000, local estimate | 567 |
+| Current algorithmic core, local estimate | 2,472 |
+| Remaining deficit to 3,000, local estimate | 528 |
 
 Items by priority: P0 defect 5, P1 required 100, P1 selected extension 11, P2 recommended 63, P3 optional 1, P4 alternative 2.
 
@@ -261,7 +261,7 @@ Boundary fixtures exercise all nine historical MUT-05 scenarios and cumulative a
 
 ### Patch 09 validation
 
-Patch 09 builds on `d94c561` and awaits manual review. MiniFrame preserves the signed infinity and NaN results for division by zero in design 5.2. The requested reference to a division-by-zero ComputeError conflicts with this existing contract.
+Patch 09 was committed as `bc6fd0c` on top of `d94c561`. MiniFrame preserves the signed infinity and NaN results for division by zero in design 5.2. The requested reference to a division-by-zero ComputeError conflicts with this existing contract.
 
 | Command or check | Result |
 |---|---|
@@ -276,6 +276,22 @@ Local probes used Polars 2.1.0, DuckDB 2.0.0 and PyArrow 26.0.1. Polars and Duck
 
 cloc 2.10 estimates 2,433 algorithmic core lines, up 15 from Patch 08 using the same file classification.
 
+### Patch 10 validation
+
+Direct partitioned windows build one Partition per over expression. The existing grouped reduction paths still broadcast scalar results. Window outputs are scattered as logical values, preserving row order without sharing group-local categorical codes.
+
+| Command or check | Result |
+|---|---|
+| `uv run pytest -q tests/test_partitioned_window.py tests/test_expr.py tests/test_partition.py tests/test_grouped_context.py tests/test_window.py` | 489 passed in 11.41 s |
+| `uv run ruff check .` | passed |
+| `uv run ruff format --check .` | 57 files already formatted |
+| `uv run mypy miniframe tests/test_column.py tests/strategies.py tests/test_mf_format.py` | passed, 25 files |
+| Same mypy command plus `tests/test_partitioned_window.py` | passed, 26 files |
+| `uv run pytest -q` | 1,943 passed in 65.94 s under the default dev profile |
+| `git diff --check` | passed |
+
+The equivalence property and Polars 2.1.0 comparison use the active Hypothesis profile. The existing H1 and PP1 tests still pass. The local core estimate rose by 39 with cloc 2.10 (expr +4, eval +19 and groupby +16). The test module, docstrings and documentation are excluded. No mutation or CI-profile run was made.
+
 ## Findings
 
 ### Confirmed bugs
@@ -286,18 +302,18 @@ cloc 2.10 estimates 2,433 algorithmic core lines, up 15 from Patch 08 using the 
 | BUG-02 | §13 Bug 2, H3, §7 | `write_mf` must give a new file the umask default mode and keep the mode of an existing file. Add H3. | P0 defect | DONE | Design 8.6 and `docs/mf1-format.md`. H3 (verbatim run and `test_h3_written_file_gets_ordinary_permissions`) fails on `abec4ac` with `0o600` twice and passes now. `test_new_file_follows_the_umask` (022, 027, 077) and `test_replacement_keeps_permissions_under_any_umask` (six mode and umask pairs) run in subprocesses with their own umask. | `5df4722` |
 | BUG-03 | §13 Bug 3, H2, §4.B | Choose one Int64 overflow rule for every sum, write it in design 8.5 and 10.2, implement it once, add H2. Needs PP-2, PP-3, ORC-01. | P0 defect | DONE | Design 8.5 and 10.2. Exact Int64 sum checks only emitted results. H2 fails 2 of 6 orders on `a20e240` and passes all 6 on Patch 02. PP-2, PP-3, and both final-check and prefix-check faults exercised. | `f3350aa` |
 | BUG-04 | §13 Bug 4, H4 | Decide in design 5.2 whether Booleans are ordered. Let one function decide orderable dtypes for `min`, `max`, `cum_*`, `rolling_*`, comparisons, `sort` and `rank`. Add H4 and update the twelve test items that assert rejection. | P0 defect | DONE | Design 5.2 and 8.5 define `False < True`. Comparisons retain the existing mixed-dtype rules and extrema admit every supported dtype through ReductionSpec. All eight H4 cases fail on `f3350aa` and pass with Patch 03. Boolean extrema, ordering comparisons, sort and rank stability, and numeric rejection are covered. | `ff7a815` |
-| BUG-05 | §13 Bug 5, H5, §10 | Reject `set`, `str` and `bytes` columns in `DataFrame` and `Series` with `TypeError`. State accepted containers in design 4.6. Add H5, one negative test per constructor and input kind. | P0 defect | DONE | Design 4.4 and 4.6. `series._build_column` serves both constructors. `test_h5_constructors_reject_unordered_or_text_values`: all six cases fail on `ff7a815` and pass now. `test_constructors_reject_scalar_and_unordered_values` covers each input kind per constructor with the exact message. Ordered iterables, one-shot iterators, empty inputs and text cells are covered as accepted inputs. Tests in `test_frame.py` (`abec4ac`). Patch 09 also rejects a custom collections.abc.Set through both constructors and tests ordered mapping keys and memoryview. | pending |
+| BUG-05 | §13 Bug 5, H5, §10 | Reject `set`, `str` and `bytes` columns in `DataFrame` and `Series` with `TypeError`. State accepted containers in design 4.6. Add H5, one negative test per constructor and input kind. | P0 defect | DONE | Design 4.4 and 4.6. `series._build_column` serves both constructors. `test_h5_constructors_reject_unordered_or_text_values`: all six cases fail on `ff7a815` and pass now. `test_constructors_reject_scalar_and_unordered_values` covers each input kind per constructor with the exact message. Ordered iterables, one-shot iterators, empty inputs and text cells are covered as accepted inputs. Tests in `test_frame.py` (`abec4ac`). Patch 09 also rejects a custom collections.abc.Set through both constructors and tests ordered mapping keys and memoryview. | `bc6fd0c` |
 
 ### Architecture cluster A: grouped evaluation context
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| ARC-01 | §4.A design change | Introduce one `Partition` (group of each row, rows of each group, first rows) built once per grouped operation and shared by `agg` and `over`. | P1 required | DONE | `ops/groupby.py`. `tests/test_partition.py` (invariants, key semantics, errors), `test_one_partition_serves_every_aggregate`. | `a20e240` |
+| ARC-01 | §4.A design change | Introduce one `Partition` (group of each row, rows of each group, first rows) built once per grouped operation and shared by `agg` and `over`. | P1 required | DONE | `ops/groupby.py`. `tests/test_partition.py` (invariants, key semantics, errors), `test_one_partition_serves_every_aggregate` (`a20e240`). Patch 10 verifies that a direct window builds one partition and gathers only referenced columns. | pending |
 | ARC-02 | §4.A fast path plus general path | Classify row-local expressions conservatively. Evaluate them once, evaluate all others per group. | P1 required | DONE | `expr.is_row_local`, `eval.evaluate_grouped`. `tests/test_grouped_context.py`: `test_classifier_*` (behavioural witness per AST node, completeness over all node classes), `test_unknown_nodes_never_take_the_fast_path`, `test_row_local_operands_never_gather_groups`. | `a20e240` |
 | ARC-03 | §4.A | Check that the two paths agree. | P1 required | DONE | `tests/test_grouped_context.py`: `test_fast_and_general_paths_agree`. Also run ad hoc with 2,500 examples. | `a20e240` |
 | ARC-04 | §4.A, §13 Bug 1 | Record the chosen design and its reason in design 8.3. | P1 required | DONE | Design 4.5, 4.7, 8.3, 8.4, 9, 10.2, 12. | `a20e240` |
 | ARC-05 | §4.A, §13 Bug 1 | Make `agg` and `over` follow one rule for nested reductions. `over` previously raised `ShapeError`. | P1 required | DONE | Both call `evaluate_grouped`. `tests/test_grouped_context.py`: `test_aggregates_see_only_their_group` (17 cases, both contexts). | `a20e240` |
-| ARC-06 | §4.A, §11 group 1 | Define the remaining nesting limit: `over` inside a grouped aggregate, and aggregation or `over` inside `over` keys, raise `ShapeError` regardless of data. | P1 required | DONE | Design 4.5, 4.10, register row 10. `tests/test_grouped_context.py`: `test_nested_over_is_rejected`, `test_over_keys_reject_grouped_expressions`. | `a20e240` |
+| ARC-06 | §4.A, §11 group 1 | Define the remaining nesting limit: `over` inside a grouped aggregate, and aggregation or `over` inside `over` keys, raise `ShapeError` regardless of data. | P1 required | DONE | Design 4.5, 4.10, register row 10. `tests/test_grouped_context.py`: `test_nested_over_is_rejected`, `test_over_keys_reject_grouped_expressions` (`a20e240`). Patch 10 adds nested-over validation for row-shaped window operands, including aliases, unary and binary nodes. | pending |
 | ARC-07 | §7 oracles, §13 Bug 1 | Replace the assertion at `tests/test_groupby.py:93` that encoded the whole-table result. | P1 required | DONE | `test_nested_sum_repeats_the_group_total_on_every_group_row`. | `a20e240` |
 
 ### Architecture cluster B: one reduction, one rule
@@ -327,39 +343,39 @@ Each item needs the same answer in the design document, code, tests and register
 |---|---|---|---|---|---|---|
 | DEC-01 | §4 decisions row 1 | A reduction in `select` repeats on every row. | P1 required | DONE | Kept. Design 4.5, register row 9. `tests/test_grouped_context.py`: `test_selected_reduction_repeats_on_every_row_unlike_polars`. | `a20e240` |
 | DEC-02 | §4 decisions row 2, §4.A | A reduction of a literal or nested reduction uses the broadcast scalar. | P1 required | DONE | Kept, with rationale. Design 4.5, register row 9. `tests/test_grouped_context.py`: `test_literal_reductions_span_their_context`, `test_scalar_broadcast_deviates_from_polars`. | `a20e240` |
-| DEC-03 | §4 decisions row 3 | Output name ignores inner aliases and literal-first operands. | P1 required | DONE | Design 4.5 and registry row 13 document naming. test_output_names checks root and inner aliases, literal-first expressions and empty source names. Probed Polars 2.1.0 for both examples. | pending |
+| DEC-03 | §4 decisions row 3 | Output name ignores inner aliases and literal-first operands. | P1 required | DONE | Design 4.5 and registry row 13 document naming. test_output_names checks root and inner aliases, literal-first expressions and empty source names. Probed Polars 2.1.0 for both examples. | `bc6fd0c` |
 | DEC-04 | §4 decisions row 4 | NaN is the largest value in `min`, `max`, `cum_max`, `rolling_*`. | P1 required | DONE | Design 5.2, 8.5 and register row 11. PP-3 includes NaN in the applicable extrema contexts. `test_nan_max_deviates_from_polars` records the pinned Polars behavior. | `f3350aa` |
-| DEC-05 | §4 decisions row 5, §7 | NaN comparisons are IEEE 754. Register row 7 is wrong: Polars 2.1.0 and DuckDB 2.0.0 answer `NaN == NaN` with true. Name the oracle each rule follows. | P1 required | DONE | Design 5.2 and registry row 7 distinguish IEEE expressions, total-order extrema and normalized keys. Expression and kernel regressions verify MiniFrame. Polars 2.1.0 and DuckDB 2.0.0 return true for the two NaN comparisons; PyArrow 26.0.1 returns false. | pending |
-| DEC-06 | §4 decisions row 6 | Strictness of single-value casts (`1.5` to Int64, `2**53 + 1` to Float64, `nan`, `inf`, `1e-400` strings). | P1 required | DONE | Design 5.2 and row 14 document fractional, precision, nonfinite-text and underflow rejections. Cast tests exercise those cases, including 1.5 and 1e-400. Probed installed Polars and DuckDB. | pending |
-| DEC-07 | §4 decisions row 7 | Supported casts, including that support is checked by dtype even for empty columns. | P1 required | DONE | Design 5.2 documents the five-by-five cast matrix. The cast suite checks every pair on empty, all-null and populated inputs. Registry row 15 records the probed Boolean-to-Float64 difference. | pending |
-| DEC-08 | §4 decisions row 8 | Int64 against Float64 compares exactly. | P1 required | DONE | Expression and comparison tests distinguish 2**53 + 1 from float(2**53). A Polars 2.1.0 probe gives equality. Design 5.2 and registry row 16 record the contract. | pending |
-| DEC-09 | §4 decisions row 9 | Right join layout, key names and row order. Register row 6 covers only the full join. | P1 required | DONE | Design 4.7 and row 6 cover right and full join. test_exact_order_and_schema checks left names and positions, left-major matches and trailing unmatched right rows. Probed Polars right join with maintain_order=right. | pending |
+| DEC-05 | §4 decisions row 5, §7 | NaN comparisons are IEEE 754. Register row 7 is wrong: Polars 2.1.0 and DuckDB 2.0.0 answer `NaN == NaN` with true. Name the oracle each rule follows. | P1 required | DONE | Design 5.2 and registry row 7 distinguish IEEE expressions, total-order extrema and normalized keys. Expression and kernel regressions verify MiniFrame. Polars 2.1.0 and DuckDB 2.0.0 return true for the two NaN comparisons; PyArrow 26.0.1 returns false. | `bc6fd0c` |
+| DEC-06 | §4 decisions row 6 | Strictness of single-value casts (`1.5` to Int64, `2**53 + 1` to Float64, `nan`, `inf`, `1e-400` strings). | P1 required | DONE | Design 5.2 and row 14 document fractional, precision, nonfinite-text and underflow rejections. Cast tests exercise those cases, including 1.5 and 1e-400. Probed installed Polars and DuckDB. | `bc6fd0c` |
+| DEC-07 | §4 decisions row 7 | Supported casts, including that support is checked by dtype even for empty columns. | P1 required | DONE | Design 5.2 documents the five-by-five cast matrix. The cast suite checks every pair on empty, all-null and populated inputs. Registry row 15 records the probed Boolean-to-Float64 difference. | `bc6fd0c` |
+| DEC-08 | §4 decisions row 8 | Int64 against Float64 compares exactly. | P1 required | DONE | Expression and comparison tests distinguish 2**53 + 1 from float(2**53). A Polars 2.1.0 probe gives equality. Design 5.2 and registry row 16 record the contract. | `bc6fd0c` |
+| DEC-09 | §4 decisions row 9 | Right join layout, key names and row order. Register row 6 covers only the full join. | P1 required | DONE | Design 4.7 and row 6 cover right and full join. test_exact_order_and_schema checks left names and positions, left-major matches and trailing unmatched right rows. Probed Polars right join with maintain_order=right. | `bc6fd0c` |
 | DEC-10 | §4 decisions row 10 | Exact float sums against oracle rounding. | P1 required | DONE | Design 8.5 and register row 12. `test_exact_float_sum_deviates_from_polars`, `test_std_before_float_rounding_deviates_from_polars`, and exact-rational tests cover cancellation and taking the square root before rounding. | `f3350aa` |
-| DEC-11 | §4 decisions row 11 | Positional access: `Series[-1]` and out-of-range `slice` raise. See API-02, API-03. | P1 required | DONE | Design 4.4 and the Column/Series tests specify built-in nonnegative indexing, strict slice bounds and an empty slice at the end. See API-02 and API-03. | pending |
+| DEC-11 | §4 decisions row 11 | Positional access: `Series[-1]` and out-of-range `slice` raise. See API-02, API-03. | P1 required | DONE | Design 4.4 and the Column/Series tests specify built-in nonnegative indexing, strict slice bounds and an empty slice at the end. See API-02 and API-03. | `bc6fd0c` |
 | DEC-12 | §11 group 4 | Which of two tied zeros `min` and `max` return. See MUT-04. | P2 recommended | DONE | Design 5.2 and 8.5. `test_extrema_keep_the_first_tied_zero` covers both orders of signed zero, both extrema, and all applicable contexts, including expiry from a rolling window. | `f3350aa` |
 
 ### API design
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| API-01 | §4 API | Add `TypeError`, `ValueError` and `IndexError` to the error contract of design 4.10. | P2 recommended | DONE | Design 4.10 distinguishes domain errors, invalid argument type/value, invalid position, filesystem failures and internal invariant violations. Design 10.6 treats documented argument errors according to context. | pending |
-| API-02 | §4 API | Position errors in the user's terms, for example `row 5 out of range for length 1`. | P2 recommended | DONE | Exact messages identify the row or slice and column length. Series and Column tests cover dense and nullable input, empty columns and all five dtypes. | pending |
-| API-03 | §4 API | `Column` checks positions itself before any storage read. Run index tests on columns with and without nulls. | P2 recommended | DONE | Column validates positions and slices before physical reads. Fault guards in the positional suite verify the order, including String and Categorical take. | pending |
-| API-04 | §4 API | `Series` and expressions raise one class for the same misuse (`+ "x"`, `& 1`). | P2 recommended | DONE | Shared kernel checks reject incompatible logical types with SchemaError. Eager/expression tests include reflected operators. Unsupported arbitrary objects still raise TypeError. Design 5.2 preserves IEEE division by zero. | pending |
+| API-01 | §4 API | Add `TypeError`, `ValueError` and `IndexError` to the error contract of design 4.10. | P2 recommended | DONE | Design 4.10 distinguishes domain errors, invalid argument type/value, invalid position, filesystem failures and internal invariant violations. Design 10.6 treats documented argument errors according to context. | `bc6fd0c` |
+| API-02 | §4 API | Position errors in the user's terms, for example `row 5 out of range for length 1`. | P2 recommended | DONE | Exact messages identify the row or slice and column length. Series and Column tests cover dense and nullable input, empty columns and all five dtypes. | `bc6fd0c` |
+| API-03 | §4 API | `Column` checks positions itself before any storage read. Run index tests on columns with and without nulls. | P2 recommended | DONE | Column validates positions and slices before physical reads. Fault guards in the positional suite verify the order, including String and Categorical take. | `bc6fd0c` |
+| API-04 | §4 API | `Series` and expressions raise one class for the same misuse (`+ "x"`, `& 1`). | P2 recommended | DONE | Shared kernel checks reject incompatible logical types with SchemaError. Eager/expression tests include reflected operators. Unsupported arbitrary objects still raise TypeError. Design 5.2 preserves IEEE division by zero. | `bc6fd0c` |
 | API-05 | §4 API | Decide how `read_mf` reports `OSError`, in particular a missing file. | P2 recommended | DONE | Both public MF1 functions propagate filesystem errors. Tests check the real missing-file errno and filename and preserve injected open, fstat and read errors by identity. | `18ab6fe` |
 | API-06 | §4 API | Accept and document the same path kinds in `read_mf` and `write_mf` (file descriptor, `bytes` path). | P2 recommended | DONE | Shared path normalization accepts text paths and text-returning path-like objects. Tests reject bytes, bytes-returning path-like objects and descriptors in both APIs and confirm the descriptor stays open. | `18ab6fe` |
 | API-07 | §4 API, §10 | `write_mf` into a missing directory must name the destination, not the temporary file. Add the missing negative test. | P2 recommended | DONE | A missing destination directory raises FileNotFoundError with ENOENT and the requested filename. The original exclusive-create error is chained. | `d94c561` |
-| API-08 | §4 API | Docstrings for `rank` result dtypes, `DataFrame.equals`, `shift` direction, and one wording for `n_unique`. | P2 recommended | DONE | Docstrings and design 4.4–4.6 specify rank output types, shift direction, equality and n_unique. Window and equality tests verify the contracts, including non-reflexive equality with null_equal=False. | pending |
-| API-09 | §4 API | Export `GroupBy`. Publish one cell-value type instead of private `_Scalar` and `Column` in public signatures. See STY-02. | P2 recommended | DONE | CellValue and GroupBy are publicly exported. Series comparisons omit Column annotations while accepting the same internal operands at runtime. Export and annotation tests pass. | pending |
-| API-10 | §4 API | Empty column names: reject in the constructor or allow in MF1, and document in design 4.9. | P2 recommended | DONE | MF1 permits a zero-byte name with the same version-1 layout. Round trips for empty and populated frames pass. The reader still rejects duplicate names including duplicate empty names, and existing malformed-name cases pass. | pending |
-| API-11 | §4 API | Describe the typed null in design 4.5. Reject or document `fill_null(None)`. | P2 recommended | DONE | Typed null and fill_null(None) documented and tested in both expression and eager paths where applicable. | pending |
+| API-08 | §4 API | Docstrings for `rank` result dtypes, `DataFrame.equals`, `shift` direction, and one wording for `n_unique`. | P2 recommended | DONE | Docstrings and design 4.4–4.6 specify rank output types, shift direction, equality and n_unique. Window and equality tests verify the contracts, including non-reflexive equality with null_equal=False. | `bc6fd0c` |
+| API-09 | §4 API | Export `GroupBy`. Publish one cell-value type instead of private `_Scalar` and `Column` in public signatures. See STY-02. | P2 recommended | DONE | CellValue and GroupBy are publicly exported. Series comparisons omit Column annotations while accepting the same internal operands at runtime. Export and annotation tests pass. | `bc6fd0c` |
+| API-10 | §4 API | Empty column names: reject in the constructor or allow in MF1, and document in design 4.9. | P2 recommended | DONE | MF1 permits a zero-byte name with the same version-1 layout. Round trips for empty and populated frames pass. The reader still rejects duplicate names including duplicate empty names, and existing malformed-name cases pass. | `bc6fd0c` |
+| API-11 | §4 API | Describe the typed null in design 4.5. Reject or document `fill_null(None)`. | P2 recommended | DONE | Typed null and fill_null(None) documented and tested in both expression and eager paths where applicable. | `bc6fd0c` |
 
 ### Code quality and maintainability
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | STY-01 | §5 | Read-only `Column.storage` and `validity`. Remove underscores from helpers that other modules import. | P2 recommended | PARTIAL | Read-only storage and validity properties and typed accessors replace cross-module physical field access. Other package-private helper names remain. | `0e82e4d` |
-| STY-02 | §5 | One name per concept: cell value, mode flags passed by keyword, unit in every offset and length name. | P2 recommended | PARTIAL | Reduction state uses keyword-only mode flags (`f3350aa`). CellValue is shared across production signatures and repository tests. Broader naming and unit work remains. | pending |
+| STY-02 | §5 | One name per concept: cell value, mode flags passed by keyword, unit in every offset and length name. | P2 recommended | PARTIAL | Reduction state uses keyword-only mode flags (`f3350aa`). CellValue is shared across production signatures and repository tests. Broader naming and unit work remains. | `bc6fd0c` |
 | STY-03 | §5 | Use `window_size` and `min_periods` throughout. Rename `periods` to a verb. | P2 recommended | TODO | — | — |
 | STY-04 | §5, §3 | One shared root-aggregation traversal used by `Expr.over` and `GroupBy.agg`. | P2 recommended | DONE | `expr.root_aggregation` replaces `is_root_aggregation` and both inline loops. `test_expr.py::test_reduction_metadata`, `test_window.py::test_expr_composition_and_scalar_broadcast`. | `a20e240` |
 | STY-05 | §5 | Document cross-field invariants of `_FloatTotal`, `_SlidingTotal` and `_StringStorage` at their declarations. Rename `_FloatTotal.total`. Separate the Int64 window total. | P2 recommended | PARTIAL | `_FloatTotal` documents its numerator/denominator invariant and reversible nonfinite counts. Int64 windows have their own integer state. String storage documentation remains. | `f3350aa` |
@@ -375,12 +391,12 @@ Each item needs the same answer in the design document, code, tests and register
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | ORC-01 | §7 oracles | Rewrite the overflow oracles in `test_aggregate.py` and `test_groupby.py::test_checked_sums` from the design rule, not the code's prefix loop. Depends on BUG-03. | P1 required | DONE | `test_nullable_numeric_reductions` and `test_checked_sums` now use Python's exact sum and final bounds. Cumulative overflow checks remain. H2 and PP-2 distinguish prefix and result checking. | `f3350aa` |
-| ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | PARTIAL | Patch 01 covered row 9 against Polars and probed row 10. Patch 02 (`f3350aa`) added Polars tests for rows 11 and 12 and probed DuckDB cancellation. Patch 09 locally probes naming, NaN, casts, mixed numeric comparisons and right joins. A full executable registry remains. | pending |
-| ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | PARTIAL | Patch 01 added rows 9 and 10. Patch 02 (`f3350aa`) clarified row 3 and added rows 11 and 12. Patch 09 corrects rows 6 and 7 and adds rows 13–16. Registry completion remains open. | pending |
+| ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | PARTIAL | Patch 01 covered row 9 against Polars and probed row 10. Patch 02 (`f3350aa`) added Polars tests for rows 11 and 12 and probed DuckDB cancellation. Patch 09 locally probes naming, NaN, casts, mixed numeric comparisons and right joins. A full executable registry remains (`bc6fd0c`). Row 17 now has a Polars regression for literal broadcasting and generated rank dtype checks. | pending |
+| ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | PARTIAL | Patch 01 added rows 9 and 10. Patch 02 (`f3350aa`) clarified row 3 and added rows 11 and 12. Patch 09 corrects rows 6 and 7 and adds rows 13–16. Registry completion remains open (`bc6fd0c`). Patch 10 adds row 17 for the partitioned scalar and rank differences. | pending |
 | ORC-04 | §7 register | Optional: keep register rows as data that differential tests import. | P3 optional | TODO | — | — |
 | ORC-05 | §7 comparison layer | Make `same` in `test_window.py` compare the sign of zero. Keep `canonical` in `test_join.py` as it is. | P2 recommended | DONE | `test_window.py::same` and PP-3 compare zero signs while normalizing NaN. The join key oracle is unchanged. The tied-extrema injection fails all 4 explicit cases. | `f3350aa` |
 | ORC-06 | §7 table | Add the pandas comparison where semantics agree. | P2 recommended | TODO | — | — |
-| ORC-07 | §7 table, §8 | More randomized differential tests. External oracles run mostly on fixed examples. | P2 recommended | PARTIAL | Added `test_grouped_expressions_match_polars`: 11 expression pairs, generated rows, `agg` and `over`. Other areas remain. | `a20e240` |
+| ORC-07 | §7 table, §8 | More randomized differential tests. External oracles run mostly on fixed examples. | P2 recommended | PARTIAL | Added `test_grouped_expressions_match_polars`: 11 expression pairs, generated rows, `agg` and `over`. Other areas remain (`a20e240`). Patch 10 adds a generated Polars comparison for every direct window operation. See WIN-02. | pending |
 | ORC-08 | §8, design 10.2 | Test `sum of a group equals the sum after filtering on the key` for expressions, not only plain columns. See PP-1. | P1 required | DONE | `test_evaluation_contexts_agree`. | `a20e240` |
 
 ### Proposed properties
@@ -419,7 +435,7 @@ Each item needs the same answer in the design document, code, tests and register
 |---|---|---|---|---|---|---|
 | FUZ-01 | §7, §8, §10, design 10.6 | Random schemas and expressions, including ill-typed ones, raise only documented errors. Implemented by PP-6. | P1 required | TODO | — | — |
 | FUZ-02 | §8 fuzzing | Add the planned MF1 timeout check. | P2 recommended | TODO | — | — |
-| FUZ-03 | §10 | Positional access (`Series[i]`, `slice`) raised the only uncontrolled exceptions in the instructor's 16,000 trees. See API-01, API-02, DEC-11. | P2 recommended | PARTIAL | The targeted positional cases are documented and covered by API-01, API-02 and DEC-11. The full expression fuzz campaign was not rerun. | pending |
+| FUZ-03 | §10 | Positional access (`Series[i]`, `slice`) raised the only uncontrolled exceptions in the instructor's 16,000 trees. See API-01, API-02, DEC-11. | P2 recommended | PARTIAL | The targeted positional cases are documented and covered by API-01, API-02 and DEC-11. The full expression fuzz campaign was not rerun. | `bc6fd0c` |
 
 ### Test readability
 
@@ -464,7 +480,7 @@ One item per missing or partly covered operation in the section 10 matrix. All g
 | NEG-23 | §10 rolling | Input unchanged after failure. | P1 required | DONE | Text dtype rejection and emitted-window overflow tests assert that the input frame is unchanged. | `f3350aa` |
 | NEG-24 | §10 cum | Unknown column. | P1 required | TODO | — | — |
 | NEG-25 | §10 cum | Input unchanged after failure. | P1 required | DONE | `test_emitted_sum_overflow_leaves_input_unchanged[cumulative]` checks the exact error and unchanged frame. | `f3350aa` |
-| NEG-26 | §10 positional access | `Series[i]` and `slice` out of range on columns without nulls. See API-03. | P1 required | DONE | Dense Series tests cover both sides of the index boundary and strict slices for every dtype. Column tests also cover nullable and zero-length inputs and take. | pending |
+| NEG-26 | §10 positional access | `Series[i]` and `slice` out of range on columns without nulls. See API-03. | P1 required | DONE | Dense Series tests cover both sides of the index boundary and strict slices for every dtype. Column tests also cover nullable and zero-length inputs and take. | `bc6fd0c` |
 | NEG-27 | §10 what to do | One helper that checks error type, exact message and unchanged input. | P2 recommended | TODO | — | — |
 
 ### Mutation-testing gaps
@@ -561,9 +577,9 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| WIN-01 | §14 extension 2 | Allow `cum_*`, `rolling_*`, `rank`, `shift` directly inside `over`, on top of `Partition`. | P1 selected extension | TODO | Not implemented. `test_direct_windows_still_require_a_root_aggregation` pins the current contract. | — |
-| WIN-02 | §14 extension 2 | Differential test against Polars `over` with generated partitions. | P1 selected extension | TODO | — | — |
-| WIN-03 | §14 extension 2 | Property: window per group equals the window on the group's rows copied back, with null and NaN keys. | P1 selected extension | TODO | — | — |
+| WIN-01 | §14 extension 2 | Allow `cum_*`, `rolling_*`, `rank`, `shift` directly inside `over`, on top of `Partition`. | P1 selected extension | DONE | All nine window roots reuse Partition and the ordinary evaluator. Regressions check original order, aliases, empty schemas, nested operands, dtypes, overflow, input immutability and categorical re-encoding. | pending |
+| WIN-02 | §14 extension 2 | Differential test against Polars `over` with generated partitions. | P1 selected extension | DONE | test_partitioned_windows_match_polars compares all nine operations against Polars 2.1.0 on generated interleaved composite groups with nulls, NaNs and signed-zero keys. Values and row order compare exactly, with dtype checked per engine. Registry row 17 records scalar and rank differences. | pending |
+| WIN-03 | §14 extension 2 | Property: window per group equals the window on the group's rows copied back, with null and NaN keys. | P1 selected extension | DONE | test_partition_equivalence independently identifies groups by comparing key tuples and reconstructs the result by original row number. It exercises all operations, varied window arguments and nullable Float64 operands with NaNs, infinities and signed zeros. | pending |
 
 ### Selected extension: LazyFrame
 
@@ -589,7 +605,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,433 of 3,000 (567 remaining), up from 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. CSV, direct partitioned windows and LazyFrame are planned. | pending |
+| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,472 of 3,000 (528 remaining), up from 2,433 on Patch 09 (`bc6fd0c`), 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. CSV and LazyFrame are planned. | pending |
 | LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | TODO | Applied to the current estimate. Verify at the final audit. | — |
 
 ### Final validation and audit

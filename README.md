@@ -1,14 +1,34 @@
 # MiniFrame
 
-A lightweight columnar DataFrame engine built from scratch in Python 3.12, featuring a Polars-inspired API.
+A lightweight columnar DataFrame engine built from scratch in Python 3.14, featuring a Polars-inspired API.
 
-## Planned Features
+## Features
 
 - Columnar storage with explicit null handling
 - Immutable Series and DataFrame
-- Joins, grouping, sorting, and window functions
-- Custom binary file format and CSV support
-- Comprehensive automated testing
+- Joins, grouping, sorting, and partitioned window functions
+- MF1 binary read and write
+
+CSV support and LazyFrame are planned.
+
+## Partitioned windows
+
+```python
+from miniframe import DataFrame, col
+
+df = DataFrame({"k": ["x", "y", "x", "y", "x"], "a": [1, 10, 2, 20, 3]})
+result = df.select(
+    col("a").cum_sum().over("k").alias("running"),
+    col("a").shift(1).over("k").alias("previous"),
+    col("a").rolling_sum(2).over("k").alias("rolling"),
+)
+
+assert result.rows() == [(1, None, None), (10, None, None), (3, 1, 3), (30, 10, 30), (6, 2, 5)]
+```
+
+`over` supports cumulative and rolling operations, rank, shift, and root
+aggregations. Keys can be column names or expressions. Each window sees only the
+rows in its group, and the result follows the input row order.
 
 ## Documentation
 
@@ -16,11 +36,11 @@ A lightweight columnar DataFrame engine built from scratch in Python 3.12, featu
 
 ## Status
 
-🚧 In development — infrastructure initialized, core implementation in progress.
+In development. See the design document for the implementation status.
 
 ## Development
 
-Use uv to set up Python 3.12 and install MiniFrame with its development dependencies.
+Use uv to set up Python 3.14 and install MiniFrame with its development dependencies.
 
 ```bash
 uv sync

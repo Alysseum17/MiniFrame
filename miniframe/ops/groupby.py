@@ -1,10 +1,11 @@
 """Hash partitioning and streaming group reductions over prepared columns."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Self
 
 from ..column import Column
+from ..dtype import CellValue
 from ..errors import ShapeError
 from ..kernels.aggregate import _AggregateOp, _distinct_key, reduction_spec
 
@@ -50,6 +51,23 @@ class Partition:
     def broadcast(self, reduced: Column) -> Column:
         """Repeat each group's value at the group's input rows."""
         return reduced.take(self.group_ids)
+
+    def scatter(self, results: Iterable[Column]) -> Column:
+        """Restore one result per group row to input order using logical values."""
+        values: list[CellValue] = [None] * self.height
+        dtype = None
+        for rows, result in zip(self.groups, results, strict=True):
+            if len(result) != len(rows):
+                raise ShapeError("partitioned window must return one value per group row")
+            if dtype is None:
+                dtype = result.dtype
+            elif dtype is not result.dtype:
+                raise ShapeError("partitioned window must return the same dtype for every group")
+            for i, row in enumerate(rows):
+                values[row] = result.get(i)
+        if dtype is None:
+            raise ShapeError("scatter requires at least one group")
+        return Column(values, dtype)
 
 
 def reduce_groups(
