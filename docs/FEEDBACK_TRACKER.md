@@ -31,13 +31,13 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 83 |
-| PARTIAL | 18 |
-| Outstanding (TODO and IN PROGRESS) | 79 |
+| DONE | 86 |
+| PARTIAL | 20 |
+| Outstanding (TODO and IN PROGRESS) | 74 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
-| Current algorithmic core, local estimate | 2,472 |
-| Remaining deficit to 3,000, local estimate | 528 |
+| Current algorithmic core, local estimate | 2,652 |
+| Remaining deficit to 3,000, local estimate | 348 |
 
 Items by priority: P0 defect 5, P1 required 100, P1 selected extension 11, P2 recommended 63, P3 optional 1, P4 alternative 2.
 
@@ -292,6 +292,22 @@ Direct partitioned windows build one Partition per over expression. The existing
 
 The equivalence property and Polars 2.1.0 comparison use the active Hypothesis profile. The existing H1 and PP1 tests still pass. The local core estimate rose by 39 with cloc 2.10 (expr +4, eval +19 and groupby +16). The test module, docstrings and documentation are excluded. No mutation or CI-profile run was made.
 
+### Patch 11 validation
+
+Patch 11 builds on `90965ba` and adds the CSV reader. The writer and its round-trip property belong to the next patch. The path check moved unchanged from `mf_format.py` to `io/_path.py`.
+
+| Command or check | Result |
+|---|---|
+| `uv run pytest -q tests/test_csv_io.py` | 109 passed in 0.99 s |
+| `uv run pytest -q tests/test_csv_io.py tests/test_cast.py` | 154 passed, 1 failed on the Hypothesis deadline of `test_int_text_and_exact_float_roundtrip`. `tests/test_cast.py` alone gives the same failure on `90965ba`, with 45 passed. |
+| `uv run ruff check .` | passed |
+| `uv run ruff format --check .` | 60 files already formatted |
+| `uv run mypy miniframe tests/test_column.py tests/strategies.py tests/test_mf_format.py tests/test_partitioned_window.py tests/test_csv_io.py` | passed, 29 files |
+| `uv run pytest -q` | 2,052 passed in 73.86 s under the default dev profile |
+| `git diff --check` | passed |
+
+cloc 2.10 counts 187 code lines in `csv_io.py` and 7 fewer in `mf_format.py`. The shared path helper and the exports are excluded, so the local core estimate rises by 180. No mutation, coverage or CI-profile run was made.
+
 ## Findings
 
 ### Confirmed bugs
@@ -308,12 +324,12 @@ The equivalence property and Polars 2.1.0 comparison use the active Hypothesis p
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| ARC-01 | §4.A design change | Introduce one `Partition` (group of each row, rows of each group, first rows) built once per grouped operation and shared by `agg` and `over`. | P1 required | DONE | `ops/groupby.py`. `tests/test_partition.py` (invariants, key semantics, errors), `test_one_partition_serves_every_aggregate` (`a20e240`). Patch 10 verifies that a direct window builds one partition and gathers only referenced columns. | pending |
+| ARC-01 | §4.A design change | Introduce one `Partition` (group of each row, rows of each group, first rows) built once per grouped operation and shared by `agg` and `over`. | P1 required | DONE | `ops/groupby.py`. `tests/test_partition.py` (invariants, key semantics, errors), `test_one_partition_serves_every_aggregate` (`a20e240`). Patch 10 verifies that a direct window builds one partition and gathers only referenced columns. | `90965ba` |
 | ARC-02 | §4.A fast path plus general path | Classify row-local expressions conservatively. Evaluate them once, evaluate all others per group. | P1 required | DONE | `expr.is_row_local`, `eval.evaluate_grouped`. `tests/test_grouped_context.py`: `test_classifier_*` (behavioural witness per AST node, completeness over all node classes), `test_unknown_nodes_never_take_the_fast_path`, `test_row_local_operands_never_gather_groups`. | `a20e240` |
 | ARC-03 | §4.A | Check that the two paths agree. | P1 required | DONE | `tests/test_grouped_context.py`: `test_fast_and_general_paths_agree`. Also run ad hoc with 2,500 examples. | `a20e240` |
 | ARC-04 | §4.A, §13 Bug 1 | Record the chosen design and its reason in design 8.3. | P1 required | DONE | Design 4.5, 4.7, 8.3, 8.4, 9, 10.2, 12. | `a20e240` |
 | ARC-05 | §4.A, §13 Bug 1 | Make `agg` and `over` follow one rule for nested reductions. `over` previously raised `ShapeError`. | P1 required | DONE | Both call `evaluate_grouped`. `tests/test_grouped_context.py`: `test_aggregates_see_only_their_group` (17 cases, both contexts). | `a20e240` |
-| ARC-06 | §4.A, §11 group 1 | Define the remaining nesting limit: `over` inside a grouped aggregate, and aggregation or `over` inside `over` keys, raise `ShapeError` regardless of data. | P1 required | DONE | Design 4.5, 4.10, register row 10. `tests/test_grouped_context.py`: `test_nested_over_is_rejected`, `test_over_keys_reject_grouped_expressions` (`a20e240`). Patch 10 adds nested-over validation for row-shaped window operands, including aliases, unary and binary nodes. | pending |
+| ARC-06 | §4.A, §11 group 1 | Define the remaining nesting limit: `over` inside a grouped aggregate, and aggregation or `over` inside `over` keys, raise `ShapeError` regardless of data. | P1 required | DONE | Design 4.5, 4.10, register row 10. `tests/test_grouped_context.py`: `test_nested_over_is_rejected`, `test_over_keys_reject_grouped_expressions` (`a20e240`). Patch 10 adds nested-over validation for row-shaped window operands, including aliases, unary and binary nodes. | `90965ba` |
 | ARC-07 | §7 oracles, §13 Bug 1 | Replace the assertion at `tests/test_groupby.py:93` that encoded the whole-table result. | P1 required | DONE | `test_nested_sum_repeats_the_group_total_on_every_group_row`. | `a20e240` |
 
 ### Architecture cluster B: one reduction, one rule
@@ -391,12 +407,12 @@ Each item needs the same answer in the design document, code, tests and register
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | ORC-01 | §7 oracles | Rewrite the overflow oracles in `test_aggregate.py` and `test_groupby.py::test_checked_sums` from the design rule, not the code's prefix loop. Depends on BUG-03. | P1 required | DONE | `test_nullable_numeric_reductions` and `test_checked_sums` now use Python's exact sum and final bounds. Cumulative overflow checks remain. H2 and PP-2 distinguish prefix and result checking. | `f3350aa` |
-| ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | PARTIAL | Patch 01 covered row 9 against Polars and probed row 10. Patch 02 (`f3350aa`) added Polars tests for rows 11 and 12 and probed DuckDB cancellation. Patch 09 locally probes naming, NaN, casts, mixed numeric comparisons and right joins. A full executable registry remains (`bc6fd0c`). Row 17 now has a Polars regression for literal broadcasting and generated rank dtype checks. | pending |
-| ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | PARTIAL | Patch 01 added rows 9 and 10. Patch 02 (`f3350aa`) clarified row 3 and added rows 11 and 12. Patch 09 corrects rows 6 and 7 and adds rows 13–16. Registry completion remains open (`bc6fd0c`). Patch 10 adds row 17 for the partitioned scalar and rank differences. | pending |
+| ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | PARTIAL | Patch 01 covered row 9 against Polars and probed row 10. Patch 02 (`f3350aa`) added Polars tests for rows 11 and 12 and probed DuckDB cancellation. Patch 09 locally probes naming, NaN, casts, mixed numeric comparisons and right joins. A full executable registry remains (`bc6fd0c`). Row 17 now has a Polars regression for literal broadcasting and generated rank dtype checks. | `90965ba` |
+| ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | PARTIAL | Patch 01 added rows 9 and 10. Patch 02 (`f3350aa`) clarified row 3 and added rows 11 and 12. Patch 09 corrects rows 6 and 7 and adds rows 13–16. Registry completion remains open (`bc6fd0c`). Patch 10 adds row 17 for the partitioned scalar and rank differences. | `90965ba` |
 | ORC-04 | §7 register | Optional: keep register rows as data that differential tests import. | P3 optional | TODO | — | — |
 | ORC-05 | §7 comparison layer | Make `same` in `test_window.py` compare the sign of zero. Keep `canonical` in `test_join.py` as it is. | P2 recommended | DONE | `test_window.py::same` and PP-3 compare zero signs while normalizing NaN. The join key oracle is unchanged. The tied-extrema injection fails all 4 explicit cases. | `f3350aa` |
 | ORC-06 | §7 table | Add the pandas comparison where semantics agree. | P2 recommended | TODO | — | — |
-| ORC-07 | §7 table, §8 | More randomized differential tests. External oracles run mostly on fixed examples. | P2 recommended | PARTIAL | Added `test_grouped_expressions_match_polars`: 11 expression pairs, generated rows, `agg` and `over`. Other areas remain (`a20e240`). Patch 10 adds a generated Polars comparison for every direct window operation. See WIN-02. | pending |
+| ORC-07 | §7 table, §8 | More randomized differential tests. External oracles run mostly on fixed examples. | P2 recommended | PARTIAL | Added `test_grouped_expressions_match_polars`: 11 expression pairs, generated rows, `agg` and `over`. Other areas remain (`a20e240`). Patch 10 adds a generated Polars comparison for every direct window operation. See WIN-02. | `90965ba` |
 | ORC-08 | §8, design 10.2 | Test `sum of a group equals the sum after filtering on the key` for expressions, not only plain columns. See PP-1. | P1 required | DONE | `test_evaluation_contexts_agree`. | `a20e240` |
 
 ### Proposed properties
@@ -566,20 +582,20 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| CSV-01 | §14, design 8.7 | RFC 4180 state-machine reader and the writer. | P1 required | TODO | — | — |
-| CSV-02 | §14 | Type inference, Int64 before Float64 before Boolean, consistent with cast rules for `nan` and `1e-400`. Test each rule. | P1 required | TODO | — | — |
+| CSV-01 | §14, design 8.7 | RFC 4180 state-machine reader and the writer. | P1 required | PARTIAL | The reader in `io/csv_io.py` is a four-state character parser with quote metadata, strict quoting and CR, LF and CRLF separators. `test_state_machine` and `test_malformed_quoting` cover its transitions and EOF states. The writer remains. | pending |
+| CSV-02 | §14 | Type inference, Int64 before Float64 before Boolean, consistent with cast rules for `nan` and `1e-400`. Test each rule. | P1 required | DONE | `test_inference` covers every priority, limits, `nan` and `1e-400` using the strict cast helpers. Explicit schemas, conversion failures and the CSV-only nonfinite tokens have separate tests. Design 8.7. | pending |
 | CSV-03 | §14 | Round-trip property with commas, quotes, line breaks, Unicode and all three line endings. | P1 required | TODO | — | — |
-| CSV-04 | §14 | Differential test against Python's `csv` module on generated files. | P1 required | TODO | — | — |
-| CSV-05 | §14 | Fuzz arbitrary bytes: result or documented error, never a hang. | P1 required | TODO | — | — |
-| CSV-06 | §14 | Name the RFC 4180 corner cases that are not followed. | P1 required | TODO | — | — |
+| CSV-04 | §14 | Differential test against Python's `csv` module on generated files. | P1 required | DONE | `test_parser_matches_standard_csv_module` compares generated records with `csv.reader` for all three separators and checks `read_csv` with String columns. | pending |
+| CSV-05 | §14 | Fuzz arbitrary bytes: result or documented error, never a hang. | P1 required | DONE | `test_arbitrary_bytes_give_a_frame_or_documented_error` passes bytes and syntax fragments through `read_csv`. Only ComputeError, SchemaError and ShapeError are accepted. The parser makes one pass. | pending |
+| CSV-06 | §14 | Name the RFC 4180 corner cases that are not followed. | P1 required | PARTIAL | Design 8.7 lists the reader's deviations and `test_intentional_differences_from_standard_csv_module` pins the main ones. Writer decisions remain. | pending |
 
 ### Selected extension: direct partitioned windows
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| WIN-01 | §14 extension 2 | Allow `cum_*`, `rolling_*`, `rank`, `shift` directly inside `over`, on top of `Partition`. | P1 selected extension | DONE | All nine window roots reuse Partition and the ordinary evaluator. Regressions check original order, aliases, empty schemas, nested operands, dtypes, overflow, input immutability and categorical re-encoding. | pending |
-| WIN-02 | §14 extension 2 | Differential test against Polars `over` with generated partitions. | P1 selected extension | DONE | test_partitioned_windows_match_polars compares all nine operations against Polars 2.1.0 on generated interleaved composite groups with nulls, NaNs and signed-zero keys. Values and row order compare exactly, with dtype checked per engine. Registry row 17 records scalar and rank differences. | pending |
-| WIN-03 | §14 extension 2 | Property: window per group equals the window on the group's rows copied back, with null and NaN keys. | P1 selected extension | DONE | test_partition_equivalence independently identifies groups by comparing key tuples and reconstructs the result by original row number. It exercises all operations, varied window arguments and nullable Float64 operands with NaNs, infinities and signed zeros. | pending |
+| WIN-01 | §14 extension 2 | Allow `cum_*`, `rolling_*`, `rank`, `shift` directly inside `over`, on top of `Partition`. | P1 selected extension | DONE | All nine window roots reuse Partition and the ordinary evaluator. Regressions check original order, aliases, empty schemas, nested operands, dtypes, overflow, input immutability and categorical re-encoding. | `90965ba` |
+| WIN-02 | §14 extension 2 | Differential test against Polars `over` with generated partitions. | P1 selected extension | DONE | test_partitioned_windows_match_polars compares all nine operations against Polars 2.1.0 on generated interleaved composite groups with nulls, NaNs and signed-zero keys. Values and row order compare exactly, with dtype checked per engine. Registry row 17 records scalar and rank differences. | `90965ba` |
+| WIN-03 | §14 extension 2 | Property: window per group equals the window on the group's rows copied back, with null and NaN keys. | P1 selected extension | DONE | test_partition_equivalence independently identifies groups by comparing key tuples and reconstructs the result by original row number. It exercises all operations, varied window arguments and nullable Float64 operands with NaNs, infinities and signed zeros. | `90965ba` |
 
 ### Selected extension: LazyFrame
 
@@ -605,7 +621,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,472 of 3,000 (528 remaining), up from 2,433 on Patch 09 (`bc6fd0c`), 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. CSV and LazyFrame are planned. | pending |
+| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,652 of 3,000 (348 remaining), up from 2,472 on Patch 10 (`90965ba`), 2,433 on Patch 09 (`bc6fd0c`), 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. The CSV writer and LazyFrame are planned. | pending |
 | LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | TODO | Applied to the current estimate. Verify at the final audit. | — |
 
 ### Final validation and audit

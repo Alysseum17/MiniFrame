@@ -8,8 +8,9 @@ A lightweight columnar DataFrame engine built from scratch in Python 3.14, featu
 - Immutable Series and DataFrame
 - Joins, grouping, sorting, and partitioned window functions
 - MF1 binary read and write
+- CSV reading with type inference and explicit schemas
 
-CSV support and LazyFrame are planned.
+The CSV writer and LazyFrame are planned.
 
 ## Partitioned windows
 
@@ -29,6 +30,19 @@ assert result.rows() == [(1, None, None), (10, None, None), (3, 1, 3), (30, 10, 
 `over` supports cumulative and rolling operations, rank, shift, and root
 aggregations. Keys can be column names or expressions. Each window sees only the
 rows in its group, and the result follows the input row order.
+
+## Reading CSV
+
+```python
+from miniframe import Categorical, read_csv
+
+df = read_csv("orders.csv", schema={"city": Categorical}, null_values=("", "NA"))
+```
+
+`read_csv` accepts UTF-8 files with comma delimiters and a header record. Columns
+outside the schema infer Int64, Float64, Boolean or String from all their values.
+Unquoted null markers become null, and quoted fields are literal. Malformed quoting,
+duplicate names and records of the wrong width raise errors.
 
 ## Documentation
 

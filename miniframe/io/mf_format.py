@@ -17,6 +17,7 @@ from ..column import Column, InvariantViolation, _CategoricalStorage, _Storage, 
 from ..dtype import Boolean, Categorical, DType, Float64, Int64, String
 from ..errors import CorruptedFileError, SchemaError
 from ..frame import DataFrame
+from ._path import text_path
 
 _MAGIC = b"MF1\0"
 _VERSION = 1
@@ -36,16 +37,6 @@ _POSIX = os.name == "posix"
 _TEMPORARY_ATTEMPTS = 100
 
 type _Buffer = bytes | bytearray | memoryview
-
-
-def _text_path(path: str | os.PathLike[str]) -> str:
-    message = "path must be a str or an os.PathLike returning str"
-    if not isinstance(path, (str, os.PathLike)):
-        raise TypeError(message)
-    filename = os.fspath(path)
-    if not isinstance(filename, str):
-        raise TypeError(message)
-    return filename
 
 
 def _supported_shape(rows: int, columns: int) -> bool:
@@ -173,7 +164,7 @@ def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
     """
     if not isinstance(df, DataFrame):
         raise TypeError("df must be a DataFrame")
-    filename = _text_path(path)
+    filename = text_path(path)
     header, payload = _prepare(df)
     directory = Path(filename).parent.absolute()
     mode = _replaced_mode(filename)
@@ -401,5 +392,5 @@ def read_mf(path: str | os.PathLike[str]) -> DataFrame:
     Invalid path types raise TypeError. Filesystem OSError subclasses propagate.
     Invalid MF1 data raise CorruptedFileError.
     """
-    with open(_text_path(path), "rb") as stream:
+    with open(text_path(path), "rb") as stream:
         return _decode_mf(stream, os.fstat(stream.fileno()).st_size)
