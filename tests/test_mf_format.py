@@ -1,7 +1,11 @@
 import os
+import subprocess
+import sys
 import tracemalloc
+from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
+from stat import S_IMODE
 from struct import pack, pack_into, unpack, unpack_from
 from zlib import crc32
 
@@ -546,3 +550,235 @@ def test_arbitrary_bytes_and_checksum_valid_payloads(tmp_path: Path) -> None:
             assert path.read_bytes() == sample
 
     exercise()
+
+
+POSIX = pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+OLD = mf.DataFrame({"a": [1, None]})
+NEW = mf.DataFrame({"a": [2, 3, None], "s": ["x", None, "Київ"]})
+WRITE_SCRIPT = """
+import sys
+import miniframe as mf
+mf.write_mf(mf.DataFrame({"a": [2, 3, None], "s": ["x", None, "Київ"]}), sys.argv[1])
+"""
+
+
+def permissions(path: Path) -> str:
+    return oct(S_IMODE(path.stat().st_mode))
+
+
+def write_in_subprocess(path: Path, umask: int) -> None:
+    root = str(Path(mf.__file__).parents[1])
+    subprocess.run(
+        [sys.executable, "-c", WRITE_SCRIPT, str(path)],
+        check=True,
+        umask=umask,
+        env={**os.environ, "PYTHONPATH": root, "PYTHONUTF8": "1"},
+    )
+
+
+@POSIX
+def test_h3_written_file_gets_ordinary_permissions(tmp_path: Path) -> None:
+    path = tmp_path / "frame.mf"
+    write_in_subprocess(path, 0o022)
+    first = permissions(path)
+    path.chmod(0o640)
+    write_in_subprocess(path, 0o022)
+    assert (first, permissions(path)) == ("0o644", "0o640")
+
+
+@POSIX
+@pytest.mark.parametrize(
+    ("umask", "expected"),
+    [
+        pytest.param(0o022, "0o644", id="022"),
+        pytest.param(0o027, "0o640", id="027"),
+        pytest.param(0o077, "0o600", id="077"),
+    ],
+)
+def test_new_file_follows_the_umask(tmp_path: Path, umask: int, expected: str) -> None:
+    path = tmp_path / "frame.mf"
+    write_in_subprocess(path, umask)
+    assert permissions(path) == expected
+    assert_same(mf.read_mf(path), NEW)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@POSIX
+@pytest.mark.parametrize(
+    ("mode", "umask"),
+    [
+        pytest.param(0o640, 0o022, id="640-022"),
+        pytest.param(0o640, 0o077, id="640-077"),
+        pytest.param(0o600, 0o000, id="600-000"),
+        pytest.param(0o666, 0o077, id="666-077"),
+        pytest.param(0o755, 0o027, id="755-027"),
+        pytest.param(0o400, 0o022, id="400-022"),
+    ],
+)
+def test_replacement_keeps_permissions_under_any_umask(
+    tmp_path: Path, mode: int, umask: int
+) -> None:
+    path = tmp_path / "frame.mf"
+    mf.write_mf(OLD, path)
+    path.chmod(mode)
+    write_in_subprocess(path, umask)
+    assert permissions(path) == oct(mode)
+    path.chmod(0o600)
+    assert_same(mf.read_mf(path), NEW)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@POSIX
+def test_new_file_matches_an_ordinary_file(tmp_path: Path) -> None:
+    path, ordinary = tmp_path / "frame.mf", tmp_path / "ordinary"
+    ordinary.write_bytes(b"")
+    mf.write_mf(NEW, path)
+    assert permissions(path) == permissions(ordinary)
+    assert_same(mf.read_mf(path), NEW)
+
+
+@POSIX
+def test_replacement_is_private_until_its_permissions_are_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "frame.mf"
+    mf.write_mf(OLD, path)
+    path.chmod(0o604)
+    seen = []
+    change = os.fchmod
+
+    def observe(descriptor: int, mode: int) -> None:
+        temporary = next(item for item in tmp_path.iterdir() if item != path)
+        seen.append((oct(S_IMODE(os.fstat(descriptor).st_mode)), oct(mode)))
+        assert_same(mf.read_mf(temporary), NEW)
+        assert_same(mf.read_mf(path), OLD)
+        change(descriptor, mode)
+
+    monkeypatch.setattr(mf_format.os, "fchmod", observe)
+    mf.write_mf(NEW, path)
+    assert seen == [("0o600", "0o604")]
+    assert permissions(path) == "0o604"
+
+
+@POSIX
+def test_special_mode_bits_are_not_copied(tmp_path: Path) -> None:
+    path = tmp_path / "frame.mf"
+    mf.write_mf(OLD, path)
+    path.chmod(0o4750)
+    mf.write_mf(NEW, path)
+    assert permissions(path) == "0o750"
+
+
+@POSIX
+@pytest.mark.parametrize("operation", ["fchmod", "replace"])
+def test_failed_replacement_is_undone_and_can_be_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    path = tmp_path / "frame.mf"
+    mf.write_mf(OLD, path)
+    path.chmod(0o640)
+    before = path.read_bytes()
+    descriptors = []
+    change = os.fchmod
+
+    def record(descriptor: int, mode: int) -> None:
+        descriptors.append(descriptor)
+        change(descriptor, mode)
+
+    def fail(first: object, second: object) -> None:
+        if operation == "fchmod":
+            descriptors.append(first)
+        raise PermissionError("simulated filesystem failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mf_format.os, "fchmod", record)
+        patch.setattr(mf_format.os, operation, fail)
+        with pytest.raises(PermissionError, match="^simulated filesystem failure$"):
+            mf.write_mf(NEW, path)
+    assert len(descriptors) == 1
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(descriptors[0])
+    assert path.read_bytes() == before
+    assert permissions(path) == "0o640"
+    assert list(tmp_path.iterdir()) == [path]
+    mf.write_mf(NEW, path)
+    assert_same(mf.read_mf(path), NEW)
+    assert permissions(path) == "0o640"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_failed_first_write_leaves_nothing_and_can_be_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "frame.mf"
+
+    def fail(temporary: Path, destination: Path) -> None:
+        raise OSError("simulated filesystem failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mf_format.os, "replace", fail)
+        with pytest.raises(OSError, match="^simulated filesystem failure$"):
+            mf.write_mf(NEW, path)
+    assert list(tmp_path.iterdir()) == []
+    mf.write_mf(NEW, path)
+    assert_same(mf.read_mf(path), NEW)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def occupy_with_file(path: Path, victim: Path) -> None:
+    path.write_bytes(b"occupied")
+
+
+def occupy_with_dangling_link(path: Path, victim: Path) -> None:
+    path.symlink_to(victim)
+
+
+@pytest.mark.parametrize(
+    "occupy",
+    [
+        pytest.param(occupy_with_file, id="file"),
+        pytest.param(occupy_with_dangling_link, id="dangling-link", marks=POSIX),
+    ],
+)
+def test_temporary_name_collisions_are_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, occupy: Callable[[Path, Path], None]
+) -> None:
+    path, taken, victim = tmp_path / "frame.mf", tmp_path / ".taken.tmp", tmp_path / "victim"
+    occupy(taken, victim)
+    names = iter(["taken", "taken", "free"])
+    monkeypatch.setattr(mf_format, "token_hex", lambda size: next(names))
+    mf.write_mf(NEW, path)
+    assert_same(mf.read_mf(path), NEW)
+    assert sorted(tmp_path.iterdir()) == sorted([path, taken])
+    assert taken.is_symlink() or taken.read_bytes() == b"occupied"
+    assert not victim.exists()
+
+
+def test_exhausted_temporary_names_preserve_every_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, taken = tmp_path / "frame.mf", tmp_path / ".taken.tmp"
+    path.write_bytes(GOLDEN)
+    taken.write_bytes(b"occupied")
+    monkeypatch.setattr(mf_format, "token_hex", lambda size: "taken")
+    with pytest.raises(FileExistsError, match="no usable temporary file name"):
+        mf.write_mf(NEW, path)
+    assert path.read_bytes() == GOLDEN
+    assert taken.read_bytes() == b"occupied"
+    assert sorted(tmp_path.iterdir()) == sorted([path, taken])
+
+
+def test_platform_without_posix_permissions_skips_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "frame.mf"
+    mf.write_mf(OLD, path)
+
+    def unsupported(descriptor: int, mode: int) -> None:
+        raise AssertionError("permissions must not change")
+
+    monkeypatch.setattr(mf_format, "_POSIX", False)
+    monkeypatch.setattr(mf_format.os, "fchmod", unsupported, raising=False)
+    mf.write_mf(NEW, path)
+    assert_same(mf.read_mf(path), NEW)
+    assert list(tmp_path.iterdir()) == [path]

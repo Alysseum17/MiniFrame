@@ -31,8 +31,16 @@ A dictionary starts with a u32 entry count. Each entry is a u32 byte length foll
 
 Both APIs support at most 8,388,608 rows, 4,096 columns, 33,554,432 cells, 65,535 UTF-8 bytes per name, and 1,000,000 dictionary entries summed across columns. A buffer can occupy at most 64 MiB and the entire file at most 128 MiB. These limits also apply to zero-width or zero-height shapes as applicable.
 
-The reader checks the actual file size, the entire descriptor layout and the checksums before constructing columns. Malformed data, exceeded limits and filesystem read failures raise `CorruptedFileError`. The original filesystem exception is available as the cause. The writer raises `SchemaError` for unrepresentable frames (including empty names and unencodable text) and propagates filesystem errors. It closes a temporary file in the destination directory before atomically replacing the destination.
+The reader checks the actual file size, the entire descriptor layout and the checksums before constructing columns. Malformed data, exceeded limits and filesystem read failures raise `CorruptedFileError`. The original filesystem exception is available as the cause. The writer raises `SchemaError` for unrepresentable frames (including empty names and unencodable text) and propagates filesystem errors.
 
 Version 1 stores complete, uncompressed frames on the engine's supported little-endian platforms. CRC32 detects accidental corruption. An author able to change data and recompute its checksums can produce a different valid frame.
 
 For a longer deterministic run of the MF1 properties and mutation cases, run `HYPOTHESIS_PROFILE=ci uv run pytest tests/test_mf_format.py`.
+
+## Writing files
+
+The writer exclusively creates a randomly named temporary file in the destination directory, writes and closes it, and then atomically replaces the destination with `os.replace`. An occupied temporary name is skipped and never opened. If writing, closing, changing permissions or replacing raises, the destination stays unchanged and the temporary file is removed. A killed process can leave the temporary file behind.
+
+On POSIX, a new file gets mode 0666 restricted by the process umask, as with an ordinary `open`. Replacing an existing regular file keeps its nine permission bits whatever the umask is, and the temporary file is accessible only to its owner until all data is written. Special mode bits, ownership, ACLs, extended attributes, timestamps and links are not preserved. On other platforms no permissions are preserved.
+
+Atomic replacement is not power-loss durability. The writer never calls `fsync`, so an intact destination survives a failure of the process, but the contents after a power loss are not guaranteed.

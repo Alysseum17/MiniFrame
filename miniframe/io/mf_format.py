@@ -3,9 +3,11 @@
 import os
 from array import array
 from dataclasses import dataclass
+from errno import EEXIST
 from pathlib import Path
+from secrets import token_hex
+from stat import S_ISREG
 from struct import Struct
-from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 from zlib import crc32
 
@@ -29,6 +31,8 @@ _MAX_CELLS = 33_554_432
 _MAX_ENTRIES = 1_000_000
 _MAX_BUFFER = 64 << 20
 _MAX_FILE = 128 << 20
+_POSIX = os.name == "posix"
+_TEMPORARY_ATTEMPTS = 100
 
 type _Buffer = bytes | bytearray | memoryview
 
@@ -122,20 +126,53 @@ def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
     return header, payload
 
 
+def _replaced_mode(path: str | os.PathLike[str]) -> int | None:
+    """Return the permission bits to keep, or None if path is not an existing regular file."""
+    if not _POSIX:
+        return None
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    return mode & 0o777 if S_ISREG(mode) else None
+
+
+def _create_temporary(directory: Path, mode: int) -> tuple[Path, BinaryIO]:
+    """Exclusively create a randomly named file whose mode is restricted by the umask."""
+    for _ in range(_TEMPORARY_ATTEMPTS):
+        temporary = directory / f".{token_hex(16)}.tmp"
+        try:
+            stream = open(temporary, "xb", opener=lambda name, flags: os.open(name, flags, mode))
+        except FileExistsError:
+            continue
+        return temporary, stream
+    raise FileExistsError(EEXIST, "no usable temporary file name", str(directory))
+
+
 def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
-    """Atomically replace path with the canonical MF1 encoding of df."""
+    """Atomically replace path with the canonical MF1 encoding of df.
+
+    On POSIX a new file gets the ordinary mode under the umask, and replacing a regular file
+    keeps its permission bits. A failed write leaves the destination unchanged. The write is
+    not flushed to the storage device.
+    """
     if not isinstance(df, DataFrame):
         raise TypeError("df must be a DataFrame")
     header, payload = _prepare(df)
-    temporary = NamedTemporaryFile(dir=Path(path).parent, delete=False)
+    directory = Path(path).parent.absolute()
+    mode = _replaced_mode(path)
+    temporary, stream = _create_temporary(directory, 0o666 if mode is None else 0o600)
     try:
-        with temporary:
-            temporary.write(header)
-            temporary.writelines(payload)
-            temporary.write(_MAGIC)
-        os.replace(temporary.name, path)
+        with stream:
+            stream.write(header)
+            stream.writelines(payload)
+            stream.write(_MAGIC)
+            if mode is not None:
+                stream.flush()
+                os.fchmod(stream.fileno(), mode)
+        os.replace(temporary, path)
     finally:
-        Path(temporary.name).unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
 
 
 @dataclass(slots=True)
