@@ -22,6 +22,15 @@ def _operand_dtype(operand: _Operand) -> DType:
     return dtype
 
 
+def comparable(left: DType, right: DType) -> bool:
+    """Whether values of two dtypes can be compared without error."""
+    return (
+        left is right
+        or (left.is_numeric and right.is_numeric)
+        or {left, right} == {String, Categorical}
+    )
+
+
 def _reader(operand: _Operand) -> Callable[[int], CellValue]:
     if isinstance(operand, Column):
         if operand.dtype.is_numeric:
@@ -40,7 +49,7 @@ def _compare(
     if left is None or right is None:
         return column.with_storage(Bitmap(length), Bitmap(length), dtype=Boolean)
     a, b = _operand_dtype(left), _operand_dtype(right)
-    if not (a is b or (a.is_numeric and b.is_numeric) or {a, b} == {String, Categorical}):
+    if not comparable(a, b):
         raise SchemaError(f"cannot compare {a.value} with {b.value}")
 
     if isinstance(left, Column) and isinstance(right, Column):

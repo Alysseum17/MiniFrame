@@ -7,6 +7,7 @@ from ..expr import Expr, walk
 from ..frame import DataFrame, _check_grouping_keys, _check_slice_length, _sequence
 from ..ops.join import JoinMode, KeyNames
 from .explain import explain
+from .optimizer import optimize_plan
 from .plan import (
     Drop,
     DropNulls,
@@ -160,20 +161,23 @@ class LazyFrame:
     def _selected_plan(self, optimize: bool) -> Plan:
         if type(optimize) is not bool:
             raise TypeError("optimize must be a bool")
-        return self._plan
+        return optimize_plan(self._plan) if optimize else self._plan
 
     def collect(self, *, optimize: bool = True) -> DataFrame:
-        """Execute the query through the DataFrame methods, in the order it was built.
+        """Execute the query through the DataFrame methods.
 
-        Every call executes the whole plan again and leaves it unchanged, also on failure.
-        Optimization is planned: both modes currently execute the same plan.
+        Every call executes the whole plan again and leaves it unchanged, also on failure. With
+        optimize=False operations run in the order they were built. Optimization folds constant
+        expressions and merges consecutive filters that cannot fail. Both modes give the same
+        result or the same error.
         """
         return execute(self._selected_plan(optimize))
 
     def explain(self, *, optimize: bool = True) -> str:
-        """Describe the plan as an indented tree without evaluating any operation.
+        """Describe the original or optimized plan as an indented tree.
 
-        Optimization is planned: both modes currently describe the same plan.
+        No operation on source data runs. Optimization may evaluate constants, and constants that
+        fail stay in the plan for collect to report.
         """
         return explain(self._selected_plan(optimize))
 

@@ -31,13 +31,13 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 90 |
-| PARTIAL | 19 |
-| Outstanding (TODO and IN PROGRESS) | 71 |
+| DONE | 92 |
+| PARTIAL | 20 |
+| Outstanding (TODO and IN PROGRESS) | 68 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
-| Current algorithmic core, local estimate | 2,798 |
-| Remaining deficit to 3,000, local estimate | 202 |
+| Current algorithmic core, local estimate | 2,903 |
+| Remaining deficit to 3,000, local estimate | 97 |
 
 Items by priority: P0 defect 5, P1 required 100, P1 selected extension 11, P2 recommended 63, P3 optional 1, P4 alternative 2.
 
@@ -325,7 +325,7 @@ cloc 2.10 counts 244 code lines in `csv_io.py`, up 57, and 276 in `mf_format.py`
 
 ### Patch 13 validation
 
-Patch 13 builds on `a9ef6c2` and adds the LazyFrame plan, execution and `explain`. No optimization rule exists yet. Two argument checks in `frame.py` became shared functions without changing their messages.
+Patch 13 was committed as `5f02d51` on top of `a9ef6c2` and adds the LazyFrame plan, execution and `explain`, without optimization rules. Two argument checks in `frame.py` became shared functions without changing their messages.
 
 | Command or check | Result |
 |---|---|
@@ -337,6 +337,21 @@ Patch 13 builds on `a9ef6c2` and adds the LazyFrame plan, execution and `explain
 | `git diff --check` | passed |
 
 The estimate counts 139 code lines of functions: traversal and execution in `lazy/plan.py` (44) and formatting in `lazy/explain.py` (95). It excludes the plan node declarations, imports, the operator symbol table, the forwarding API in `lazy/frame.py` (137 lines by cloc 2.10) and 9 new lines in `frame.py`. No mutation, coverage or CI-profile run was made.
+
+### Patch 14 validation
+
+Patch 14 builds on `5f02d51` and adds constant folding and filter combination. The dtype compatibility test of the comparison kernel became the shared function `comparable` without changing its behavior.
+
+| Command or check | Result |
+|---|---|
+| `uv run pytest -q tests/test_lazy_optimizer.py tests/test_lazy_frame.py tests/test_expr.py tests/test_eval.py tests/test_compare.py` | 603 passed in 5.91 s |
+| `uv run ruff check .` | passed |
+| `uv run ruff format --check .` | 69 files already formatted |
+| `uv run mypy miniframe tests/test_column.py tests/strategies.py tests/test_mf_format.py tests/test_partitioned_window.py tests/test_csv_io.py tests/test_csv_writer.py tests/test_lazy_frame.py tests/test_lazy_optimizer.py` | passed, 38 files |
+| `uv run pytest -q` | 2,489 passed in 56.33 s under the default dev profile |
+| `git diff --check` | passed |
+
+The estimate counts 105 code lines: functions of `lazy/optimizer.py` (73), `with_children` in `expr.py` (23), `comparable` in `compare.py` (6) and 3 new lines in `explain.py`. Imports, declarations and docstrings are excluded. `lazy/` is outside the documented mutation scope, so the configuration is unchanged. No mutation, coverage or CI-profile run was made.
 
 ## Findings
 
@@ -631,13 +646,13 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LZY-01 | §14 extension 1, design 4.8 | LazyFrame, logical plan, `collect` and `explain`. | P1 selected extension | DONE | `miniframe/lazy` holds immutable typed plan nodes, execution through the eager API and `explain`. `tests/test_lazy_frame.py` covers every transformation, deferred and construction errors, argument snapshots, shared branches, genuine laziness, child order and exact explain text. Optimization rules are LZY-02 to LZY-05. | pending |
+| LZY-01 | §14 extension 1, design 4.8 | LazyFrame, logical plan, `collect` and `explain`. | P1 selected extension | DONE | `miniframe/lazy` holds immutable typed plan nodes, execution through the eager API and `explain`. `tests/test_lazy_frame.py` covers every transformation, deferred and construction errors, argument snapshots, shared branches, genuine laziness, child order and exact explain text. Optimization rules are LZY-02 to LZY-05. | `5f02d51` |
 | LZY-02 | §14, design 8.8 | Predicate pushdown. | P1 selected extension | TODO | — | — |
 | LZY-03 | §14, design 8.8 | Projection pushdown. | P1 selected extension | TODO | — | — |
-| LZY-04 | §14, design 8.8 | Merge consecutive filters. | P1 selected extension | TODO | — | — |
-| LZY-05 | §14, design 8.8 | Constant folding. | P1 selected extension | TODO | — | — |
-| LZY-06 | §14 | Property: optimized, unoptimized and eager results agree on generated plans. | P1 selected extension | PARTIAL | `test_generated_pipelines_match_eager` compares eager, `optimize=False` and `optimize=True` on generated pipelines. Both modes run the same plan until rules exist, so it does not verify an optimizer yet. | pending |
-| LZY-07 | §14 | Each rule tested where it applies and where it must not. | P1 selected extension | TODO | — | — |
+| LZY-04 | §14, design 8.8 | Merge consecutive filters. | P1 selected extension | DONE | `_rewrite_filter` in `lazy/optimizer.py` merges filters whose predicates are proven unable to fail under a known schema. `tests/test_lazy_optimizer.py` checks merged plans and rows for 18 safe pairs, chains and the Kleene truth table, and that 14 unsafe pairs, unknown schemas and separated filters stay apart. Design 8.8. | pending |
+| LZY-05 | §14, design 8.8 | Constant folding. | P1 selected extension | DONE | `fold_constants` evaluates scalar-only nodes through `evaluate_expr` and keeps the resulting dtype. Tests cover 31 folded constants, operands inside context-dependent expressions, every expression-bearing plan node, expressions that must not fold, and failing constants kept for `collect`. Design 8.8. | pending |
+| LZY-06 | §14 | Property: optimized, unoptimized and eager results agree on generated plans. | P1 selected extension | PARTIAL | `test_generated_pipelines_match_eager` (`5f02d51`) and `test_generated_rewrites_match_eager` compare eager, unoptimized and optimized results on generated pipelines. The second verifies that filters were merged and constants folded. Pushdown rules remain. | pending |
+| LZY-07 | §14 | Each rule tested where it applies and where it must not. | P1 selected extension | PARTIAL | Constant folding and filter combination have positive and negative tests, and `test_first_errors_are_preserved` compares the first error of 26 failing queries. Pushdown rules remain. | pending |
 | LZY-08 | §14, design 10.8 bug 12 | Sabotage that pushes a predicate to the right side of a left join must be caught. | P1 selected extension | TODO | — | — |
 
 ### Alternative extensions not selected
@@ -651,7 +666,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,798 of 3,000 (202 remaining), up from 2,659 on Patch 12 (`a9ef6c2`), 2,652 on Patch 11 (`c6b7733`), 2,472 on Patch 10 (`90965ba`), 2,433 on Patch 09 (`bc6fd0c`), 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. The LazyFrame optimizer is planned. | pending |
+| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,903 of 3,000 (97 remaining), or 2,867 without the delegation in `lazy/plan.execute`, up from 2,798 on Patch 13 (`5f02d51`), 2,659 on Patch 12 (`a9ef6c2`), 2,652 on Patch 11 (`c6b7733`), 2,472 on Patch 10 (`90965ba`), 2,433 on Patch 09 (`bc6fd0c`), 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. Pushdown rules are planned. | pending |
 | LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | TODO | Applied to the current estimate. Verify at the final audit. | — |
 
 ### Final validation and audit

@@ -1,8 +1,8 @@
 """Immutable expression syntax, structural traversal, and output metadata."""
 
 from collections.abc import Iterator
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, replace
+from typing import Literal, cast
 
 from .dtype import CellValue, DType, Int64, scalar_dtype
 from .errors import ComputeError, SchemaError, ShapeError
@@ -359,6 +359,32 @@ def _children(expr: Expr) -> tuple[Expr, ...]:
             return operand, *keys
         case _:
             raise TypeError("expected an expression built with col() or lit()")
+
+
+def with_children(expr: Expr, children: tuple[Expr, ...]) -> Expr:
+    """Rebuild a node around new operands given in _children order, reusing it if unchanged."""
+    if all(new is old for new, old in zip(children, _children(expr), strict=True)):
+        return expr
+    match expr:
+        case _Binary(op):
+            return _Binary(op, *children)
+        case _Over():
+            operand, *keys = children
+            return _Over(cast(_Aggregate | _Window, operand), tuple(keys))
+        case (
+            _Unary()
+            | _Fill()
+            | _Cast()
+            | _Alias()
+            | _Aggregate()
+            | _Rolling()
+            | _Cumulative()
+            | _Rank()
+            | _Shift()
+        ):
+            return replace(expr, operand=children[0])
+        case _:
+            raise TypeError("expected an expression with operands")
 
 
 def walk(expr: Expr) -> Iterator[Expr]:

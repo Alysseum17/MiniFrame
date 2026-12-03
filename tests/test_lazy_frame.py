@@ -541,7 +541,8 @@ def pipelines(draw: st.DrawFn) -> tuple[DataFrame, list[Step]]:
         name = draw(st.sampled_from(list(schema))) if schema else ""
         dtype = schema.get(name, Int64)
         if kind == "add-literal":
-            steps.append(Step("with_columns", (lit(number).alias(new),)))
+            literal = draw(st.sampled_from([lit(number), (lit(number) + 1) * -lit(2)]))
+            steps.append(Step("with_columns", (literal.alias(new),)))
             schema = schema | {new: Int64}
         elif kind == "slice":
             method = draw(st.sampled_from(["head", "tail"]))
@@ -555,7 +556,11 @@ def pipelines(draw: st.DrawFn) -> tuple[DataFrame, list[Step]]:
             steps.append(Step("select", (*names, col(name).is_null().alias(new))))
             schema = {n: schema[n] for n in names} | {new: Boolean}
         elif kind == "filter":
-            predicates = [col(name).is_not_null(), col(name) == col(name)]
+            predicates = [
+                col(name).is_not_null(),
+                col(name) == col(name),
+                col(name).is_null() | (lit(1) + 1 > 1),
+            ]
             if dtype is Boolean:
                 predicates.append(col(name))
             if dtype is Int64:
@@ -611,3 +616,44 @@ def test_generated_pipelines_match_eager(case: tuple[DataFrame, list[Step]]) -> 
         return frame
 
     assert_equivalent(build, df)
+
+
+def safe_predicates(schema: dict[str, DType]) -> st.SearchStrategy[Expr]:
+    predicates = [lit(True), lit(None).cast(Boolean), ~lit(False) | (lit(1) > 2)]
+    for name, dtype in schema.items():
+        column = col(name)
+        predicates += [column.is_null(), ~column.is_null(), column == column]
+        if dtype is Boolean:
+            predicates += [column, ~column, column | lit(None).cast(Boolean)]
+        elif dtype.is_numeric:
+            predicates += [column > lit(1) - 2, column <= 0.5, column != lit(0)]
+        else:
+            predicates += [column >= "a", column != lit("q").alias("x")]
+    return st.sampled_from(predicates)
+
+
+@given(pipelines(), st.data())
+def test_generated_rewrites_match_eager(
+    case: tuple[DataFrame, list[Step]], data: st.DataObject
+) -> None:
+    df, steps = case
+    predicates = data.draw(st.lists(safe_predicates(df.schema), min_size=2, max_size=4))
+    left, right, divisor = data.draw(st.tuples(*[st.integers(-9, 9)] * 3))
+    constant = (lit(left) * right - 1) / lit(divisor)
+    steps = [
+        *(Step("filter", (predicate,)) for predicate in predicates),
+        *steps,
+        Step("with_columns", (constant.alias("constant"), (lit(left) < right).alias("flag"))),
+    ]
+
+    def build(frame: Frame) -> Frame:
+        for step in steps:
+            frame = step.apply(frame)
+        return frame
+
+    assert_equivalent(build, df)
+    query = build(df.lazy())
+    original, optimized = query.explain(optimize=False), query.explain(optimize=True)
+    merged = original.count("FILTER [") - optimized.count("FILTER [")
+    assert merged >= len(predicates) - 1
+    assert optimized.splitlines()[0].endswith(f"lit({left < right}).alias('flag')]")

@@ -11,7 +11,7 @@ A lightweight columnar DataFrame engine built from scratch in Python 3.14, featu
 - CSV reading with type inference and explicit schemas, and atomic CSV writing
 - Deferred queries with LazyFrame
 
-The LazyFrame optimizer is planned.
+Predicate and projection pushdown for LazyFrame are planned.
 
 ## Partitioned windows
 
@@ -64,7 +64,7 @@ same marker. The destination is replaced atomically.
 ## Lazy queries
 
 ```python
-from miniframe import DataFrame, col
+from miniframe import DataFrame, col, lit
 
 orders = DataFrame({"city": ["Kyiv", "Lviv", "Kyiv"], "sales": [10, 20, 30]})
 query = (
@@ -87,8 +87,25 @@ SELECT ['city', 'double']
       SOURCE ['city': String, 'sales': Int64] rows=3
 ```
 
-`collect` runs the plan through the DataFrame methods each time it is called. Optimization
-rules are planned, so `optimize=True` and `optimize=False` currently run the same plan.
+`collect` runs the plan through the DataFrame methods each time it is called. By default the
+plan is optimized first: constant expressions are folded, and consecutive filters are merged
+when neither can fail. The result or the error is the same with `optimize=False`.
+
+```python
+filtered = orders.lazy().filter(col("sales") > lit(5) * 3).filter(col("city") != "Lviv")
+
+print(filtered.explain(optimize=False))
+print(filtered.explain(optimize=True))
+```
+
+```text
+FILTER [(col('city') != lit('Lviv'))]
+  FILTER [(col('sales') > (lit(5) * lit(3)))]
+    SOURCE ['city': String, 'sales': Int64] rows=3
+
+FILTER [((col('sales') > lit(15)) & (col('city') != lit('Lviv')))]
+  SOURCE ['city': String, 'sales': Int64] rows=3
+```
 
 ## Documentation
 

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 
+from ..dtype import scalar_dtype
 from ..expr import (
     Expr,
     _Aggregate,
@@ -59,7 +60,10 @@ def format_expr(expr: Expr) -> str:
         case _ColumnRef(name):
             return f"col({name!r})"
         case _Literal(scalar):
-            return f"lit({scalar.value!r})"
+            text = f"lit({scalar.value!r})"
+            if scalar.dtype is None or scalar.dtype is scalar_dtype(scalar.value):
+                return text
+            return f"{text}.cast({scalar.dtype.value})"
         case _Binary(op, left, right):
             return f"({format_expr(left)} {_SYMBOLS[op]} {format_expr(right)})"
         case _Unary("neg", operand):
