@@ -8,7 +8,7 @@ from pathlib import Path
 from secrets import token_hex
 from stat import S_ISREG
 from struct import Struct
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 from zlib import crc32
 
 from ..bitmap import Bitmap
@@ -35,6 +35,16 @@ _POSIX = os.name == "posix"
 _TEMPORARY_ATTEMPTS = 100
 
 type _Buffer = bytes | bytearray | memoryview
+
+
+def _text_path(path: str | os.PathLike[str]) -> str:
+    message = "path must be a str or an os.PathLike returning str"
+    if not isinstance(path, (str, os.PathLike)):
+        raise TypeError(message)
+    filename = os.fspath(path)
+    if not isinstance(filename, str):
+        raise TypeError(message)
+    return filename
 
 
 def _supported_shape(rows: int, columns: int) -> bool:
@@ -126,7 +136,7 @@ def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
     return header, payload
 
 
-def _replaced_mode(path: str | os.PathLike[str]) -> int | None:
+def _replaced_mode(path: str) -> int | None:
     """Return the permission bits to keep, or None if path is not an existing regular file."""
     if not _POSIX:
         return None
@@ -152,15 +162,19 @@ def _create_temporary(directory: Path, mode: int) -> tuple[Path, BinaryIO]:
 def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
     """Atomically replace path with the canonical MF1 encoding of df.
 
+    Path must be a str or an os.PathLike returning str, otherwise raise TypeError.
+    Filesystem OSError subclasses propagate. Unrepresentable frames raise SchemaError.
+
     On POSIX a new file gets the ordinary mode under the umask, and replacing a regular file
     keeps its permission bits. A failed write leaves the destination unchanged. The write is
     not flushed to the storage device.
     """
     if not isinstance(df, DataFrame):
         raise TypeError("df must be a DataFrame")
+    filename = _text_path(path)
     header, payload = _prepare(df)
-    directory = Path(path).parent.absolute()
-    mode = _replaced_mode(path)
+    directory = Path(filename).parent.absolute()
+    mode = _replaced_mode(filename)
     temporary, stream = _create_temporary(directory, 0o666 if mode is None else 0o600)
     try:
         with stream:
@@ -170,16 +184,22 @@ def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
             if mode is not None:
                 stream.flush()
                 os.fchmod(stream.fileno(), mode)
-        os.replace(temporary, path)
+        os.replace(temporary, filename)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+class _BufferDescriptor(NamedTuple):
+    offset: int
+    length: int
+    checksum: int
 
 
 @dataclass(slots=True)
 class _ColumnMetadata:
     dtype: DType
     nullable: bool
-    descriptors: list[tuple[int, int, int]]
+    descriptors: list[_BufferDescriptor]
 
 
 def _lengths(dtype: DType, nullable: bool, rows: int) -> tuple[int | None, ...]:
@@ -239,7 +259,8 @@ def _read_header(stream: BinaryIO, end: int) -> tuple[int, dict[str, _ColumnMeta
             raise CorruptedFileError(f"Column {name!r}: invalid null flag")
         dtype = _DTYPES[tag]
         descriptors = [
-            _DESCRIPTOR.unpack(take(_DESCRIPTOR.size)) for _ in _lengths(dtype, bool(flag), rows)
+            _BufferDescriptor(*_DESCRIPTOR.unpack(take(_DESCRIPTOR.size)))
+            for _ in _lengths(dtype, bool(flag), rows)
         ]
         columns[name] = _ColumnMetadata(dtype, bool(flag), descriptors)
     (stored,) = _U32.unpack(_read_exact(stream, _U32.size, "header CRC"))
@@ -251,12 +272,12 @@ def _read_header(stream: BinaryIO, end: int) -> tuple[int, dict[str, _ColumnMeta
 def _validate_layout(columns: dict[str, _ColumnMetadata], rows: int, start: int, end: int) -> None:
     for name, meta in columns.items():
         sizes = _lengths(meta.dtype, meta.nullable, rows)
-        for (offset, length, _), expected in zip(meta.descriptors, sizes, strict=True):
-            if offset != start or length > min(_MAX_BUFFER, end - start):
+        for descriptor, expected in zip(meta.descriptors, sizes, strict=True):
+            if descriptor.offset != start or descriptor.length > min(_MAX_BUFFER, end - start):
                 raise CorruptedFileError(f"Column {name!r}: invalid buffer bounds")
-            if expected is not None and length != expected:
+            if expected is not None and descriptor.length != expected:
                 raise CorruptedFileError(f"Column {name!r}: incorrect buffer length")
-            start += length
+            start += descriptor.length
     if start != end:
         raise CorruptedFileError("Unexpected MF1 payload size")
 
@@ -265,9 +286,9 @@ def _read_payload(stream: BinaryIO, columns: dict[str, _ColumnMetadata]) -> dict
     payload = {}
     for name, meta in columns.items():
         buffers = []
-        for _, length, checksum in meta.descriptors:
-            data = _read_exact(stream, length, f"buffer in column {name!r}")
-            if crc32(data) != checksum:
+        for descriptor in meta.descriptors:
+            data = _read_exact(stream, descriptor.length, f"buffer in column {name!r}")
+            if crc32(data) != descriptor.checksum:
                 raise CorruptedFileError(f"Column {name!r}: buffer CRC mismatch")
             buffers.append(data)
         payload[name] = buffers
@@ -333,24 +354,19 @@ def _decode(
         raise CorruptedFileError(f"Column {name!r}: {error}") from error
 
 
-def read_mf(path: str | os.PathLike[str]) -> DataFrame:
-    """Read and validate a complete MF1 file, raising CorruptedFileError on failure."""
-    try:
-        with open(path, "rb") as stream:
-            size = os.fstat(stream.fileno()).st_size
-            if not _PREFIX.size + _U32.size + len(_MAGIC) <= size <= _MAX_FILE:
-                raise CorruptedFileError("Invalid MF1 file size")
-            end = size - len(_MAGIC)
-            rows, metadata = _read_header(stream, end - _U32.size)
-            start = stream.tell()
-            _validate_layout(metadata, rows, start, end)
-            stream.seek(end)
-            if stream.read(len(_MAGIC) + 1) != _MAGIC:
-                raise CorruptedFileError("Invalid MF1 trailing magic")
-            stream.seek(start)
-            payload = _read_payload(stream, metadata)
-    except OSError as error:
-        raise CorruptedFileError(f"Cannot read MF1 file: {error}") from error
+def _decode_mf(stream: BinaryIO, size: int) -> DataFrame:
+    """Decode one complete MF1 file from offset zero of a caller-owned seekable stream."""
+    if not _PREFIX.size + _U32.size + len(_MAGIC) <= size <= _MAX_FILE:
+        raise CorruptedFileError("Invalid MF1 file size")
+    end = size - len(_MAGIC)
+    rows, metadata = _read_header(stream, end - _U32.size)
+    start = stream.tell()
+    _validate_layout(metadata, rows, start, end)
+    stream.seek(end)
+    if stream.read(len(_MAGIC) + 1) != _MAGIC:
+        raise CorruptedFileError("Invalid MF1 trailing magic")
+    stream.seek(start)
+    payload = _read_payload(stream, metadata)
 
     columns = {}
     remaining_entries = _MAX_ENTRIES
@@ -360,3 +376,13 @@ def read_mf(path: str | os.PathLike[str]) -> DataFrame:
             remaining_entries -= len(column.categorical_storage().dictionary)
         columns[name] = column
     return DataFrame._from_columns(columns, rows)
+
+
+def read_mf(path: str | os.PathLike[str]) -> DataFrame:
+    """Read a complete MF1 file from a str or an os.PathLike returning str.
+
+    Invalid path types raise TypeError. Filesystem OSError subclasses propagate.
+    Invalid MF1 data raise CorruptedFileError.
+    """
+    with open(_text_path(path), "rb") as stream:
+        return _decode_mf(stream, os.fstat(stream.fileno()).st_size)

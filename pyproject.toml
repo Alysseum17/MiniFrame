@@ -63,7 +63,6 @@ only_mutate = [
     "miniframe/io/mf_format.py",
 ]
 pytest_add_cli_args_test_selection = ["tests/"]
-pytest_add_cli_args = ["-k", "not test_every_prefix_and_byte_replacement"]
 
 [tool.mypy]
 python_version = "3.14"

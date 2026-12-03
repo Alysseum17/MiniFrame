@@ -3,10 +3,12 @@ import subprocess
 import sys
 import tracemalloc
 from collections.abc import Callable
-from io import BytesIO
+from errno import EACCES, EIO, ENOENT
+from io import BufferedReader, BytesIO, FileIO
 from pathlib import Path
 from stat import S_IMODE
-from struct import pack, pack_into, unpack, unpack_from
+from struct import calcsize, pack, pack_into, unpack, unpack_from
+from typing import BinaryIO, cast
 from zlib import crc32
 
 import pytest
@@ -25,6 +27,25 @@ GOLDEN = bytes.fromhex(
     "127e2d63 05 01 4d463100"
 )
 
+MAGIC_SIZE = len(b"MF1\0")
+U16_SIZE = calcsize("<H")
+U32_SIZE = calcsize("<I")
+U64_SIZE = calcsize("<Q")
+DESCRIPTOR_SIZE = calcsize("<QQI")
+VERSION_OFFSET = MAGIC_SIZE
+HEIGHT_OFFSET = VERSION_OFFSET + U16_SIZE
+WIDTH_OFFSET = HEIGHT_OFFSET + U32_SIZE
+PREFIX_SIZE = WIDTH_OFFSET + U32_SIZE
+NAME_OFFSET = PREFIX_SIZE + U16_SIZE
+GOLDEN_TAG_OFFSET = NAME_OFFSET + len(b"b")
+GOLDEN_FLAG_OFFSET = GOLDEN_TAG_OFFSET + 1
+GOLDEN_VALIDITY_DESCRIPTOR = GOLDEN_FLAG_OFFSET + 1
+GOLDEN_VALUES_DESCRIPTOR = GOLDEN_VALIDITY_DESCRIPTOR + DESCRIPTOR_SIZE
+GOLDEN_HEADER_CRC = GOLDEN_VALUES_DESCRIPTOR + DESCRIPTOR_SIZE
+GOLDEN_VALIDITY = GOLDEN_HEADER_CRC + U32_SIZE
+GOLDEN_VALUES = GOLDEN_VALIDITY + 1
+GOLDEN_FOOTER = GOLDEN_VALUES + 1
+
 type WireColumn = tuple[bytes, int, int, list[bytes]]
 
 
@@ -35,10 +56,12 @@ def wire(rows: int, columns: list[WireColumn]) -> bytes:
         header.extend(pack("<H", len(name)) + name + bytes([tag, flag]))
         for buffer in buffers:
             slots.append((len(header), buffer))
-            header.extend(bytes(20))
+            header.extend(bytes(DESCRIPTOR_SIZE))
     payload = bytearray()
     for slot, buffer in slots:
-        pack_into("<QQI", header, slot, len(header) + 4 + len(payload), len(buffer), crc32(buffer))
+        pack_into(
+            "<QQI", header, slot, len(header) + U32_SIZE + len(payload), len(buffer), crc32(buffer)
+        )
         payload.extend(buffer)
     return bytes(header) + pack("<I", crc32(header)) + payload + b"MF1\0"
 
@@ -47,10 +70,9 @@ def corrupt_null_placeholder(column: Column) -> None:
     column.int64_storage()[1] = 2
 
 
-def rejected(path: Path, data: bytes | bytearray, message: str | None = None) -> None:
-    path.write_bytes(data)
+def rejected(data: bytes | bytearray, message: str | None = None) -> None:
     with pytest.raises(mf.CorruptedFileError) as error:
-        mf.read_mf(path)
+        mf_format._decode_mf(BytesIO(data), len(data))
     if message is not None:
         assert str(error.value) == message
 
@@ -115,14 +137,14 @@ def test_schema_descriptors_and_physical_bytes(tmp_path: Path) -> None:
     mf.write_mf(df, path)
     raw = path.read_bytes()
     cursor = BytesIO(raw)
-    assert unpack("<4sHII", cursor.read(14)) == (b"MF1\0", 1, 3, 5)
+    assert unpack("<4sHII", cursor.read(PREFIX_SIZE)) == (b"MF1\0", 1, 3, 5)
     descriptors = []
     for name, tag, null_flag, buffers in expected:
         size = unpack("<H", cursor.read(2))[0]
         assert cursor.read(size) == name.encode()
         assert unpack("<BB", cursor.read(2)) == (tag, null_flag)
         for buffer in buffers:
-            descriptors.append((*unpack("<QQI", cursor.read(20)), buffer))
+            descriptors.append((*unpack("<QQI", cursor.read(DESCRIPTOR_SIZE)), buffer))
     header_crc = crc32(raw[: cursor.tell()])
     assert unpack("<I", cursor.read(4)) == (header_crc,)
     for offset, length, checksum, buffer in descriptors:
@@ -186,23 +208,22 @@ def test_sliced_category_dictionaries_stay_independent(tmp_path: Path) -> None:
         assert restored["right"]._column.categorical_storage().dictionary == ("y", "x")
 
 
-def test_every_prefix_and_byte_replacement(tmp_path: Path) -> None:
-    path = tmp_path / "mutated"
+def test_every_prefix_and_byte_replacement() -> None:
     for original in (GOLDEN, wire(5, []), wire(0, [(b"s", 4, 0, [bytes(4), b""])])):
         for stop in range(len(original)):
-            rejected(path, original[:stop])
+            rejected(original[:stop])
     for offset, initial in enumerate(GOLDEN):
         sample = bytearray(GOLDEN)
         for replacement in range(256):
             if replacement != initial:
                 sample[offset] = replacement
-                rejected(path, sample)
+                rejected(sample)
 
 
 def changed_header(offset: int, replacement: bytes) -> bytes:
     sample = bytearray(GOLDEN)
     sample[offset : offset + len(replacement)] = replacement
-    pack_into("<I", sample, 59, crc32(sample[:59]))
+    pack_into("<I", sample, GOLDEN_HEADER_CRC, crc32(sample[:GOLDEN_HEADER_CRC]))
     return bytes(sample)
 
 
@@ -210,43 +231,61 @@ def changed_header(offset: int, replacement: bytes) -> bytes:
     ("offset", "replacement", "message"),
     [
         (0, b"X", "Invalid MF1 magic"),
-        (4, pack("<H", 2), "Unsupported MF1 version 2"),
-        (6, pack("<I", 2**32 - 1), "MF1 dimension limits exceeded"),
-        (10, pack("<I", 2**32 - 1), "MF1 dimension limits exceeded"),
-        (14, b"\xff\xff", "Truncated MF1 header"),
-        (16, b"\xff", "Column name: invalid UTF-8"),
-        (17, b"\xff", "Column 'b': unknown MF1 dtype tag 255"),
-        (18, b"\x02", "Column 'b': invalid null flag"),
-        (19, pack("<Q", 18), "Column 'b': invalid buffer bounds"),
-        (19, pack("<Q", 2**64 - 1), "Column 'b': invalid buffer bounds"),
-        (27, pack("<Q", 2**64 - 1), "Column 'b': invalid buffer bounds"),
-        (27, pack("<Q", 0), "Column 'b': incorrect buffer length"),
-        (39, pack("<Q", 63), "Column 'b': invalid buffer bounds"),
-        (39, pack("<Q", 65), "Column 'b': invalid buffer bounds"),
-        (47, pack("<Q", 2), "Column 'b': invalid buffer bounds"),
+        (VERSION_OFFSET, pack("<H", 2), "Unsupported MF1 version 2"),
+        (HEIGHT_OFFSET, pack("<I", 2**32 - 1), "MF1 dimension limits exceeded"),
+        (WIDTH_OFFSET, pack("<I", 2**32 - 1), "MF1 dimension limits exceeded"),
+        (PREFIX_SIZE, b"\xff\xff", "Truncated MF1 header"),
+        (NAME_OFFSET, b"\xff", "Column name: invalid UTF-8"),
+        (GOLDEN_TAG_OFFSET, b"\xff", "Column 'b': unknown MF1 dtype tag 255"),
+        (GOLDEN_FLAG_OFFSET, b"\x02", "Column 'b': invalid null flag"),
+        (
+            GOLDEN_VALIDITY_DESCRIPTOR,
+            pack("<Q", GOLDEN_FLAG_OFFSET),
+            "Column 'b': invalid buffer bounds",
+        ),
+        (GOLDEN_VALIDITY_DESCRIPTOR, pack("<Q", 2**64 - 1), "Column 'b': invalid buffer bounds"),
+        (
+            GOLDEN_VALIDITY_DESCRIPTOR + U64_SIZE,
+            pack("<Q", 2**64 - 1),
+            "Column 'b': invalid buffer bounds",
+        ),
+        (
+            GOLDEN_VALIDITY_DESCRIPTOR + U64_SIZE,
+            pack("<Q", 0),
+            "Column 'b': incorrect buffer length",
+        ),
+        (
+            GOLDEN_VALUES_DESCRIPTOR,
+            pack("<Q", GOLDEN_VALIDITY),
+            "Column 'b': invalid buffer bounds",
+        ),
+        (GOLDEN_VALUES_DESCRIPTOR, pack("<Q", GOLDEN_FOOTER), "Column 'b': invalid buffer bounds"),
+        (GOLDEN_VALUES_DESCRIPTOR + U64_SIZE, pack("<Q", 2), "Column 'b': invalid buffer bounds"),
     ],
 )
-def test_header_structure(tmp_path: Path, offset: int, replacement: bytes, message: str) -> None:
-    rejected(tmp_path / "bad", changed_header(offset, replacement), message)
+def test_header_structure(offset: int, replacement: bytes, message: str) -> None:
+    rejected(changed_header(offset, replacement), message)
 
 
-def test_checksums_footer_and_extra_bytes(tmp_path: Path) -> None:
-    path = tmp_path / "bad"
+def test_checksums_footer_and_extra_bytes() -> None:
     for offset, message in [
-        (59, "Header CRC mismatch"),
-        (64, "Column 'b': buffer CRC mismatch"),
-        (63, "Column 'b': buffer CRC mismatch"),
-        (66, "Invalid MF1 trailing magic"),
+        (GOLDEN_HEADER_CRC, "Header CRC mismatch"),
+        (GOLDEN_VALUES, "Column 'b': buffer CRC mismatch"),
+        (GOLDEN_VALIDITY, "Column 'b': buffer CRC mismatch"),
+        (GOLDEN_FOOTER + 1, "Invalid MF1 trailing magic"),
     ]:
         sample = bytearray(GOLDEN)
         sample[offset] ^= 1
-        rejected(path, sample, message)
-    for extended in [GOLDEN + b"!", GOLDEN[:-4] + b"!" + GOLDEN[-4:]]:
-        rejected(path, extended, "Unexpected MF1 payload size")
+        rejected(sample, message)
+    for extended in [GOLDEN + b"!", GOLDEN[:-MAGIC_SIZE] + b"!" + GOLDEN[-MAGIC_SIZE:]]:
+        rejected(extended, "Unexpected MF1 payload size")
     empty = bytearray(wire(0, [(b"i", 1, 0, [b""])]))
-    pack_into("<I", empty, 35, 1)
-    pack_into("<I", empty, 39, crc32(empty[:39]))
-    rejected(path, empty, "Column 'i': buffer CRC mismatch")
+    descriptor = NAME_OFFSET + len(b"i") + 2
+    buffer_crc = descriptor + 2 * U64_SIZE
+    header_crc = descriptor + DESCRIPTOR_SIZE
+    pack_into("<I", empty, buffer_crc, 1)
+    pack_into("<I", empty, header_crc, crc32(empty[:header_crc]))
+    rejected(empty, "Column 'i': buffer CRC mismatch")
 
 
 @pytest.mark.parametrize(
@@ -258,8 +297,8 @@ def test_checksums_footer_and_extra_bytes(tmp_path: Path) -> None:
         ([(b"b", 3, 1, [b""])], "Truncated MF1 header"),
     ],
 )
-def test_schema_corruption(tmp_path: Path, columns: list[WireColumn], message: str) -> None:
-    rejected(tmp_path / "bad", wire(0, columns), message)
+def test_schema_corruption(columns: list[WireColumn], message: str) -> None:
+    rejected(wire(0, columns), message)
 
 
 @pytest.mark.parametrize(
@@ -290,9 +329,9 @@ def test_schema_corruption(tmp_path: Path, columns: list[WireColumn], message: s
     ],
 )
 def test_checksum_valid_storage_corruption(
-    tmp_path: Path, tag: int, flag: int, buffers: list[bytes], reason: str
+    tag: int, flag: int, buffers: list[bytes], reason: str
 ) -> None:
-    rejected(tmp_path / "bad", wire(2, [(b"x", tag, flag, buffers)]), f"Column 'x': {reason}")
+    rejected(wire(2, [(b"x", tag, flag, buffers)]), f"Column 'x': {reason}")
 
 
 @pytest.mark.parametrize(
@@ -306,45 +345,52 @@ def test_checksum_valid_storage_corruption(
         (pack("<I", 0) + b"!", "trailing bytes"),
     ],
 )
-def test_malformed_bounded_dictionary(tmp_path: Path, dictionary: bytes, reason: str) -> None:
+def test_malformed_bounded_dictionary(dictionary: bytes, reason: str) -> None:
     rejected(
-        tmp_path / "dict",
         wire(0, [(b"x", 5, 0, [b"", dictionary])]),
         f"Column 'x' dictionary: {reason}",
     )
 
 
-def test_tiny_files_with_extreme_claims_have_bounded_allocation(tmp_path: Path) -> None:
-    path = tmp_path / "claims"
+def test_tiny_files_with_extreme_claims_have_bounded_allocation() -> None:
     samples = [
         (wire(8_388_608, [(b"i", 1, 0, [b""])]), "Column 'i': incorrect buffer length"),
         (
             wire(8_388_608, [(bytes([65 + n]), 1, 0, [b""]) for n in range(5)]),
             "MF1 dimension limits exceeded",
         ),
-        (changed_header(19, pack("<Q", (1 << 64) - 4)), "Column 'b': invalid buffer bounds"),
-        (changed_header(27, pack("<Q", (1 << 64) - 1)), "Column 'b': invalid buffer bounds"),
+        (
+            changed_header(GOLDEN_VALIDITY_DESCRIPTOR, pack("<Q", (1 << 64) - 4)),
+            "Column 'b': invalid buffer bounds",
+        ),
+        (
+            changed_header(GOLDEN_VALIDITY_DESCRIPTOR + U64_SIZE, pack("<Q", (1 << 64) - 1)),
+            "Column 'b': invalid buffer bounds",
+        ),
         (
             wire(0, [(b"c", 5, 0, [b"", pack("<I", 4_000_000_000)])]),
             "Column 'c' dictionary: invalid entry count",
         ),
     ]
     for sample, reason in samples:
-        path.write_bytes(sample)
         tracemalloc.start()
         try:
-            with pytest.raises(mf.CorruptedFileError) as error:
-                mf.read_mf(path)
-            assert str(error.value) == reason
+            rejected(sample, reason)
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
         assert peak < 1024 * 1024
+
+
+def test_oversized_file_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "oversized"
+    size = (128 << 20) + 1
     with path.open("wb") as stream:
-        stream.truncate((128 << 20) + 1)
-    with pytest.raises(mf.CorruptedFileError) as exc:
+        stream.truncate(size)
+    with pytest.raises(mf.CorruptedFileError, match="^Invalid MF1 file size$"):
         mf.read_mf(path)
-    assert str(exc.value) == "Invalid MF1 file size"
+    with pytest.raises(mf.CorruptedFileError, match="^Invalid MF1 file size$"):
+        mf_format._decode_mf(BytesIO(GOLDEN), size)
 
 
 def test_name_and_dimension_boundaries(tmp_path: Path) -> None:
@@ -437,14 +483,14 @@ def test_failed_writes_preserve_destination(
     assert str(exc.value) == "Column 'x': nonzero value at a null position"
     with pytest.raises(mf.SchemaError):
         mf.write_mf(mf.DataFrame._from_columns(invalid._columns, 3), path)
-    with pytest.raises(TypeError):
-        mf.write_mf(None, path)
+    with pytest.raises(TypeError, match="^df must be a DataFrame$"):
+        mf.write_mf(cast(mf.DataFrame, None), path)
     assert path.read_bytes() == GOLDEN
 
-    def fail_replace(temporary: str, destination: Path) -> None:
+    def fail_replace(temporary: Path, destination: str) -> None:
         assert Path(temporary).parent == tmp_path
         assert mf.read_mf(temporary).shape == (0, 0)
-        assert destination == path
+        assert destination == os.fspath(path)
         raise OSError("simulated filesystem failure")
 
     monkeypatch.setattr(mf_format.os, "replace", fail_replace)
@@ -471,10 +517,182 @@ def test_truncation_after_size_check(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert str(exc.value) == "Truncated MF1 header"
 
 
-def test_read_filesystem_error(tmp_path: Path) -> None:
-    with pytest.raises(mf.CorruptedFileError) as exc:
-        mf.read_mf(tmp_path / "absent")
-    assert isinstance(exc.value.__cause__, FileNotFoundError)
+def test_missing_mf_file(tmp_path: Path) -> None:
+    path = tmp_path / "absent"
+    with pytest.raises(FileNotFoundError) as exc:
+        mf.read_mf(path)
+    assert (exc.value.errno, exc.value.filename) == (ENOENT, str(path))
+
+
+def test_read_permission_error_propagates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "inaccessible"
+    denied = PermissionError(EACCES, "permission denied by test", str(path))
+
+    def deny(filename: str, mode: str) -> BufferedReader:
+        assert (filename, mode) == (str(path), "rb")
+        raise denied
+
+    monkeypatch.setattr(mf_format, "open", deny, raising=False)
+    with pytest.raises(PermissionError) as exc:
+        mf.read_mf(path)
+    assert exc.value is denied
+
+
+def test_read_mf_closes_file_after_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "valid"
+    path.write_bytes(GOLDEN)
+    opened: list[BinaryIO] = []
+
+    def open_file(filename: str, mode: str) -> BinaryIO:
+        assert (filename, mode) == (str(path), "rb")
+        stream = open(filename, "rb")
+        opened.append(stream)
+        return stream
+
+    monkeypatch.setattr(mf_format, "open", open_file, raising=False)
+    assert mf.read_mf(path).rows() == [(True,), (None,), (False,)]
+    (stream,) = opened
+    assert stream.closed
+
+
+@pytest.mark.parametrize("operation", ["stat", "read"])
+def test_read_mf_propagates_io_failure_and_closes_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    path = tmp_path / "unreadable"
+    path.write_bytes(GOLDEN)
+    failure = OSError(EIO, "simulated I/O failure", str(path))
+
+    class FailingFile(BufferedReader):
+        def read(self, size: int | None = -1) -> bytes:
+            raise failure
+
+    def fail_stat(fd: int) -> os.stat_result:
+        assert fd == stream.fileno()
+        raise failure
+
+    reader_type = BufferedReader if operation == "stat" else FailingFile
+    with reader_type(FileIO(path, "rb")) as stream:
+        with monkeypatch.context() as patch:
+            if operation == "stat":
+                patch.setattr(mf_format.os, "fstat", fail_stat)
+            patch.setattr(mf_format, "open", lambda filename, mode: stream, raising=False)
+            with pytest.raises(OSError) as exc:
+                mf.read_mf(path)
+        assert exc.value is failure
+        assert stream.closed
+
+
+class BytePath:
+    def __fspath__(self) -> bytes:
+        return b"valid.mf"
+
+
+@pytest.mark.parametrize(
+    "invalid", [b"valid.mf", BytePath(), None], ids=["bytes", "byte-path", "none"]
+)
+def test_mf_rejects_invalid_path_types(invalid: object) -> None:
+    path = cast("str | os.PathLike[str]", invalid)
+    message = "^path must be a str or an os.PathLike returning str$"
+    with pytest.raises(TypeError, match=message):
+        mf.read_mf(path)
+    with pytest.raises(TypeError, match=message):
+        mf.write_mf(mf.DataFrame(), path)
+
+
+def test_mf_rejects_file_descriptor_without_closing_it(tmp_path: Path) -> None:
+    file = tmp_path / "descriptor"
+    file.write_bytes(GOLDEN)
+    with file.open("rb") as stream:
+        descriptor = cast("str | os.PathLike[str]", stream.fileno())
+        message = "^path must be a str or an os.PathLike returning str$"
+        with pytest.raises(TypeError, match=message):
+            mf.read_mf(descriptor)
+        with pytest.raises(TypeError, match=message):
+            mf.write_mf(mf.DataFrame(), descriptor)
+        assert stream.read() == GOLDEN
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        pytest.param(b"", "Invalid MF1 file size", id="empty"),
+        pytest.param(
+            changed_header(VERSION_OFFSET, pack("<H", 2)),
+            "Unsupported MF1 version 2",
+            id="header",
+        ),
+        pytest.param(
+            wire(1, [(b"x", 1, 0, [b""])]),
+            "Column 'x': incorrect buffer length",
+            id="layout",
+        ),
+        pytest.param(
+            wire(2, [(b"x", 1, 1, [bytes([1]), pack("<2q", 5, -1)])]),
+            "Column 'x': nonzero value at a null position",
+            id="physical-storage",
+        ),
+    ],
+)
+def test_file_and_stream_report_same_corruption(tmp_path: Path, data: bytes, message: str) -> None:
+    path = tmp_path / "invalid"
+    path.write_bytes(data)
+    rejected(data, message)
+    with pytest.raises(mf.CorruptedFileError) as error:
+        mf.read_mf(path)
+    assert str(error.value) == message
+
+
+def test_decoder_leaves_successful_stream_open() -> None:
+    with BytesIO(GOLDEN) as stream:
+        assert mf_format._decode_mf(stream, len(GOLDEN)).rows() == [(True,), (None,), (False,)]
+        stream.seek(0)
+        assert stream.read() == GOLDEN
+
+
+@pytest.mark.parametrize(
+    ("data", "size", "message"),
+    [
+        pytest.param(GOLDEN, len(GOLDEN) - 1, "Column 'b': invalid buffer bounds", id="too-small"),
+        pytest.param(GOLDEN, len(GOLDEN) + 1, "Unexpected MF1 payload size", id="too-large"),
+        pytest.param(
+            GOLDEN + b"!", len(GOLDEN), "Invalid MF1 trailing magic", id="bytes-after-declared-end"
+        ),
+    ],
+)
+def test_decoder_rejects_incorrect_declared_size(data: bytes, size: int, message: str) -> None:
+    with BytesIO(data) as stream:
+        with pytest.raises(mf.CorruptedFileError) as error:
+            mf_format._decode_mf(stream, size)
+        assert str(error.value) == message
+        assert not stream.closed
+
+
+def test_decoder_rejects_short_payload_read() -> None:
+    class ShortPayload(BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            if self.tell() == GOLDEN_VALUES:
+                return b""
+            return super().read(size)
+
+    with ShortPayload(GOLDEN) as stream:
+        with pytest.raises(mf.CorruptedFileError, match="^Truncated MF1 buffer in column 'b'$"):
+            mf_format._decode_mf(stream, len(GOLDEN))
+        assert not stream.closed
+
+
+def test_decoder_propagates_stream_read_error() -> None:
+    failure = OSError(EIO, "stream read failed")
+
+    class FailingStream(BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            raise failure
+
+    with FailingStream(GOLDEN) as stream:
+        with pytest.raises(OSError) as error:
+            mf_format._decode_mf(stream, len(GOLDEN))
+        assert error.value is failure
+        assert not stream.closed
 
 
 def test_generated_roundtrips_and_corruption(tmp_path: Path) -> None:
@@ -490,20 +708,24 @@ def test_generated_roundtrips_and_corruption(tmp_path: Path) -> None:
         for source in (original, restored):
             mf.write_mf(source, second)
             assert second.read_bytes() == raw
-        rejected(second, raw[: choices.draw(st.integers(0, len(raw) - 1))])
+        rejected(raw[: choices.draw(st.integers(0, len(raw) - 1))])
         if original.width:
-            desc = 14 + 2 + len(original.columns[0].encode()) + 2
+            desc = NAME_OFFSET + len(original.columns[0].encode()) + 2
             payload = unpack_from("<Q", raw, desc)[0]
             sample = bytearray(raw)
-            sample[desc + choices.draw(st.integers(0, 7))] ^= choices.draw(st.integers(1, 255))
-            pack_into("<I", sample, payload - 4, crc32(sample[: payload - 4]))
-            rejected(second, sample)
-            if payload < len(raw) - 4:
+            sample[desc + choices.draw(st.integers(0, U64_SIZE - 1))] ^= choices.draw(
+                st.integers(1, 255)
+            )
+            header_crc = payload - U32_SIZE
+            pack_into("<I", sample, header_crc, crc32(sample[:header_crc]))
+            rejected(sample)
+            footer = len(raw) - MAGIC_SIZE
+            if payload < footer:
                 sample = bytearray(raw)
-                sample[choices.draw(st.integers(payload, len(raw) - 5))] ^= choices.draw(
+                sample[choices.draw(st.integers(payload, footer - 1))] ^= choices.draw(
                     st.integers(1, 255)
                 )
-                rejected(second, sample)
+                rejected(sample)
         mf.write_mf(original, second)
         assert second.read_bytes() == raw
         assert_same(restored, original)
@@ -511,8 +733,7 @@ def test_generated_roundtrips_and_corruption(tmp_path: Path) -> None:
     exercise()
 
 
-def test_generated_mutators(tmp_path: Path) -> None:
-    path = tmp_path / "fuzz"
+def test_generated_mutators() -> None:
     values = bytes(range(64))
     numeric = wire(8, [(b"n", 1, 0, [values])])
 
@@ -526,10 +747,13 @@ def test_generated_mutators(tmp_path: Path) -> None:
             GOLDEN[:pos] + GOLDEN[pos + 1 :],
             GOLDEN[:pos] + replacement + GOLDEN[pos + 1 :],
             GOLDEN[:pos],
-            numeric[: -len(values) - 4] + values[split:] + values[:split] + numeric[-4:],
-            changed_header(27, pack("<Q", (1 << 64) - delta)),
+            numeric[: -len(values) - MAGIC_SIZE]
+            + values[split:]
+            + values[:split]
+            + numeric[-MAGIC_SIZE:],
+            changed_header(GOLDEN_VALIDITY_DESCRIPTOR + U64_SIZE, pack("<Q", (1 << 64) - delta)),
         ]:
-            rejected(path, sample)
+            rejected(sample)
 
     exercise()
 
@@ -549,9 +773,8 @@ def test_arbitrary_bytes_and_checksum_valid_payloads(tmp_path: Path) -> None:
         if tag >= 4:
             buffers.append(raw)
         for sample in [raw, wire(rows, [(b"x", tag, int(nullable), buffers)])]:
-            path.write_bytes(sample)
             try:
-                df = mf.read_mf(path)
+                df = mf_format._decode_mf(BytesIO(sample), len(sample))
             except mf.CorruptedFileError:
                 continue
             mf.write_mf(df, path)
@@ -721,7 +944,7 @@ def test_failed_first_write_leaves_nothing_and_can_be_retried(
 ) -> None:
     path = tmp_path / "frame.mf"
 
-    def fail(temporary: Path, destination: Path) -> None:
+    def fail(temporary: Path, destination: str) -> None:
         raise OSError("simulated filesystem failure")
 
     with monkeypatch.context() as patch:

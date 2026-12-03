@@ -31,11 +31,17 @@ A dictionary starts with a u32 entry count. Each entry is a u32 byte length foll
 
 Both APIs support at most 8,388,608 rows, 4,096 columns, 33,554,432 cells, 65,535 UTF-8 bytes per name, and 1,000,000 dictionary entries summed across columns. A buffer can occupy at most 64 MiB and the entire file at most 128 MiB. These limits also apply to zero-width or zero-height shapes as applicable.
 
-The reader checks the actual file size, the entire descriptor layout and the checksums before constructing columns. Malformed data, exceeded limits and filesystem read failures raise `CorruptedFileError`. The original filesystem exception is available as the cause. The writer raises `SchemaError` for unrepresentable frames (including empty names and unencodable text) and propagates filesystem errors.
+Both `read_mf` and `write_mf` accept `str` paths and `os.PathLike` objects returning `str`. Integer descriptors, `bytes` paths and path-like objects returning `bytes` raise `TypeError`. Both APIs propagate filesystem `OSError` subclasses, including `FileNotFoundError` and `PermissionError`, with their original error details. Invalid MF1 data, including truncated data and exceeded limits, raise `CorruptedFileError`. Unrepresentable frames raise `SchemaError` on write.
+
+## Reading files
+
+`read_mf` opens the file in binary mode, obtains its size with `fstat` on the open descriptor, and closes the file after decoding. The internal decoder takes a seekable binary stream at offset zero and its declared size. It works with files and `io.BytesIO` and leaves closure to the caller.
+
+The decoder checks the size, then reads the bounded header and checks its CRC. It validates all buffer lengths and offsets against the declared size and format limits before reading payload buffers. It checks the trailer and EOF, verifies each payload CRC, and validates the decoded column storage even with debug checks disabled. A successful read that returns too few bytes signals truncation. If a storage invariant fails, the decoder chains the original `InvariantViolation` into `CorruptedFileError`. Unexpected programming exceptions propagate.
 
 Version 1 stores complete, uncompressed frames on the engine's supported little-endian platforms. CRC32 detects accidental corruption. An author able to change data and recompute its checksums can produce a different valid frame.
 
-For a longer deterministic run of the MF1 properties and mutation cases, run `HYPOTHESIS_PROFILE=ci uv run pytest tests/test_mf_format.py`.
+Corruption and fuzz tests exercise the same decoder with `io.BytesIO`. The exhaustive truncation and byte-replacement sweep is included in the mutation-test configuration. For a longer deterministic run of the MF1 tests, run `HYPOTHESIS_PROFILE=ci uv run pytest tests/test_mf_format.py`.
 
 ## Writing files
 
