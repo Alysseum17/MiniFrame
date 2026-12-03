@@ -1,5 +1,5 @@
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 from .column import Column
 from .dtype import Boolean, CellValue, DType
@@ -12,10 +12,27 @@ from .ops.join import JoinMode, KeyNames, join_columns
 from .ops.sort import argsort
 from .series import Series, _build_column
 
+if TYPE_CHECKING:
+    from .lazy import LazyFrame
+
 
 def _sequence(value: object) -> None:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         raise TypeError("expected a sequence")
+
+
+def _check_slice_length(n: int) -> None:
+    if type(n) is not int:
+        raise TypeError("n must be an int")
+    if n < 0:
+        raise ValueError("n must be nonnegative")
+
+
+def _check_grouping_keys(keys: tuple[str | Expr, ...]) -> None:
+    if not keys:
+        raise ValueError("at least one grouping key is required")
+    if any(not isinstance(key, (str, Expr)) for key in keys):
+        raise TypeError("grouping keys must be strings or expressions")
 
 
 class DataFrame:
@@ -226,10 +243,7 @@ class DataFrame:
         return self._from_columns(columns, self.height)
 
     def _slice_end(self, n: int, *, tail: bool) -> Self:
-        if type(n) is not int:
-            raise TypeError("n must be an int")
-        if n < 0:
-            raise ValueError("n must be nonnegative")
+        _check_slice_length(n)
         length = min(n, self.height)
         offset = self.height - length if tail else 0
         columns = {name: column.slice(offset, length) for name, column in self._columns.items()}
@@ -267,6 +281,12 @@ class DataFrame:
         }
         return self._from_columns(columns, self.height + other.height)
 
+    def lazy(self) -> LazyFrame:
+        """Start a deferred query over this frame without copying it."""
+        from .lazy import LazyFrame
+
+        return LazyFrame(self)
+
     def rows(self) -> list[tuple[CellValue, ...]]:
         return [
             tuple(column.get(i) for column in self._columns.values()) for i in range(self.height)
@@ -301,10 +321,7 @@ class GroupBy:
     __slots__ = ("_frame", "_keys")
 
     def __init__(self, frame: DataFrame, keys: tuple[str | Expr, ...]) -> None:
-        if not keys:
-            raise ValueError("at least one grouping key is required")
-        if any(not isinstance(key, (str, Expr)) for key in keys):
-            raise TypeError("grouping keys must be strings or expressions")
+        _check_grouping_keys(keys)
         self._frame = frame
         self._keys = keys
 

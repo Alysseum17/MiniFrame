@@ -9,8 +9,9 @@ A lightweight columnar DataFrame engine built from scratch in Python 3.14, featu
 - Joins, grouping, sorting, and partitioned window functions
 - MF1 binary read and write
 - CSV reading with type inference and explicit schemas, and atomic CSV writing
+- Deferred queries with LazyFrame
 
-LazyFrame is planned.
+The LazyFrame optimizer is planned.
 
 ## Partitioned windows
 
@@ -59,6 +60,35 @@ assert restored.rows() == df.rows()
 `write_csv` writes nulls as the unquoted `null_value` and quotes empty strings and values
 spelled like it. CSV stores no dtypes, so an exact round trip needs the full schema and the
 same marker. The destination is replaced atomically.
+
+## Lazy queries
+
+```python
+from miniframe import DataFrame, col
+
+orders = DataFrame({"city": ["Kyiv", "Lviv", "Kyiv"], "sales": [10, 20, 30]})
+query = (
+    orders.lazy()
+    .filter(col("sales") > 15)
+    .with_columns((col("sales") * 2).alias("double"))
+    .select("city", "double")
+)
+
+print(query.explain())
+assert query.collect().rows() == [("Lviv", 40), ("Kyiv", 60)]
+```
+
+`explain` prints the plan without evaluating it.
+
+```text
+SELECT ['city', 'double']
+  WITH_COLUMNS [(col('sales') * lit(2)).alias('double')]
+    FILTER [(col('sales') > lit(15))]
+      SOURCE ['city': String, 'sales': Int64] rows=3
+```
+
+`collect` runs the plan through the DataFrame methods each time it is called. Optimization
+rules are planned, so `optimize=True` and `optimize=False` currently run the same plan.
 
 ## Documentation
 

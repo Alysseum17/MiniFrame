@@ -12,6 +12,7 @@ from .errors import (
 from .expr import Expr, col, lit
 from .frame import DataFrame, GroupBy
 from .io import read_csv, read_mf, write_csv, write_mf
+from .lazy import LazyFrame, LazyGroupBy
 from .series import Series
 
 __all__ = [
@@ -27,6 +28,8 @@ __all__ = [
     "Float64",
     "GroupBy",
     "Int64",
+    "LazyFrame",
+    "LazyGroupBy",
     "MiniFrameError",
     "SchemaError",
     "Series",

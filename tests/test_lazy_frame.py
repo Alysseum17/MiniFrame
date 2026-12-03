@@ -1,0 +1,613 @@
+from collections.abc import Callable
+from dataclasses import FrozenInstanceError, dataclass, field
+from math import inf, nan
+from typing import Any, cast
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from strategies import frame_inputs, make_frame, physical_snapshot, scalar_bits, values
+
+from miniframe import (
+    Boolean,
+    Categorical,
+    CellValue,
+    ColumnNotFoundError,
+    ComputeError,
+    DataFrame,
+    DType,
+    Expr,
+    Float64,
+    Int64,
+    LazyFrame,
+    LazyGroupBy,
+    SchemaError,
+    ShapeError,
+    String,
+    col,
+    lit,
+)
+from miniframe.dtype import INT64_MAX
+from miniframe.lazy import plan
+from miniframe.ops.join import JoinMode
+
+type Frame = Any
+type Pipeline = Callable[[Frame], Frame]
+
+SCHEMA = {"k": String, "i": Int64, "f": Float64, "b": Boolean, "c": Categorical}
+DATA: dict[str, list[CellValue]] = {
+    "k": ["x", "y", None, "x", "y", "x"],
+    "i": [3, None, 1, 3, -2, 5],
+    "f": [0.0, -0.0, nan, None, inf, -0.0],
+    "b": [True, False, None, True, None, False],
+    "c": ["u", "v", "u", None, "w", "u"],
+}
+DF = DataFrame(DATA, schema=SCHEMA)
+SIDE = DataFrame({"k": ["y", "x", "z", None, "x"], "n": [1, 3, 3, 4, 5], "i": [10, 20, 30, 40, 50]})
+
+
+def contents(df: DataFrame) -> tuple[object, ...]:
+    rows = [tuple(map(scalar_bits, row)) for row in df.rows()]
+    return df.shape, list(df.schema.items()), rows
+
+
+def physical(df: DataFrame) -> list[object]:
+    return [physical_snapshot(df[name]._column) for name in df.columns]
+
+
+def assert_equivalent(build: Pipeline, df: DataFrame) -> DataFrame:
+    before = physical(df)
+    expected = build(df)
+    query = build(df.lazy())
+    assert isinstance(query, LazyFrame)
+    for optimize in (False, True):
+        result = query.collect(optimize=optimize)
+        assert contents(result) == contents(expected)
+        for column in result._columns.values():
+            column.check_invariants()
+    assert physical(df) == before
+    return expected
+
+
+TRANSFORMATIONS: list[Any] = [
+    pytest.param(lambda f: f.select("f", (col("i") * 2).alias("d"), "k"), id="select"),
+    pytest.param(lambda f: f.select(), id="select-nothing"),
+    pytest.param(lambda f: f.select(lit(1).alias("one"), col("i").sum()), id="select-scalars"),
+    pytest.param(
+        lambda f: f.with_columns(col("i").fill_null(0), (col("f") / 2.0).alias("h")),
+        id="with-columns",
+    ),
+    pytest.param(lambda f: f.filter((col("i") > 0) | col("b")), id="filter"),
+    pytest.param(lambda f: f.filter(lit(False)), id="filter-all"),
+    pytest.param(lambda f: f.sort("f"), id="sort-name"),
+    pytest.param(lambda f: f.sort(-col("i"), nulls_last=True), id="sort-expression"),
+    pytest.param(
+        lambda f: f.sort(["k", col("f")], descending=[True, False], nulls_last=(False, True)),
+        id="sort-keys",
+    ),
+    pytest.param(lambda f: f.group_by("k").agg(), id="group-keys"),
+    pytest.param(
+        lambda f: f.group_by("k", col("b").is_null().alias("missing")).agg(
+            col("i").sum().alias("total"),
+            (col("i") - col("i").mean()).max().alias("centered"),
+            col("c").first(),
+        ),
+        id="group-aggregate",
+    ),
+    pytest.param(lambda f: f.drop("f", "k"), id="drop"),
+    pytest.param(lambda f: f.drop(*SCHEMA), id="drop-all"),
+    pytest.param(lambda f: f.rename({"i": "f", "f": "i"}), id="rename-swap"),
+    pytest.param(lambda f: f.rename({"k": ""}), id="rename-empty"),
+    pytest.param(lambda f: f.head(), id="head-default"),
+    pytest.param(lambda f: f.head(2), id="head"),
+    pytest.param(lambda f: f.tail(), id="tail-default"),
+    pytest.param(lambda f: f.tail(2), id="tail"),
+    pytest.param(lambda f: f.head(0), id="head-zero"),
+    pytest.param(lambda f: f.unique(), id="unique"),
+    pytest.param(lambda f: f.unique(["f"]), id="unique-subset"),
+    pytest.param(lambda f: f.unique([]), id="unique-empty-subset"),
+    pytest.param(lambda f: f.drop_nulls(), id="drop-nulls"),
+    pytest.param(lambda f: f.drop_nulls(("k", "c")), id="drop-nulls-subset"),
+    pytest.param(
+        lambda f: f.with_columns(
+            col("i").sum().over("k").alias("total"),
+            col("i").cum_sum().over("k").alias("running"),
+            col("f").rank().over(col("b")).alias("rank"),
+            col("i").shift(1).rolling_max(2, 1).alias("previous"),
+        ),
+        id="windows",
+    ),
+    pytest.param(
+        lambda f: (
+            f.filter(col("i").is_not_null())
+            .with_columns((col("i") * 2).alias("d"))
+            .sort("d", descending=True)
+            .unique(["k"])
+            .rename({"d": "e"})
+            .select("e", "k", "f")
+            .head(2)
+        ),
+        id="mixed-pipeline",
+    ),
+]
+
+
+@pytest.mark.parametrize("build", TRANSFORMATIONS)
+@pytest.mark.parametrize(
+    "df", [DF, DataFrame(schema=SCHEMA), DF.head(1)], ids=["rows", "header-only", "one-row"]
+)
+def test_transformations_match_eager(build: Pipeline, df: DataFrame) -> None:
+    assert_equivalent(build, df)
+
+
+def test_pipeline_matches_independent_expectation() -> None:
+    query = (
+        DF.lazy()
+        .filter(col("i") > 0)
+        .with_columns((col("i") * 2).alias("d"))
+        .group_by("k")
+        .agg(col("d").sum(), col("f").first())
+        .sort("k", nulls_last=True)
+    )
+    result = query.collect(optimize=False)
+    assert result.schema == {"k": String, "d": Int64, "f": Float64}
+    assert list(map(scalar_bits, result["f"].to_list())) == list(map(scalar_bits, [0.0, nan]))
+    assert result.select("k", "d").rows() == [("x", 22), (None, 2)]
+
+
+def test_signed_zeros_and_nans_survive() -> None:
+    result = DF.lazy().select("f").collect()
+    assert list(map(scalar_bits, result["f"].to_list())) == list(map(scalar_bits, DATA["f"]))
+
+
+@pytest.mark.parametrize("how", ["inner", "left", "right", "full"])
+@pytest.mark.parametrize("wrap", [False, True], ids=["eager-operand", "lazy-operand"])
+def test_joins_match_eager(how: JoinMode, wrap: bool) -> None:
+    right = SIDE.lazy() if wrap else SIDE
+    specifications: list[dict[str, Any]] = [
+        {"on": "k"},
+        {"on": ["k", "i"]},
+        {"left_on": ("k", "i"), "right_on": ["k", "n"], "suffix": "_r"},
+    ]
+    for keys in specifications:
+        expected = DF.join(SIDE, **keys, how=how)
+        query = DF.lazy().join(right, **keys, how=how)
+        for optimize in (False, True):
+            assert contents(query.collect(optimize=optimize)) == contents(expected)
+
+
+def test_self_join_and_shared_subplans() -> None:
+    base = DF.lazy().filter(col("i").is_not_null())
+    eager = DF.filter(col("i").is_not_null())
+    joined = base.join(base.select("k", "i"), on="k", how="full")
+    assert contents(joined.collect()) == contents(
+        eager.join(eager.select("k", "i"), on="k", how="full")
+    )
+    assert contents(base.join(base, on="i").collect()) == contents(eager.join(eager, on="i"))
+
+
+def test_vstack_matches_eager() -> None:
+    for wrap in (False, True):
+        other = DF.tail(2).lazy() if wrap else DF.tail(2)
+        query = DF.lazy().head(1).vstack(other)
+        assert contents(query.collect()) == contents(DF.head(1).vstack(DF.tail(2)))
+
+
+def test_zero_column_frames_keep_height() -> None:
+    empty = DF.select()
+    assert empty.shape == (6, 0)
+    query = empty.lazy()
+    assert query.collect().shape == (6, 0)
+    assert query.head(4).vstack(empty).collect().shape == (10, 0)
+    assert query.with_columns(lit(1).alias("one")).collect().rows() == [(1,)] * 6
+    assert DataFrame().lazy().collect().shape == (0, 0)
+
+
+def test_public_types_and_source_identity() -> None:
+    query = DF.lazy()
+    assert type(query) is LazyFrame
+    assert type(query.group_by("k")) is LazyGroupBy
+    assert query.collect() is DF
+    with pytest.raises(TypeError, match="^frame must be a DataFrame$"):
+        LazyFrame(cast(DataFrame, query))
+
+
+DEFERRED_ERRORS: list[Any] = [
+    (lambda f: f.select("missing"), ColumnNotFoundError),
+    (lambda f: f.select("i", "i"), SchemaError),
+    (lambda f: f.select(lit(None).alias("n")), SchemaError),
+    (lambda f: f.with_columns(col("missing") + 1), ColumnNotFoundError),
+    (lambda f: f.with_columns(col("i") + INT64_MAX), ComputeError),
+    (lambda f: f.select(col("k").cast(Int64)), ComputeError),
+    (lambda f: f.select(col("k") + 1), SchemaError),
+    (lambda f: f.filter(col("i")), SchemaError),
+    (lambda f: f.filter(col("missing")), ColumnNotFoundError),
+    (lambda f: f.sort("missing"), ColumnNotFoundError),
+    (lambda f: f.sort([]), ValueError),
+    (lambda f: f.sort("i", descending=[True, False]), ShapeError),
+    (lambda f: f.sort("i", nulls_last=[1]), TypeError),
+    (lambda f: f.group_by("missing").agg(), ColumnNotFoundError),
+    (lambda f: f.group_by("k").agg(col("i")), ShapeError),
+    (lambda f: f.group_by("k").agg(col("i").sum().alias("k")), SchemaError),
+    (lambda f: f.group_by("k").agg(col("k").sum()), SchemaError),
+    (lambda f: f.join(SIDE, on="b"), ColumnNotFoundError),
+    (lambda f: f.join(SIDE, left_on="k", right_on="n"), SchemaError),
+    (lambda f: f.join(SIDE), SchemaError),
+    (lambda f: f.join(SIDE, on=[]), SchemaError),
+    (lambda f: f.join(SIDE, on=[1]), TypeError),
+    (lambda f: f.join(SIDE, on="k", how="cross"), ValueError),
+    (lambda f: f.join(SIDE, on="k", suffix=1), TypeError),
+    (lambda f: f.join(SIDE, on="k", suffix=""), SchemaError),
+    (lambda f: f.drop("missing"), ColumnNotFoundError),
+    (lambda f: f.drop("i", "i"), SchemaError),
+    (lambda f: f.drop(1), SchemaError),
+    (lambda f: f.rename({"missing": "x"}), ColumnNotFoundError),
+    (lambda f: f.rename({"i": "f"}), SchemaError),
+    (lambda f: f.rename({"i": 1}), SchemaError),
+    (lambda f: f.unique(["missing"]), ColumnNotFoundError),
+    (lambda f: f.drop_nulls([1]), SchemaError),
+    (lambda f: f.vstack(SIDE), SchemaError),
+]
+
+
+@pytest.mark.parametrize(("build", "error"), DEFERRED_ERRORS)
+def test_errors_are_deferred_and_match_eager(build: Pipeline, error: type[Exception]) -> None:
+    before = physical(DF)
+    with pytest.raises(error) as expected:
+        build(DF)
+    query = build(DF.lazy())
+    description = query.explain()
+    for optimize in (False, True, False):
+        with pytest.raises(error) as caught:
+            query.collect(optimize=optimize)
+        assert type(caught.value) is type(expected.value)
+        assert str(caught.value) == str(expected.value)
+    assert query.explain() == description
+    assert physical(DF) == before
+
+
+CONSTRUCTION_ERRORS: list[Any] = [
+    (lambda f: f.select(1), TypeError),
+    (lambda f: f.select(Expr()), TypeError),
+    (lambda f: f.select(Expr() + 1), TypeError),
+    (lambda f: f.with_columns(None), TypeError),
+    (lambda f: f.filter("i"), TypeError),
+    (lambda f: f.sort({"i"}), TypeError),
+    (lambda f: f.sort([1]), TypeError),
+    (lambda f: f.sort("i", descending=1), TypeError),
+    (lambda f: f.sort("i", nulls_last="yes"), TypeError),
+    (lambda f: f.group_by(), ValueError),
+    (lambda f: f.group_by(1), TypeError),
+    (lambda f: f.group_by("k").agg("i"), TypeError),
+    (lambda f: f.join(SIDE, on={"k"}), TypeError),
+    (lambda f: f.join(SIDE, left_on="k", right_on=b"k"), TypeError),
+    (lambda f: f.rename([("i", "j")]), TypeError),
+    (lambda f: f.head(-1), ValueError),
+    (lambda f: f.head(True), TypeError),
+    (lambda f: f.tail("1"), TypeError),
+    (lambda f: f.unique("i"), TypeError),
+    (lambda f: f.drop_nulls({"i"}), TypeError),
+]
+
+
+@pytest.mark.parametrize(("build", "error"), CONSTRUCTION_ERRORS)
+def test_invalid_arguments_fail_at_construction(build: Pipeline, error: type[Exception]) -> None:
+    with pytest.raises(error) as expected:
+        build(DF)
+    with pytest.raises(error) as caught:
+        build(DF.lazy())
+    assert type(caught.value) is type(expected.value)
+    assert str(caught.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("operand", [None, DF["i"], {"k": [1]}])
+def test_binary_operands_must_be_frames(operand: object) -> None:
+    message = "^other must be a LazyFrame or a DataFrame$"
+    with pytest.raises(TypeError, match=message):
+        DF.lazy().join(cast(DataFrame, operand), on="k")
+    with pytest.raises(TypeError, match=message):
+        DF.lazy().vstack(cast(DataFrame, operand))
+
+
+@pytest.mark.parametrize("optimize", [None, 1, "yes"])
+def test_optimize_must_be_a_bool(optimize: object) -> None:
+    with pytest.raises(TypeError, match="^optimize must be a bool$"):
+        DF.lazy().collect(optimize=cast(bool, optimize))
+    with pytest.raises(TypeError, match="^optimize must be a bool$"):
+        DF.lazy().explain(optimize=cast(bool, optimize))
+
+
+def test_branches_are_independent_and_share_their_input() -> None:
+    base = DF.lazy()
+    filtered, projected = base.filter(col("i") > 0), base.select("i")
+    assert contents(projected.collect()) == contents(DF.select("i"))
+    assert contents(filtered.collect()) == contents(DF.filter(col("i") > 0))
+    extended = filtered.select("k")
+    assert contents(extended.collect()) == contents(DF.filter(col("i") > 0).select("k"))
+    assert contents(filtered.collect()) == contents(DF.filter(col("i") > 0))
+    assert base.collect() is DF
+    assert isinstance(filtered._plan, plan.Filter)
+    assert isinstance(extended._plan, plan.Select)
+    assert filtered._plan.child is base._plan
+    assert extended._plan.child is filtered._plan
+    assert isinstance(base._plan, plan.Source)
+    assert base._plan.frame is DF
+    with pytest.raises(FrozenInstanceError):
+        base._plan.frame = SIDE  # type: ignore[misc]
+
+
+def test_failed_queries_can_be_extended_and_collected_again() -> None:
+    failing = DF.lazy().with_columns((col("i") + INT64_MAX).alias("big"))
+    with pytest.raises(ComputeError):
+        failing.collect()
+    with pytest.raises(ComputeError):
+        failing.select("k").collect(optimize=False)
+    assert contents(DF.lazy().select("k").collect()) == contents(DF.select("k"))
+
+
+def test_caller_owned_arguments_are_snapshotted() -> None:
+    by: list[str | Expr] = ["k", "i"]
+    descending, nulls_last = [True, False], [False, True]
+    mapping = {"i": "j"}
+    subset, nulls = ["k"], ["k", "i"]
+    on, left_on, right_on = ["k"], ["i"], ["n"]
+    queries = [
+        DF.lazy().sort(by, descending=descending, nulls_last=nulls_last),
+        DF.lazy().rename(mapping),
+        DF.lazy().unique(subset),
+        DF.lazy().drop_nulls(nulls),
+        DF.lazy().join(SIDE, on=on),
+        DF.lazy().join(SIDE, left_on=left_on, right_on=right_on),
+    ]
+    expected = [
+        DF.sort(by, descending=descending, nulls_last=nulls_last),
+        DF.rename(mapping),
+        DF.unique(subset),
+        DF.drop_nulls(nulls),
+        DF.join(SIDE, on=on),
+        DF.join(SIDE, left_on=left_on, right_on=right_on),
+    ]
+    descriptions = [query.explain() for query in queries]
+    for names in (subset, nulls, on, left_on, right_on):
+        names[:] = ["missing"]
+    by.clear()
+    descending.append(True)
+    nulls_last.clear()
+    mapping["f"] = "i"
+    for query, result, description in zip(queries, expected, descriptions, strict=True):
+        assert contents(query.collect()) == contents(result)
+        assert query.explain() == description
+
+
+def test_building_and_explaining_execute_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    methods = "select with_columns filter sort join drop rename unique drop_nulls vstack".split()
+    for method in (*methods, "head", "tail", "group_by"):
+        original = getattr(DataFrame, method)
+
+        def record(*args: Any, name: str = method, run: Any = original, **kwargs: Any) -> Any:
+            calls.append(name)
+            return run(*args, **kwargs)
+
+        monkeypatch.setattr(DataFrame, method, record)
+    left = DF.lazy().filter(col("i") > 0).head(3)
+    right = SIDE.lazy().rename({"n": "m"}).drop("i").tail(4)
+    query = (
+        left.join(right, on="k")
+        .with_columns(col("i").sum().over("k").alias("t"))
+        .sort("m")
+        .unique()
+        .drop_nulls(["k"])
+        .group_by("k")
+        .agg(col("t").max())
+        .select("t")
+    )
+    stacked = query.vstack(query)
+    stacked.explain()
+    assert calls == []
+    stacked.collect(optimize=False)
+    once = ["filter", "head", "rename", "drop", "tail", "join", "with_columns", "sort", "unique"]
+    once += ["drop_nulls", "group_by", "select"]
+    assert calls == [*once, *once, "vstack"]
+
+
+def test_expressions_are_not_evaluated_before_collect(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("expression evaluated early")
+
+    overflow = (col("i") + INT64_MAX).alias("big")
+    with monkeypatch.context() as patch:
+        patch.setattr("miniframe.frame.evaluate_expr", fail)
+        patch.setattr("miniframe.frame.evaluate_grouped", fail)
+        query = DF.lazy().filter(overflow > 0).with_columns(overflow).select("big")
+        grouped = query.group_by("big").agg(col("big").sum())
+        description = query.explain() + grouped.explain()
+        with pytest.raises(AssertionError, match="^expression evaluated early$"):
+            query.collect()
+    assert description == query.explain() + grouped.explain()
+    with pytest.raises(ComputeError, match="^Int64 overflow"):
+        query.collect()
+
+
+def test_explain_unary_plan() -> None:
+    query = (
+        DF.lazy()
+        .filter((col("i") > 0) & ~col("b"))
+        .with_columns((-col("i")).alias("neg"), col("f").fill_null(0.5).cast(Int64))
+        .sort(["k", col("neg")], descending=[True, False])
+        .rename({"neg": "a'b"})
+        .drop("c", "b")
+        .drop_nulls(["k"])
+        .unique()
+        .tail(4)
+        .head(2)
+        .group_by("k", col("i").is_null())
+        .agg(col("f").sum().alias("total"))
+        .select("k", lit("x\n").alias("text"))
+    )
+    expected = """\
+SELECT ['k', lit('x\\n').alias('text')]
+  GROUP_BY ['k', col('i').is_null()] AGG [col('f').sum().alias('total')]
+    HEAD [2]
+      TAIL [4]
+        UNIQUE [*]
+          DROP_NULLS ['k']
+            DROP ['c', 'b']
+              RENAME ['neg' -> "a'b"]
+                SORT ['k', col('neg')] descending=[True, False], nulls_last=False
+                  WITH_COLUMNS [(-col('i')).alias('neg'), col('f').fill_null(0.5).cast(Int64)]
+                    FILTER [((col('i') > lit(0)) & (~col('b')))]
+                      SOURCE ['k': String, 'i': Int64, 'f': Float64, 'b': Boolean, \
+'c': Categorical] rows=6"""
+    assert query.explain() == expected
+    assert query.explain(optimize=False) == expected
+
+
+def test_explain_binary_plan() -> None:
+    left = DataFrame({"k": [1]}).lazy().head(1)
+    right = DataFrame(schema={"r": Int64})
+    query = left.join(right, left_on="k", right_on=["r"], how="left", suffix="_x").vstack(left)
+    assert (
+        query.explain()
+        == """\
+VSTACK
+  LEFT: JOIN [how='left', left_on=['k'], right_on=['r'], suffix='_x']
+    LEFT: HEAD [1]
+      SOURCE ['k': Int64] rows=1
+    RIGHT: SOURCE ['r': Int64] rows=0
+  RIGHT: HEAD [1]
+    SOURCE ['k': Int64] rows=1"""
+    )
+
+
+@pytest.mark.parametrize(
+    ("expr", "text"),
+    [
+        (col("a") + 1, "(col('a') + lit(1))"),
+        (2 - col("a"), "(lit(2) - col('a'))"),
+        (col("a") * col("b") / 2.0, "((col('a') * col('b')) / lit(2.0))"),
+        (col("a") == None, "(col('a') == lit(None))"),  # noqa: E711
+        (col("a") != 1, "(col('a') != lit(1))"),
+        (col("a") < 1, "(col('a') < lit(1))"),
+        (col("a") <= 1, "(col('a') <= lit(1))"),
+        (col("a") >= 1, "(col('a') >= lit(1))"),
+        (col("a") | True, "(col('a') | lit(True))"),
+        (col("a").is_not_null(), "col('a').is_not_null()"),
+        (col("a").n_unique(), "col('a').n_unique()"),
+        (col("a").cum_min(), "col('a').cum_min()"),
+        (col("a").rolling_mean(3, 1), "col('a').rolling_mean(3, 1)"),
+        (col("a").rank("dense", True), "col('a').rank('dense', True)"),
+        (col("a").shift(-2), "col('a').shift(-2)"),
+        (
+            col("a").sum().over("k", col("b") + 1),
+            "col('a').sum().over(col('k'), (col('b') + lit(1)))",
+        ),
+        (col("").alias("猫"), "col('').alias('猫')"),
+    ],
+)
+def test_explain_expressions(expr: Expr, text: str) -> None:
+    assert DataFrame().lazy().select(expr).explain() == f"SELECT [{text}]\n  SOURCE [] rows=0"
+
+
+@dataclass(frozen=True)
+class Step:
+    method: str
+    args: tuple[Any, ...] = ()
+    options: dict[str, Any] = field(default_factory=dict)
+    aggregates: tuple[Expr, ...] = ()
+
+    def apply(self, frame: Frame) -> Frame:
+        result = getattr(frame, self.method)(*self.args, **self.options)
+        return result.agg(*self.aggregates) if self.method == "group_by" else result
+
+
+@st.composite
+def pipelines(draw: st.DrawFn) -> tuple[DataFrame, list[Step]]:
+    height, schema, data = draw(frame_inputs())
+    df = make_frame(height, schema, data)
+    steps: list[Step] = []
+    joined = False
+
+    def subset() -> list[str]:
+        return draw(st.lists(st.sampled_from(list(schema)), unique=True, max_size=3))
+
+    for number in range(draw(st.integers(1, 6))):
+        new = f"new{number}"
+        kinds = ["add-literal", "slice", "vstack"]
+        if schema:
+            kinds += ["select", "filter", "compute", "sort", "unique", "drop_nulls", "drop"]
+            kinds += ["rename", "group_by"] + ([] if joined else ["join"])
+        kind = draw(st.sampled_from(kinds))
+        name = draw(st.sampled_from(list(schema))) if schema else ""
+        dtype = schema.get(name, Int64)
+        if kind == "add-literal":
+            steps.append(Step("with_columns", (lit(number).alias(new),)))
+            schema = schema | {new: Int64}
+        elif kind == "slice":
+            method = draw(st.sampled_from(["head", "tail"]))
+            steps.append(Step(method, (draw(st.integers(0, 12)),)))
+        elif kind == "vstack":
+            count = draw(st.integers(0, 3))
+            extra = {n: draw(values(t, count)) for n, t in schema.items()}
+            steps.append(Step("vstack", (make_frame(count, schema, extra),)))
+        elif kind == "select":
+            names = subset()
+            steps.append(Step("select", (*names, col(name).is_null().alias(new))))
+            schema = {n: schema[n] for n in names} | {new: Boolean}
+        elif kind == "filter":
+            predicates = [col(name).is_not_null(), col(name) == col(name)]
+            if dtype is Boolean:
+                predicates.append(col(name))
+            if dtype is Int64:
+                predicates.append(col(name) > 0)
+            steps.append(Step("filter", (draw(st.sampled_from(predicates)),)))
+        elif kind == "compute":
+            computed: list[tuple[Expr, DType]] = [
+                (col(name).shift(1), dtype),
+                (col(name).cum_max(), dtype),
+                (col(name).count().over(name), Int64),
+                (col(name).rank(), Float64),
+                (col(name).first(), dtype),
+            ]
+            expr, result = draw(st.sampled_from(computed))
+            steps.append(Step("with_columns", (expr.alias(new),)))
+            schema = schema | {new: result}
+        elif kind == "sort":
+            keys = [name, *(n for n in subset() if n != name)]
+            flags = draw(st.lists(st.booleans(), min_size=len(keys), max_size=len(keys)))
+            options = {"descending": flags, "nulls_last": draw(st.booleans())}
+            steps.append(Step("sort", (keys,), options))
+        elif kind in ("unique", "drop_nulls"):
+            steps.append(Step(kind, (draw(st.none() | st.just(subset())),)))
+        elif kind == "drop":
+            steps.append(Step("drop", (name,)))
+            schema = {n: t for n, t in schema.items() if n != name}
+        elif kind == "rename":
+            steps.append(Step("rename", ({name: new},)))
+            schema = {new if n == name else n: t for n, t in schema.items()}
+        elif kind == "group_by":
+            other = draw(st.sampled_from(list(schema)))
+            aggregates = (col(other).max().alias(new), col(other).count().alias(new + "n"))
+            steps.append(Step("group_by", (name,), aggregates=aggregates))
+            schema = {name: dtype, new: schema[other], new + "n": Int64}
+        else:
+            joined = True
+            side = DataFrame(
+                {name: draw(values(dtype, 3)), new: range(3)}, schema={name: dtype, new: Int64}
+            )
+            how = draw(st.sampled_from(["inner", "left", "right", "full"]))
+            steps.append(Step("join", (side,), {"on": name, "how": how}))
+            schema = schema | {new: Int64}
+    return df, steps
+
+
+@given(pipelines())
+def test_generated_pipelines_match_eager(case: tuple[DataFrame, list[Step]]) -> None:
+    df, steps = case
+
+    def build(frame: Frame) -> Frame:
+        for step in steps:
+            frame = step.apply(frame)
+        return frame
+
+    assert_equivalent(build, df)
