@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from math import copysign
 from sys import byteorder
-from typing import Self, cast
+from typing import Literal, Self, cast, overload
 
 from .bitmap import Bitmap
 from .dtype import Boolean, Categorical, DType, Float64, Int64, String
@@ -15,15 +15,23 @@ _INT32_MAX = 2**31 - 1
 type _Scalar = int | float | bool | str | None
 
 
+class InvariantViolation(Exception):
+    """Physical column storage violates its representation contract."""
+
+
+DEBUG_INVARIANTS = False
+
+
 def _require_invariant(condition: bool, message: str) -> None:
     if not condition:
-        raise AssertionError(message)
+        raise InvariantViolation(message)
 
 
-_require_invariant(byteorder == "little", "MiniFrame requires little-endian byte order")
-_require_invariant(array("i").itemsize == 4, "MiniFrame requires 32-bit array('i') elements")
-_require_invariant(array("q").itemsize == 8, "MiniFrame requires 64-bit array('q') elements")
-_require_invariant(array("d").itemsize == 8, "MiniFrame requires 64-bit array('d') elements")
+if byteorder != "little":
+    raise RuntimeError("MiniFrame requires little-endian byte order")
+for _code, _size in (("i", 4), ("q", 8), ("d", 8)):
+    if array(_code).itemsize != _size:
+        raise RuntimeError(f"MiniFrame requires {_size * 8}-bit array({_code!r}) elements")
 
 
 @dataclass(slots=True)
@@ -50,8 +58,6 @@ class _StringStorage:
         return type(self)(offsets, self.data[start : self.offsets[stop]])
 
     def check_invariants(self, validity: Bitmap) -> None:
-        _require_invariant(isinstance(self.data, bytearray), "expected a UTF-8 bytearray")
-        _check_array(self.offsets, "i")
         _require_invariant(len(self.offsets) == len(validity) + 1, "incorrect string offset count")
         _require_invariant(self.offsets[0] == 0, "first string offset must be zero")
         _require_invariant(
@@ -67,7 +73,7 @@ class _StringStorage:
             try:
                 self.data[start:end].decode("utf-8")
             except UnicodeDecodeError as error:
-                raise AssertionError(f"invalid UTF-8 at position {i}") from error
+                raise InvariantViolation(f"invalid UTF-8 at position {i}") from error
 
 
 def _utf8_chunks(values: Iterable[str | None]) -> Iterator[bytes]:
@@ -95,9 +101,7 @@ class _CategoricalStorage:
         return cls(codes, tuple(lookup))
 
     def check_invariants(self, validity: Bitmap) -> None:
-        _check_array(self.codes, "i")
         _require_invariant(len(self.codes) == len(validity), "incorrect categorical code count")
-        _require_invariant(type(self.dictionary) is tuple, "expected a dictionary tuple")
         _require_invariant(
             all(type(s) is str for s in self.dictionary), "expected string dictionary entries"
         )
@@ -116,13 +120,24 @@ class _CategoricalStorage:
 type _Storage = array[int] | array[float] | Bitmap | _StringStorage | _CategoricalStorage
 
 
-def _check_array(values: object, typecode: str) -> None:
-    _require_invariant(isinstance(values, array), "expected an array")
+@overload
+def _checked_array(values: object, typecode: Literal["q", "i"]) -> array[int]: ...
+
+
+@overload
+def _checked_array(values: object, typecode: Literal["d"]) -> array[float]: ...
+
+
+def _checked_array(values: object, typecode: str) -> array[int] | array[float]:
+    if not isinstance(values, array):
+        raise InvariantViolation("expected an array")
     _require_invariant(values.typecode == typecode, "incorrect array typecode")
+    return values
 
 
 def _check_bitmap(bitmap: object, length: int) -> None:
-    _require_invariant(isinstance(bitmap, Bitmap), "expected a Bitmap")
+    if not isinstance(bitmap, Bitmap):
+        raise InvariantViolation("expected a Bitmap")
     _require_invariant(len(bitmap) == length, "bitmap length differs from column length")
     packed = bitmap.to_bytes()
     _require_invariant(len(packed) == (length + 7) // 8, "incorrect bitmap byte count")
@@ -131,7 +146,7 @@ def _check_bitmap(bitmap: object, length: int) -> None:
 
 
 class Column:
-    """Immutable internal storage for nullable column values."""
+    """Internal nullable column. Borrowed physical buffers must only be read."""
 
     __slots__ = ("_dtype", "_values", "_validity", "_length", "_null_count")
 
@@ -160,28 +175,39 @@ class Column:
             storage = _CategoricalStorage.from_strings(cast(Iterable[str | None], scalars))
         elif dtype is Boolean:
             storage = Bitmap.from_bools(value is True for value in scalars)
+        elif dtype is Int64:
+            storage = array("q", (v or 0 for v in cast(Iterable[int | None], scalars)))
         else:
-            typecode = dtype.array_typecode
-            assert typecode is not None
-            storage = array(typecode, (0 if value is None else value for value in scalars))
+            storage = array(
+                "d", (0.0 if v is None else v for v in cast(Iterable[float | None], scalars))
+            )
         self._init_storage(dtype, storage, Bitmap.from_bools(map(bool, valid)))
 
-    def _init_storage(self, dtype: DType, values: _Storage, validity: Bitmap) -> None:
+    def _init_storage(
+        self, dtype: DType, values: _Storage, validity: Bitmap, *, verify: bool = False
+    ) -> None:
+        if not isinstance(validity, Bitmap):
+            raise InvariantViolation("expected a Bitmap")
         self._dtype = dtype
         self._values = values
         self._validity = validity
         self._length = len(validity)
         self._null_count = self._length - validity.popcount()
+        if verify or DEBUG_INVARIANTS:
+            self.check_invariants()
 
-    def _with_storage(
+    def with_storage(
         self, values: _Storage, validity: Bitmap, *, dtype: DType | None = None
     ) -> Self:
-        return self._from_storage(self._dtype if dtype is None else dtype, values, validity)
+        return self.from_storage(self._dtype if dtype is None else dtype, values, validity)
 
     @classmethod
-    def _from_storage(cls, dtype: DType, values: _Storage, validity: Bitmap) -> Self:
+    def from_storage(
+        cls, dtype: DType, values: _Storage, validity: Bitmap, *, verify: bool = False
+    ) -> Self:
+        """Take ownership of values and validity, optionally requiring full validation."""
         result = cls.__new__(cls)
-        result._init_storage(dtype, values, validity)
+        result._init_storage(dtype, values, validity, verify=verify)
         return result
 
     @classmethod
@@ -192,6 +218,55 @@ class Column:
     @property
     def dtype(self) -> DType:
         return self._dtype
+
+    @property
+    def validity(self) -> Bitmap:
+        return self._validity
+
+    @property
+    def storage(self) -> _Storage:
+        """Borrow physical buffers for reading. Column retains ownership."""
+        if self.dtype is Boolean:
+            return self.boolean_storage()
+        if self.dtype is String:
+            return self.string_storage()
+        if self.dtype is Categorical:
+            return self.categorical_storage()
+        return self.numeric_storage()
+
+    def int64_storage(self) -> array[int]:
+        _require_invariant(self.dtype is Int64, "expected Int64 dtype")
+        return _checked_array(self._values, "q")
+
+    def float64_storage(self) -> array[float]:
+        _require_invariant(self.dtype is Float64, "expected Float64 dtype")
+        return _checked_array(self._values, "d")
+
+    def numeric_storage(self) -> array[int] | array[float]:
+        if self.dtype is Int64:
+            return self.int64_storage()
+        if self.dtype is Float64:
+            return self.float64_storage()
+        raise InvariantViolation("unsupported column dtype")
+
+    def boolean_storage(self) -> Bitmap:
+        if self.dtype is not Boolean or not isinstance(self._values, Bitmap):
+            raise InvariantViolation("expected a Bitmap")
+        return self._values
+
+    def string_storage(self) -> _StringStorage:
+        if self.dtype is not String or not isinstance(self._values, _StringStorage):
+            raise InvariantViolation("expected string storage")
+        _checked_array(self._values.offsets, "i")
+        _require_invariant(isinstance(self._values.data, bytearray), "expected a UTF-8 bytearray")
+        return self._values
+
+    def categorical_storage(self) -> _CategoricalStorage:
+        if self.dtype is not Categorical or not isinstance(self._values, _CategoricalStorage):
+            raise InvariantViolation("expected categorical storage")
+        _checked_array(self._values.codes, "i")
+        _require_invariant(type(self._values.dictionary) is tuple, "expected a dictionary tuple")
+        return self._values
 
     @property
     def null_count(self) -> int:
@@ -209,7 +284,7 @@ class Column:
         """Read a zero-based position. Indices must be built-in integers."""
         if not self._is_valid(index):
             return None
-        values = self._values
+        values = self.storage
         if isinstance(values, Bitmap):
             return values.get(index)
         if isinstance(values, _StringStorage):
@@ -223,35 +298,53 @@ class Column:
 
     def _concat(self, other: Column) -> Self:
         """Append a column with the same dtype, rebuilding text storage from logical values."""
-        left, right = self._values, other._values
-        if isinstance(left, array) and isinstance(right, array):
-            return self._with_storage(left + right, self._validity._concat(other._validity))
-        if isinstance(left, Bitmap) and isinstance(right, Bitmap):
-            return self._with_storage(left._concat(right), self._validity._concat(other._validity))
+        if self.dtype is Int64:
+            return self.with_storage(
+                self.int64_storage() + other.int64_storage(), self.validity._concat(other.validity)
+            )
+        if self.dtype is Float64:
+            return self.with_storage(
+                self.float64_storage() + other.float64_storage(),
+                self.validity._concat(other.validity),
+            )
+        if self.dtype is Boolean:
+            return self.with_storage(
+                self.boolean_storage()._concat(other.boolean_storage()),
+                self.validity._concat(other.validity),
+            )
         return type(self)(
             (column.get(i) for column in (self, other) for i in range(len(column))), self.dtype
         )
 
     def _null_mask(self, *, is_null: bool) -> Self:
         values = ~self._validity if is_null else self._validity.slice(0, len(self))
-        return self._with_storage(values, Bitmap(len(self), True), dtype=Boolean)
+        return self.with_storage(values, Bitmap(len(self), True), dtype=Boolean)
 
     def fill_null(self, value: object) -> Self:
         """Replace null positions with one strictly compatible scalar."""
         replacement = Column((value,), self.dtype)
         if value is None or self.null_count == 0:
             return self.slice(0, len(self))
-        values = self._values
-        if isinstance(values, Bitmap):
+        if self.dtype is Boolean:
+            values = self.boolean_storage()
             filled = values | ~self._validity if value is True else values.slice(0, len(self))
-            return self._with_storage(filled, Bitmap(len(self), True))
-        if isinstance(values, array):
-            filled = values[:]
-            item = cast(int | float, replacement.get(0))
-            for i in range(len(self)):
-                if not self._validity.get(i):
-                    filled[i] = item
-            return self._with_storage(filled, Bitmap(len(self), True))
+            return self.with_storage(filled, Bitmap(len(self), True))
+        if self.dtype.is_numeric:
+
+            def fill[T: (int, float)](values: array[T], item: T) -> array[T]:
+                filled = values[:]
+                for i in range(len(self)):
+                    if not self._validity.get(i):
+                        filled[i] = item
+                return filled
+
+            if self.dtype is Int64:
+                numeric: array[int] | array[float] = fill(
+                    self.int64_storage(), replacement.int64_storage()[0]
+                )
+            else:
+                numeric = fill(self.float64_storage(), replacement.float64_storage()[0])
+            return self.with_storage(numeric, Bitmap(len(self), True))
         return type(self)(
             (self.get(i) if self._validity.get(i) else value for i in range(len(self))), self.dtype
         )
@@ -261,7 +354,7 @@ class Column:
         if type(offset) is not int or type(length) is not int:
             raise TypeError("slice offset and length must be ints")
         validity = self._validity.slice(offset, length)
-        values = self._values
+        values = self.storage
         selected: _Storage
         if isinstance(values, (Bitmap, _StringStorage)):
             selected = values.slice(offset, length)
@@ -271,11 +364,11 @@ class Column:
             )
         else:
             selected = values[offset : offset + length]
-        return self._with_storage(selected, validity)
+        return self.with_storage(selected, validity)
 
     def take(self, indices: Iterable[int]) -> Self:
         """Copy the selected positions in order, including repeated positions."""
-        values = self._values
+        values = self.storage
         if not isinstance(values, (_StringStorage, _CategoricalStorage)):
             return self.from_list((self.get(index) for index in indices), self._dtype)
 
@@ -286,6 +379,7 @@ class Column:
                 valid.append(self._is_valid(index))
                 yield index
 
+        selected: _StringStorage | _CategoricalStorage
         if isinstance(values, _StringStorage):
             data = memoryview(values.data)
             selected = _StringStorage.from_chunks(
@@ -294,32 +388,21 @@ class Column:
         else:
             codes = array("i", (values.codes[i] for i in checked_indices()))
             selected = _CategoricalStorage(codes, values.dictionary)
-        return self._with_storage(selected, Bitmap.from_bools(map(bool, valid)))
+        return self.with_storage(selected, Bitmap.from_bools(map(bool, valid)))
 
     def check_invariants(self) -> None:
-        """Assert that storage matches the dtype and uses canonical null placeholders."""
+        """Raise InvariantViolation for inconsistent metadata or physical buffers."""
         _check_bitmap(self._validity, self._length)
         _require_invariant(
             self._null_count == self._length - self._validity.popcount(), "incorrect null count"
         )
-        values = self._values
-        if self._dtype is String:
-            _require_invariant(isinstance(values, _StringStorage), "expected string storage")
+        values = self.storage
+        if isinstance(values, (_StringStorage, _CategoricalStorage)):
             values.check_invariants(self._validity)
             return
-        if self._dtype is Categorical:
-            _require_invariant(
-                isinstance(values, _CategoricalStorage), "expected categorical storage"
-            )
-            values.check_invariants(self._validity)
-            return
-        if self._dtype is Boolean:
+        if isinstance(values, Bitmap):
             _check_bitmap(values, self._length)
         else:
-            _require_invariant(
-                self._dtype is Int64 or self._dtype is Float64, "unsupported column dtype"
-            )
-            _check_array(values, self._dtype.array_typecode)
             _require_invariant(
                 len(values) == self._length, "value length differs from column length"
             )

@@ -16,6 +16,7 @@ dev = [
     "duckdb",
     "hypothesis",
     "mutmut",
+    "mypy>=2.4.1",
     "pandas",
     "polars",
     "pyarrow",
@@ -63,3 +64,12 @@ only_mutate = [
 ]
 pytest_add_cli_args_test_selection = ["tests/"]
 pytest_add_cli_args = ["-k", "not test_every_prefix_and_byte_replacement"]
+
+[tool.mypy]
+python_version = "3.14"
+files = ["miniframe", "tests"]
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true

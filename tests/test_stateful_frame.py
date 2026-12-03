@@ -167,7 +167,6 @@ class FrameMachine(RuleBasedStateMachine):
         for n in self.schema:
             col = self.frame[n]._column
             assert list(map(scalar_bits, col.to_list())) == [scalar_bits(r[n]) for r in self.rows]
-            col.check_invariants()
         self.previous = (self.frame, snapshot(self.frame))
 
     def teardown(self) -> None:

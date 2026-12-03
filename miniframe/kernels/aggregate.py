@@ -1,10 +1,10 @@
 """Reduction contracts and accumulators over nullable logical values."""
 
-from array import array
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from math import inf, isfinite, isnan, nan
+from operator import lt
 from typing import Literal, Protocol, cast
 
 from ..column import Column, _Scalar
@@ -205,7 +205,7 @@ class _Extreme:
         if isinstance(value, float):
             incoming, current = _float_order(value), _float_order(cast(float, previous))
             return incoming > current if self.maximum else incoming < current
-        return value > previous if self.maximum else value < previous
+        return lt(previous, value) if self.maximum else lt(value, previous)
 
     def update(self, value: _Scalar) -> None:
         if value is not None and (self.value is None or self.dominates(value, self.value)):
@@ -259,7 +259,7 @@ def _total(dtype: DType, *, mean: bool) -> _RemovableAccumulator:
 
 
 def _valid_numeric_values(column: Column) -> Iterator[_Number]:
-    values = cast(array, column._values)
+    values = column.numeric_storage()
     if column.null_count == 0:
         yield from values
     else:
@@ -270,7 +270,7 @@ def _valid_numeric_values(column: Column) -> Iterator[_Number]:
 
 def _column_values(column: Column) -> Iterator[_Scalar]:
     if column.dtype.is_numeric and column.null_count == 0:
-        yield from cast(array, column._values)
+        yield from column.numeric_storage()
     else:
         for i in range(len(column)):
             yield column.get(i)

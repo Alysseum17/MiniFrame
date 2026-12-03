@@ -156,7 +156,6 @@ def test_stable_permutation_properties(
     assert perm == reference_order(values, descending, nulls_last)
     gathered = [key.take(perm) for key in keys]
     for column, original in zip(gathered, values, strict=True):
-        column.check_invariants()
         assert [scalar_bits(v) for v in column.to_list()] == [
             scalar_bits(original[i]) for i in perm
         ]

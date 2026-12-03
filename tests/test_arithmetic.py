@@ -31,7 +31,6 @@ binary_kernels = (add, subtract, multiply, divide)
 
 
 def assert_result(column: Column, dtype: DType, expected: list[Number | None]) -> None:
-    column.check_invariants()
     assert column.dtype is dtype
     assert len(column) == len(expected)
     assert column.null_count == expected.count(None)
@@ -47,7 +46,7 @@ def assert_result(column: Column, dtype: DType, expected: list[Number | None]) -
 
 
 def snapshot(column: Column) -> tuple[bytes, bytes]:
-    return column._values.tobytes(), column._validity.to_bytes()
+    return column.numeric_storage().tobytes(), column.validity.to_bytes()
 
 
 @pytest.mark.parametrize(
@@ -85,9 +84,8 @@ def test_broadcast_results_own_their_storage() -> None:
         for scalar in (2, None):
             for left, right in ((column, scalar), (scalar, column)):
                 result = kernel(left, right)
-                result.check_invariants()
-                assert result._values is not column._values
-                assert result._validity._data is not column._validity._data
+                assert result.storage is not column.storage
+                assert result.validity._data is not column.validity._data
     assert snapshot(column) == before
 
 
@@ -209,8 +207,8 @@ def test_binary_kernels_against_scalar_reference(data: st.DataObject) -> None:
             result = kernel(left, right)
             assert_result(result, dtype, expected)
             for source in (left, right):
-                assert result._values is not source._values
-                assert result._validity._data is not source._validity._data
+                assert result.storage is not source.storage
+                assert result.validity._data is not source.validity._data
         assert (snapshot(left), snapshot(right)) == inputs
 
 
@@ -227,8 +225,8 @@ def test_negation_and_double_negation(data: st.DataObject) -> None:
         result = negate(column)
         assert_result(result, dtype, [None if x is None else -x for x in values])
         assert_result(negate(result), dtype, values)
-        assert result._values is not column._values
-        assert result._validity._data is not column._validity._data
+        assert result.storage is not column.storage
+        assert result.validity._data is not column.validity._data
     assert snapshot(column) == before
 
 

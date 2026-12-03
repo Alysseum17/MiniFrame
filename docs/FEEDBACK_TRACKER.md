@@ -31,13 +31,13 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 51 |
-| PARTIAL | 12 |
-| Outstanding (TODO and IN PROGRESS) | 117 |
+| DONE | 56 |
+| PARTIAL | 16 |
+| Outstanding (TODO and IN PROGRESS) | 108 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
-| Current algorithmic core, local estimate | 2,323 |
-| Remaining deficit to 3,000, local estimate | 677 |
+| Current algorithmic core, local estimate | 2,391 |
+| Remaining deficit to 3,000, local estimate | 609 |
 
 Items by priority: P0 defect 5, P1 required 100, P1 selected extension 11, P2 recommended 63, P3 optional 1, P4 alternative 2.
 
@@ -195,7 +195,7 @@ No CI-profile, coverage, mutation or benchmark run was made. cloc 2.10 counts 25
 
 ### Patch 05 validation
 
-Patch 05 builds on `abec4ac` and awaits manual review. `write_mf` creates its temporary file exclusively with the ordinary creation mode, and keeps the permission bits of a regular file that it replaces.
+Patch 05 was committed as `5df4722` on top of `abec4ac`. `write_mf` creates its temporary file exclusively with the ordinary creation mode, and keeps the permission bits of a regular file that it replaces.
 
 | Command or check | Result |
 |---|---|
@@ -208,6 +208,25 @@ Patch 05 builds on `abec4ac` and awaits manual review. `write_mf` creates its te
 
 No CI-profile, coverage, mutation or benchmark run was made. Permission tests ran on Linux only, and the branch without POSIX permissions is checked by a patched flag. cloc 2.10 counts 308 code lines in `mf_format.py`, 26 more than before.
 
+### Patch 06 validation
+
+Patch 06 builds on `5df4722`; manual commit pending. On that revision the new reader and writer regression cases both failed. They now preserve the injected assertion object. A separate `uv run python -O` probe rejected a Float64 buffer supplied for Int64.
+
+Of 31 named production `typing.cast` calls on Patch 05, four directly asserted the type of physical storage. Patch 06 has zero such casts. The remaining 27 narrow dtype-validated logical scalars and iterators, aggregate operation results and state, expression results, or join indices. MF1 uses `memoryview.cast("B")` for byte views.
+
+| Command | Result |
+|---|---|
+| `uv run ruff check .` | passed |
+| `uv run ruff format --check .` | 56 files already formatted |
+| `uv run mypy miniframe tests/test_column.py tests/strategies.py` | passed, 24 files |
+| `uv run mypy miniframe tests` | 248 errors in 22 test files, 51 files checked. Baseline: 47 package and 483 test diagnostics. |
+| `uv run pytest -q` | 1,673 passed in 73.39 s, dev profile with construction checks |
+| `git diff --check` | passed |
+
+The four method-specific mypy override suppressions preserve vector and expression equality results despite the boolean return type of `object.__eq__` and `object.__ne__`. The PyArrow test oracle lacks typing metadata in the locked release. Only its imports receive the missing-stubs exception. Remaining test diagnostics include deliberate invalid API calls, heterogeneous test tables and nullable oracle values.
+
+Local core estimate: 2,323 + 68 = 2,391 using cloc 2.10 changes against Patch 05. The net changes counted are column +62, arithmetic +4, comparisons +5, logic −1 and MF1 −2. The join import used only by the sort-merge oracle is outside the core estimate.
+
 ## Findings
 
 ### Confirmed bugs
@@ -215,7 +234,7 @@ No CI-profile, coverage, mutation or benchmark run was made. Permission tests ra
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | BUG-01 | §13 Bug 1, §4.A, H1 | Evaluate non-row-local operands of `GroupBy.agg` and `Expr.over` inside the group. Implemented by ARC-01 to ARC-06. | P0 defect | DONE | `ops/groupby.py` (`Partition`, `reduce_groups`), `eval.py` (`evaluate_grouped`). Tests `test_h1_nested_reduction_inside_agg_is_computed_per_group`, `test_h1_window_inside_agg_restarts_in_each_group` (`test_groupby.py`), `test_h1_window_inside_over_restarts_in_each_group` (`test_window.py`): all three fail on `c74832d` code and pass now. | `a20e240` |
-| BUG-02 | §13 Bug 2, H3, §7 | `write_mf` must give a new file the umask default mode and keep the mode of an existing file. Add H3. | P0 defect | DONE | Design 8.6 and `docs/mf1-format.md`. H3 (verbatim run and `test_h3_written_file_gets_ordinary_permissions`) fails on `abec4ac` with `0o600` twice and passes now. `test_new_file_follows_the_umask` (022, 027, 077) and `test_replacement_keeps_permissions_under_any_umask` (six mode and umask pairs) run in subprocesses with their own umask. | pending |
+| BUG-02 | §13 Bug 2, H3, §7 | `write_mf` must give a new file the umask default mode and keep the mode of an existing file. Add H3. | P0 defect | DONE | Design 8.6 and `docs/mf1-format.md`. H3 (verbatim run and `test_h3_written_file_gets_ordinary_permissions`) fails on `abec4ac` with `0o600` twice and passes now. `test_new_file_follows_the_umask` (022, 027, 077) and `test_replacement_keeps_permissions_under_any_umask` (six mode and umask pairs) run in subprocesses with their own umask. | `5df4722` |
 | BUG-03 | §13 Bug 3, H2, §4.B | Choose one Int64 overflow rule for every sum, write it in design 8.5 and 10.2, implement it once, add H2. Needs PP-2, PP-3, ORC-01. | P0 defect | DONE | Design 8.5 and 10.2. Exact Int64 sum checks only emitted results. H2 fails 2 of 6 orders on `a20e240` and passes all 6 on Patch 02. PP-2, PP-3, and both final-check and prefix-check faults exercised. | `f3350aa` |
 | BUG-04 | §13 Bug 4, H4 | Decide in design 5.2 whether Booleans are ordered. Let one function decide orderable dtypes for `min`, `max`, `cum_*`, `rolling_*`, comparisons, `sort` and `rank`. Add H4 and update the twelve test items that assert rejection. | P0 defect | DONE | Design 5.2 and 8.5 define `False < True`. Comparisons retain the existing mixed-dtype rules and extrema admit every supported dtype through ReductionSpec. All eight H4 cases fail on `f3350aa` and pass with Patch 03. Boolean extrema, ordering comparisons, sort and rank stability, and numeric rejection are covered. | `ff7a815` |
 | BUG-05 | §13 Bug 5, H5, §10 | Reject `set`, `str` and `bytes` columns in `DataFrame` and `Series` with `TypeError`. State accepted containers in design 4.6. Add H5, one negative test per constructor and input kind. | P0 defect | DONE | Design 4.4 and 4.6. `series._build_column` serves both constructors. `test_h5_constructors_reject_unordered_or_text_values`: all six cases fail on `ff7a815` and pass now. `test_constructors_reject_scalar_and_unordered_values` covers each input kind per constructor with the exact message. Ordered iterables, one-shot iterators, empty inputs and text cells are covered as accepted inputs. Tests in `test_frame.py`. | `abec4ac` |
@@ -246,10 +265,10 @@ No CI-profile, coverage, mutation or benchmark run was made. Permission tests ra
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| ARC-20 | §4.C design change | One storage class per dtype, or the lighter variant: one checked accessor per storage kind. Removes the 26 `typing.cast` calls on storage. | P2 recommended | TODO | — | — |
-| ARC-21 | §4.C, §14 | Run mypy or pyright in CI over package and tests. mypy 2.4.1 reported 56 errors in 10 package files. See CI-01. | P2 recommended | TODO | — | — |
-| ARC-22 | §4.C | Give validation its own `InvariantViolation` so that `AssertionError` means only a bug. Map it in the MF1 reader and writer. | P2 recommended | TODO | — | — |
-| ARC-23 | §4.C invariant check | Reader test that injects an internal error into validation and requires that it is not reported as `CorruptedFileError`. | P2 recommended | TODO | — | — |
+| ARC-20 | §4.C design change | One storage class per dtype, or the lighter variant: one checked accessor per storage kind. Removes the 26 `typing.cast` calls on storage. | P2 recommended | DONE | Five checked accessors, including numeric and offset/code typecodes. Physical storage casts fell from four on Patch 05 to zero. | pending |
+| ARC-21 | §4.C, §14 | Run mypy or pyright in CI over package and tests. mypy 2.4.1 reported 56 errors in 10 package files. See CI-01. | P2 recommended | PARTIAL | mypy 2.4.1 passes the package, column tests and shared strategies. 248 test diagnostics remain across 22 files. | pending |
+| ARC-22 | §4.C | Give validation its own `InvariantViolation` so that `AssertionError` means only a bug. Map it in the MF1 reader and writer. | P2 recommended | DONE | InvariantViolation is translated with chaining at MF1 read/write boundaries. The optimized-mode malformed-array probe raised InvariantViolation. | pending |
+| ARC-23 | §4.C invariant check | Reader test that injects an internal error into validation and requires that it is not reported as `CorruptedFileError`. | P2 recommended | DONE | Both injected validation AssertionErrors were mistranslated on Patch 05 and propagate by identity on Patch 06. | pending |
 
 ### Semantic decisions to write down
 
@@ -290,7 +309,7 @@ Each item needs the same answer in the design document, code, tests and register
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| STY-01 | §5 | Read-only `Column.storage` and `validity`. Remove underscores from helpers that other modules import. | P2 recommended | TODO | — | — |
+| STY-01 | §5 | Read-only `Column.storage` and `validity`. Remove underscores from helpers that other modules import. | P2 recommended | PARTIAL | Read-only storage and validity properties and typed accessors replace cross-module physical field access. Other package-private helper names remain. | pending |
 | STY-02 | §5 | One name per concept: cell value, mode flags passed by keyword, unit in every offset and length name. | P2 recommended | PARTIAL | Reduction state uses keyword-only mode flags and `_Scalar` for logical cells. Broader naming and unit work remains. | `f3350aa` |
 | STY-03 | §5 | Use `window_size` and `min_periods` throughout. Rename `periods` to a verb. | P2 recommended | TODO | — | — |
 | STY-04 | §5, §3 | One shared root-aggregation traversal used by `Expr.over` and `GroupBy.agg`. | P2 recommended | DONE | `expr.root_aggregation` replaces `is_root_aggregation` and both inline loops. `test_expr.py::test_reduction_metadata`, `test_window.py::test_expr_composition_and_scalar_broadcast`. | `a20e240` |
@@ -323,7 +342,7 @@ Each item needs the same answer in the design document, code, tests and register
 | PP-2 | §8 PP2 | Integer sums do not depend on row order in any context, with values near 2^62. | P1 required | DONE | `test_pp2_permutation_invariance` covers Series, select, agg, aggregated over, and full-width rolling. It uses exact Python sums, boundary and cancellation generators, and explicit positive/negative cases. Rolling emits only when all valid observations are present. | `f3350aa` |
 | PP-3 | §8 PP3 | One reduction gives one result in six contexts. | P1 required | DONE | In Patch 02 (`f3350aa`), `test_pp3_reduction_contract` covers 11 operations across 5 dtypes and 4 core contexts, plus only the applicable cumulative and rolling operations. Independent exact sums, fractions, statistics and window slices check values, types and errors under the CI profile. Patch 03 extends the model to expect Boolean extrema in all supported contexts. | `ff7a815` |
 | PP-4 | §8 PP4 | Trees over every row-local operator of design 4.5 agree bit for bit with a row model on special values. The focused PP-1 generator does not replace this. | P1 required | TODO | — | — |
-| PP-5 | §8 PP5, §7 | Fail every I/O call of `write_mf` in turn, including partial writes and full disk: destination unchanged, no temporary file, retry succeeds. See MF1-01. | P1 required | PARTIAL | Patch 05 covers failing `fchmod` and `os.replace`: destination bytes and mode unchanged, no temporary file, closed descriptor, successful retry. The k-th call property, partial writes, close and full disk remain. | pending |
+| PP-5 | §8 PP5, §7 | Fail every I/O call of `write_mf` in turn, including partial writes and full disk: destination unchanged, no temporary file, retry succeeds. See MF1-01. | P1 required | PARTIAL | Patch 05 covers failing `fchmod` and `os.replace`: destination bytes and mode unchanged, no temporary file, closed descriptor, successful retry. The k-th call property, partial writes, close and full disk remain. | `5df4722` |
 | PP-6 | §8 PP6, §10 | Every expression, including ill-typed ones, in every context ends in a result or a documented error. See FUZ-01. | P1 required | TODO | — | — |
 
 ### Generator coverage
@@ -362,7 +381,7 @@ Each item needs the same answer in the design document, code, tests and register
 | RDB-03 | §9 | Give every lambda table row a `pytest.param` id. | P2 recommended | TODO | New tables use ids. The existing tables are unchanged. | — |
 | RDB-04 | §9 | Name MF1 offsets or build files from named fields. | P2 recommended | TODO | — | — |
 | RDB-05 | §9 | Replace or delete `test_errors.py:28-46`, which tests Python itself. | P2 recommended | TODO | — | — |
-| RDB-06 | §9 | Shared helpers: `assert_frame_consistent`, frame snapshot, named corruption helpers. Stop reaching into private fields. | P2 recommended | TODO | — | — |
+| RDB-06 | §9 | Shared helpers: `assert_frame_consistent`, frame snapshot, named corruption helpers. Stop reaching into private fields. | P2 recommended | PARTIAL | Storage snapshots use checked accessors. MF1 corruption has a named helper. Broader frame helpers and private-field cleanup remain. | pending |
 | RDB-07 | §9 | Build join test inputs with `Column.from_list`. | P2 recommended | TODO | — | — |
 
 ### Negative-scenario matrix
@@ -445,23 +464,23 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| MF1-01 | §7 fault injection | Fault tests for temporary-file creation, each write, partial write, close, full disk, cleanup and retry. Implemented by PP-5. | P1 required | PARTIAL | Patch 05 covers permission change, replacement, name collisions and exhaustion, cleanup and retry. Each write, partial write, close and full disk remain. See PP-5. | pending |
+| MF1-01 | §7 fault injection | Fault tests for temporary-file creation, each write, partial write, close, full disk, cleanup and retry. Implemented by PP-5. | P1 required | PARTIAL | Patch 05 covers permission change, replacement, name collisions and exhaustion, cleanup and retry. Each write, partial write, close and full disk remain. See PP-5. | `5df4722` |
 | MF1-02 | §7 | Split `read_mf` into opening and `decode_mf(stream, size)`. Run unit and fuzz tests from memory and keep the byte sweep under mutation. | P2 recommended | TODO | — | — |
-| MF1-03 | §7 | State in `docs/mf1-format.md` which failures the writer survives (no `fsync`). | P2 recommended | DONE | `docs/mf1-format.md`, "Writing files", and design 8.6: intact destination after process failure, no power-loss guarantee without `fsync`. | pending |
-| MF1-04 | §7, §13 Bug 2 | Test file metadata, not only bytes. See BUG-02. | P1 required | DONE | File modes are checked by the BUG-02 tests, `test_replacement_is_private_until_its_permissions_are_set`, `test_special_mode_bits_are_not_copied` and `test_new_file_matches_an_ordinary_file`. | pending |
+| MF1-03 | §7 | State in `docs/mf1-format.md` which failures the writer survives (no `fsync`). | P2 recommended | DONE | `docs/mf1-format.md`, "Writing files", and design 8.6: intact destination after process failure, no power-loss guarantee without `fsync`. | `5df4722` |
+| MF1-04 | §7, §13 Bug 2 | Test file metadata, not only bytes. See BUG-02. | P1 required | DONE | File modes are checked by the BUG-02 tests, `test_replacement_is_private_until_its_permissions_are_set`, `test_special_mode_bits_are_not_copied` and `test_new_file_matches_an_ordinary_file`. | `5df4722` |
 
 ### Global invariant verification
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| INV-01 | §7, §6, design 7.2 | Debug mode in `Column` that checks every column at construction, enabled in `tests/conftest.py`. Or remove the promise from design 7.2. | P1 required | TODO | — | — |
-| INV-02 | §9 | Remove explicit `_column.check_invariants()` calls once INV-01 exists. | P2 recommended | TODO | — | — |
+| INV-01 | §7, §6, design 7.2 | Debug mode in `Column` that checks every column at construction, enabled in `tests/conftest.py`. Or remove the promise from design 7.2. | P1 required | DONE | Both constructors use _init_storage. Pytest enables DEBUG_INVARIANTS. Construction fault injection and the computation/decode integration test exercise the hook. | pending |
+| INV-02 | §9 | Remove explicit `_column.check_invariants()` calls once INV-01 exists. | P2 recommended | DONE | Removed redundant post-operation checks. Explicit validation calls still test deliberately corrupted columns. | pending |
 
 ### CI and type checking
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| CI-01 | §4.C, §14 | Type checker in CI. See ARC-21. | P2 recommended | TODO | — | — |
+| CI-01 | §4.C, §14 | Type checker in CI. See ARC-21. | P2 recommended | PARTIAL | CI requires the clean package and storage-test check. The full package-plus-tests check reports outstanding diagnostics without blocking CI. | pending |
 | CI-02 | §7 table | Enforce the coverage target with `--cov-fail-under`. | P2 recommended | TODO | — | — |
 
 ### Documentation and README
@@ -521,7 +540,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,323 of 3,000 (677 remaining), 26 above Patch 04 (`abec4ac`, 2,297). The instructor's historical baseline is 2,326. CSV, direct partitioned windows and LazyFrame are planned. | pending |
+| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 2,391 of 3,000 (609 remaining), up from 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. CSV, direct partitioned windows and LazyFrame are planned. | pending |
 | LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | TODO | Applied to the current estimate. Verify at the final audit. | — |
 
 ### Final validation and audit

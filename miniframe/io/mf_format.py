@@ -12,7 +12,7 @@ from typing import BinaryIO
 from zlib import crc32
 
 from ..bitmap import Bitmap
-from ..column import Column, _CategoricalStorage, _Storage, _StringStorage
+from ..column import Column, InvariantViolation, _CategoricalStorage, _Storage, _StringStorage
 from ..dtype import Boolean, Categorical, DType, Float64, Int64, String
 from ..errors import CorruptedFileError, SchemaError
 from ..frame import DataFrame
@@ -63,8 +63,8 @@ def _encode_dictionary(entries: tuple[str, ...], name: str) -> bytearray:
 def _physical_buffers(column: Column, name: str) -> list[_Buffer]:
     buffers: list[_Buffer] = []
     if column.null_count:
-        buffers.append(column._validity.to_bytes())
-    values = column._values
+        buffers.append(column.validity.to_bytes())
+    values = column.storage
     if isinstance(values, _StringStorage):
         buffers.extend((memoryview(values.offsets).cast("B"), memoryview(values.data)))
     elif isinstance(values, _CategoricalStorage):
@@ -91,14 +91,14 @@ def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
             raise SchemaError("MF1 column name must occupy 1 to 65535 UTF-8 bytes")
         if len(column) != df.height:
             raise SchemaError(f"Column {name!r}: length differs from frame height")
-        if isinstance(column._values, _CategoricalStorage):
-            entries += len(column._values.dictionary)
-            if entries > _MAX_ENTRIES:
-                raise SchemaError("MF1 dictionary entry limit exceeded")
         try:
             column.check_invariants()
-        except AssertionError as error:
+        except InvariantViolation as error:
             raise SchemaError(f"Column {name!r}: {error}") from error
+        if column.dtype is Categorical:
+            entries += len(column.categorical_storage().dictionary)
+            if entries > _MAX_ENTRIES:
+                raise SchemaError("MF1 dictionary entry limit exceeded")
         prefix = (
             _U16.pack(len(encoded))
             + encoded
@@ -327,12 +327,10 @@ def _decode(
             )
         else:
             values = physical
-    column = Column._from_storage(meta.dtype, values, validity)
     try:
-        column.check_invariants()
-    except AssertionError as error:
+        return Column.from_storage(meta.dtype, values, validity, verify=True)
+    except InvariantViolation as error:
         raise CorruptedFileError(f"Column {name!r}: {error}") from error
-    return column
 
 
 def read_mf(path: str | os.PathLike[str]) -> DataFrame:
@@ -358,7 +356,7 @@ def read_mf(path: str | os.PathLike[str]) -> DataFrame:
     remaining_entries = _MAX_ENTRIES
     for name, meta in metadata.items():
         column = _decode(name, meta, payload.pop(name), rows, remaining_entries)
-        if isinstance(column._values, _CategoricalStorage):
-            remaining_entries -= len(column._values.dictionary)
+        if column.dtype is Categorical:
+            remaining_entries -= len(column.categorical_storage().dictionary)
         columns[name] = column
     return DataFrame._from_columns(columns, rows)

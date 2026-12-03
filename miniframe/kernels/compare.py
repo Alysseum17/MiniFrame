@@ -1,7 +1,6 @@
 """Nullable comparisons over numeric values, Unicode text, and Booleans with False < True."""
 
 import operator
-from array import array
 from collections.abc import Callable
 
 from ..bitmap import Bitmap
@@ -30,32 +29,40 @@ def _operand_dtype(operand: _Operand) -> DType:
 
 def _reader(operand: _Operand) -> Callable[[int], _Scalar]:
     if isinstance(operand, Column):
-        if isinstance(operand._values, array):
-            return operand._values.__getitem__
+        if operand.dtype.is_numeric:
+            return operand.numeric_storage().__getitem__
         return operand.get
     return lambda _: operand
 
 
-def _compare(left: _Operand, right: _Operand, op: Callable[[_Scalar, _Scalar], bool]) -> Column:
+def _compare(
+    left: _Operand, right: _Operand, op: Callable[[int | float | str, int | float | str], bool]
+) -> Column:
     column = left if isinstance(left, Column) else right
     if not isinstance(column, Column):
         raise TypeError("at least one operand must be a Column")
     length = len(column)
     if left is None or right is None:
-        return column._with_storage(Bitmap(length), Bitmap(length), dtype=Boolean)
+        return column.with_storage(Bitmap(length), Bitmap(length), dtype=Boolean)
     a, b = _operand_dtype(left), _operand_dtype(right)
     if not (a is b or (a.is_numeric and b.is_numeric) or {a, b} == {String, Categorical}):
         raise SchemaError(f"cannot compare {a.value} with {b.value}")
 
     if isinstance(left, Column) and isinstance(right, Column):
-        validity = left._validity & right._validity
+        validity = left.validity & right.validity
     else:
-        validity = column._validity.slice(0, length)
+        validity = column.validity.slice(0, length)
     left_at, right_at = _reader(left), _reader(right)
-    values = Bitmap.from_bools(
-        validity.get(i) and op(left_at(i), right_at(i)) for i in range(length)
-    )
-    return column._with_storage(values, validity, dtype=Boolean)
+
+    def compare_at(i: int) -> bool:
+        if not validity.get(i):
+            return False
+        a_value, b_value = left_at(i), right_at(i)
+        assert a_value is not None and b_value is not None
+        return op(a_value, b_value)
+
+    values = Bitmap.from_bools(compare_at(i) for i in range(length))
+    return column.with_storage(values, validity, dtype=Boolean)
 
 
 def eq(left: _Operand, right: _Operand) -> Column:

@@ -1,6 +1,6 @@
-from array import array
 from collections.abc import Sequence
 from math import isnan
+from operator import lt
 
 from ..column import Column, _Scalar
 from ..errors import ShapeError
@@ -36,14 +36,14 @@ def _compare_rows(keys: list[_Key], left: int, right: int) -> int:
         elif isinstance(b, float) and isnan(b):
             order = -1
         else:
-            order = -1 if a < b else 1
+            order = -1 if lt(a, b) else 1
         return -order if descending else order
     return 0
 
 
 def _key_values(column: Column) -> Sequence[_Scalar]:
-    if column.null_count == 0 and isinstance(column._values, array):
-        return column._values
+    if column.null_count == 0 and column.dtype.is_numeric:
+        return column.numeric_storage()
     return column.to_list()
 
 

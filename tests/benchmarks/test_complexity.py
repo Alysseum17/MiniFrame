@@ -82,7 +82,7 @@ def test_resident_int64_storage() -> None:
     values = list(range(1000, 101000))
     column = Column(values, mf.Int64)
     packed = sum(
-        sys.getsizeof(x) for x in (column, column._values, column._validity, column._validity._data)
+        sys.getsizeof(x) for x in (column, column.storage, column.validity, column.validity._data)
     )
     boxed = sys.getsizeof(values) + sum(map(sys.getsizeof, values))
     assert column.to_list() == values

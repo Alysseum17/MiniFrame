@@ -71,14 +71,14 @@ def broadcast_scalar(scalar: Scalar, *, height: int) -> Column:
     unit = Column((scalar.value,), scalar.dtype)
     if height == 1:
         return unit
-    values = unit._values
+    values = unit.storage
     if isinstance(values, Bitmap):
         values = Bitmap(height, scalar.value is True)
     elif isinstance(values, array):
         values = values * height
     else:
         return unit.take(repeat(0, height))
-    return unit._with_storage(values, Bitmap(height, scalar.value is not None))
+    return unit.with_storage(values, Bitmap(height, scalar.value is not None))
 
 
 def _as_column(value: Value, height: int, null_dtype: DType | None = None) -> Column:

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from math import isnan
+from operator import lt
 from typing import Literal, cast
 
 from ..column import Column
@@ -83,7 +84,7 @@ def _compare(
         if isinstance(y, float) and isnan(y):
             return -1
         assert x is not None and y is not None
-        return -1 if x < y else 1
+        return -1 if lt(x, y) else 1
     return 0
 
 

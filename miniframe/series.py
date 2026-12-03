@@ -171,10 +171,10 @@ class Series:
     def __neg__(self) -> Self:
         return self._with_column(arithmetic.negate(self._column))
 
-    def __eq__(self, other: Series | Column | _Scalar) -> Self:
+    def __eq__(self, other: Series | Column | _Scalar) -> Self:  # type: ignore[override]
         return self._with_column(compare.eq(self._column, _operand(other)))
 
-    def __ne__(self, other: Series | Column | _Scalar) -> Self:
+    def __ne__(self, other: Series | Column | _Scalar) -> Self:  # type: ignore[override]
         return self._with_column(compare.ne(self._column, _operand(other)))
 
     def __lt__(self, other: Series | Column | _Scalar) -> Self:
@@ -194,7 +194,7 @@ class Series:
             return other._column
         if other is not None and type(other) is not bool:
             raise TypeError("expected a Boolean Series, bool or None")
-        return self._column._with_storage(
+        return self._column.with_storage(
             Bitmap(len(self), other is True), Bitmap(len(self), other is not None), dtype=Boolean
         )
 

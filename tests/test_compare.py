@@ -44,7 +44,6 @@ compatible = [
 
 
 def assert_result(column: Column, expected: list[bool | None]) -> None:
-    column.check_invariants()
     assert column.dtype is Boolean
     assert column.null_count == expected.count(None)
     assert column.to_list() == expected
@@ -101,14 +100,14 @@ def test_numeric_precision_and_ieee(kernel: Kernel, op: Predicate) -> None:
 def test_packed_storage_ownership(size: int) -> None:
     values = [[True, False, None][i % 3] for i in range(size)]
     column = Column(values, Boolean)
-    sources = (column._validity, column._values)
+    sources = (column.validity, column.boolean_storage())
     before = [bitmap.to_bytes() for bitmap in sources]
     for other in (column, True, None):
         result = eq(column, other)
         expected = [oracle(operator.eq, v, v if other is column else other) for v in values]
         assert_result(result, expected)
-        assert result._values._data is not result._validity._data
-        for bitmap in (result._values, result._validity):
+        assert result.boolean_storage()._data is not result.validity._data
+        for bitmap in (result.boolean_storage(), result.validity):
             assert all(bitmap._data is not source._data for source in sources)
     assert [bitmap.to_bytes() for bitmap in sources] == before
 

@@ -63,7 +63,6 @@ def test_keys_must_match_the_height(keys: list[Column], height: int) -> None:
 def test_broadcast_repeats_each_group_value_at_its_rows() -> None:
     partition = partition_of([("b",), ("a",), ("b",)], (String,))
     result = partition.broadcast(Column([-0.0, None], Float64))
-    result.check_invariants()
     assert result.to_list() == [-0.0, None, -0.0]
     assert copysign(1, result.get(0)) == -1
 

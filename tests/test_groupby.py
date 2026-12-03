@@ -68,8 +68,6 @@ def test_all_reductions_and_schema() -> None:
         ("b", 0, None, None, None, 1, 0, 1, None, None, None, None),
         (None, 4, 4.0, 4, 4, 1, 1, 1, None, None, 4, 4),
     ]
-    for name in result.columns:
-        result[name]._column.check_invariants()
 
 
 def test_key_and_operand_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -348,9 +346,6 @@ def test_partition_properties(rows: list[Row], width: int) -> None:
             summary[key] = output[width : width + 4]
         summaries.append(summary)
         assert df.equals(DataFrame(data, schema=schema))
-        for frame in (df, result):
-            for name in frame.columns:
-                frame[name]._column.check_invariants()
     assert summaries[0] == summaries[1]
 
 

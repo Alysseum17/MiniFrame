@@ -86,15 +86,16 @@ class ColumnMachine(RuleBasedStateMachine):
         assert col.null_count == self.model.count(None)
         assert list(map(scalar_bits, col.to_list())) == list(map(scalar_bits, self.model))
         mask = sum(1 << i for i, v in enumerate(self.model) if v is not None)
-        assert col._validity.to_bytes() == mask.to_bytes((len(col) + 7) // 8, "little")
-        col.check_invariants()
+        assert col.validity.to_bytes() == mask.to_bytes((len(col) + 7) // 8, "little")
         if self.dtype is String:
             chunks = [(v or "").encode() for v in self.model]
-            assert col._values.data == b"".join(chunks)
-            assert col._values.offsets.tolist() == list(accumulate(map(len, chunks), initial=0))
+            assert col.string_storage().data == b"".join(chunks)
+            assert col.string_storage().offsets.tolist() == list(
+                accumulate(map(len, chunks), initial=0)
+            )
         if self.dtype is Categorical:
-            dictionary = col._values.dictionary
-            assert col._values.codes.tolist() == [
+            dictionary = col.categorical_storage().dictionary
+            assert col.categorical_storage().codes.tolist() == [
                 0 if v is None else dictionary.index(v) for v in self.model
             ]
         self.previous = (col, physical_snapshot(col))

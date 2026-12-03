@@ -80,7 +80,6 @@ def test_text_aggregates_after_slice(dtype: DType) -> None:
     assert tuple(f(column) for f in EXTREMA) == ("", "🙂")
     assert tuple(f(column) for f in GENERAL) == (4, 6, 4, "🙂", None)
     assert column.to_list() == ["🙂", None, "Київ", "", "🙂", None]
-    column.check_invariants()
 
 
 @pytest.mark.parametrize("special", [inf, -inf, nan])
@@ -195,7 +194,7 @@ def test_nullable_numeric_reductions(
     overflow = dtype is Int64 and not INT64_MIN <= sum(valid) <= INT64_MAX
     for rows in (values, [None, *values, None]):
         column = Column(rows, dtype)
-        snapshot = column._values.tobytes(), column._validity.to_bytes()
+        snapshot = column.numeric_storage().tobytes(), column.validity.to_bytes()
         length = aggregate_len(column)
         assert aggregate_count(column) + column.null_count == length == len(rows)
         assert 0 <= aggregate_n_unique(column) == len(set(rows)) <= length
@@ -218,8 +217,7 @@ def test_nullable_numeric_reductions(
             else:
                 assert result >= 0.0
                 assert isclose(result, reference(valid), rel_tol=TOLERANCE)
-        assert (column._values.tobytes(), column._validity.to_bytes()) == snapshot
-        column.check_invariants()
+        assert (column.numeric_storage().tobytes(), column.validity.to_bytes()) == snapshot
 
 
 @given(st.lists(st.none() | st.floats() | st.just(float("nan"))))

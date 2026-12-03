@@ -1,5 +1,3 @@
-from typing import cast
-
 from ..bitmap import Bitmap
 from ..column import Column
 from ..dtype import Boolean
@@ -11,7 +9,7 @@ def _boolean_buffers(column: Column) -> tuple[Bitmap, Bitmap]:
         raise TypeError(f"expected a Column, got {type(column).__name__}")
     if column.dtype is not Boolean:
         raise SchemaError(f"expected Boolean dtype, got {column.dtype.value}")
-    return cast(Bitmap, column._values), column._validity
+    return column.boolean_storage(), column.validity
 
 
 def and_kleene(left: Column, right: Column) -> Column:
@@ -20,7 +18,7 @@ def and_kleene(left: Column, right: Column) -> Column:
     right_values, right_valid = _boolean_buffers(right)
     values = left_values & right_values
     false = (left_valid & ~left_values) | (right_valid & ~right_values)
-    return left._with_storage(values, values | false)
+    return left.with_storage(values, values | false)
 
 
 def or_kleene(left: Column, right: Column) -> Column:
@@ -29,10 +27,10 @@ def or_kleene(left: Column, right: Column) -> Column:
     right_values, right_valid = _boolean_buffers(right)
     values = left_values | right_values
     validity = values | (left_valid & right_valid)
-    return left._with_storage(values, validity)
+    return left.with_storage(values, validity)
 
 
 def not_kleene(column: Column) -> Column:
     """Invert each known Boolean and preserve nulls."""
     values, validity = _boolean_buffers(column)
-    return column._with_storage(~values & validity, validity.slice(0, len(column)))
+    return column.with_storage(~values & validity, validity.slice(0, len(column)))

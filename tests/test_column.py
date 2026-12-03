@@ -1,4 +1,5 @@
 from array import array
+from collections.abc import Callable, Sequence
 from math import copysign, inf, isnan, nan
 from struct import pack
 
@@ -9,7 +10,7 @@ from hypothesis import strategies as st
 
 from miniframe import Boolean, Categorical, ComputeError, DType, Float64, Int64, SchemaError, String
 from miniframe.bitmap import Bitmap
-from miniframe.column import Column
+from miniframe.column import Column, InvariantViolation
 
 type Scalar = int | float | bool | str | None
 
@@ -22,24 +23,24 @@ EXAMPLES = [
 ]
 
 
-def assert_scalars(actual: list[Scalar], expected: list[Scalar]) -> None:
+def assert_scalars(actual: list[Scalar], expected: Sequence[Scalar]) -> None:
     for a, b in zip(actual, expected, strict=True):
         assert type(a) is type(b)
         if type(b) is float and isnan(b):
-            assert isnan(a)
+            assert isinstance(a, float) and isnan(a)
         else:
             assert a == b
             if type(b) is float and b == 0.0:
+                assert isinstance(a, float)
                 assert copysign(1.0, a) == copysign(1.0, b)
 
 
-def assert_column(column: Column, dtype: DType, expected: list[Scalar]) -> None:
+def assert_column(column: Column, dtype: DType, expected: Sequence[Scalar]) -> None:
     assert column.dtype is dtype
     assert len(column) == len(expected)
     assert column.null_count == expected.count(None)
     assert_scalars(column.to_list(), expected)
     assert_scalars([column.get(i) for i in range(len(expected))], expected)
-    column.check_invariants()
 
 
 @pytest.mark.parametrize(("dtype", "zero", "other"), EXAMPLES)
@@ -56,9 +57,9 @@ def test_int64_boundaries_and_numeric_storage() -> None:
     values = [minimum, None, maximum, 0]
     column = Column.from_list(values, Int64)
     assert_column(column, Int64, values)
-    assert isinstance(column._values, array)
-    assert column._values.typecode == "q"
-    assert column._values.tobytes() == pack("<4q", minimum, 0, maximum, 0)
+    assert isinstance(column.storage, array)
+    assert column.storage.typecode == "q"
+    assert column.numeric_storage().tobytes() == pack("<4q", minimum, 0, maximum, 0)
     assert_column(column.slice(1, 2), Int64, [None, maximum])
     assert_column(column.take(iter([2, 0, 2, 1])), Int64, [maximum, minimum, maximum, None])
 
@@ -73,9 +74,9 @@ def test_float64_special_values_and_numeric_storage() -> None:
     values = [nan, None, inf, -inf, -0.0, 0.0]
     column = Column.from_list(values, Float64)
     assert_column(column, Float64, values)
-    assert isinstance(column._values, array)
-    assert column._values.typecode == "d"
-    assert column._values.tobytes() == pack("<6d", nan, 0.0, inf, -inf, -0.0, 0.0)
+    assert isinstance(column.storage, array)
+    assert column.storage.typecode == "d"
+    assert column.numeric_storage().tobytes() == pack("<6d", nan, 0.0, inf, -inf, -0.0, 0.0)
     assert_column(column.slice(1, 4), Float64, [None, inf, -inf, -0.0])
     assert_column(column.take([4, 0, 1, 4]), Float64, [-0.0, nan, None, -0.0])
 
@@ -84,9 +85,9 @@ def test_boolean_value_and_validity_layout() -> None:
     values = [True, None, False, None, False, False, None, True, True, None]
     column = Column.from_list(values, Boolean)
     assert_column(column, Boolean, values)
-    assert isinstance(column._values, Bitmap)
-    assert column._values.to_bytes() == b"\x81\x01"
-    assert column._validity.to_bytes() == b"\xb5\x01"
+    assert isinstance(column.storage, Bitmap)
+    assert column.storage.to_bytes() == b"\x81\x01"
+    assert column.validity.to_bytes() == b"\xb5\x01"
     assert_column(column.slice(2, 7), Boolean, values[2:9])
     assert_column(column.take([8, 1, 0, 2, 8]), Boolean, [True, None, True, False, True])
 
@@ -94,18 +95,18 @@ def test_boolean_value_and_validity_layout() -> None:
 def test_string_byte_ranges_and_ownership() -> None:
     values = [None, "Київ", "", None, "🙂\0", "Київ"]
     column = Column.from_list(values, String)
-    assert column._values.offsets == array("i", [0, 0, 8, 8, 8, 13, 21])
-    assert column._values.data == "Київ🙂\0Київ".encode()
-    assert column._validity.to_bytes() == b"\x36"
+    assert column.string_storage().offsets == array("i", [0, 0, 8, 8, 8, 13, 21])
+    assert column.string_storage().data == "Київ🙂\0Київ".encode()
+    assert column.validity.to_bytes() == b"\x36"
 
     sliced = column.slice(2, 3)
     gathered = column.take(iter([4, 1, 4, 3, 2]))
-    assert sliced._values.offsets == array("i", [0, 0, 0, 5])
-    assert sliced._values.data == "🙂\0".encode()
-    assert gathered._values.offsets == array("i", [0, 5, 13, 18, 18, 18])
-    assert gathered._values.data == "🙂\0Київ🙂\0".encode()
-    column._values.offsets[4] = 0
-    column._values.data[:] = b""
+    assert sliced.string_storage().offsets == array("i", [0, 0, 0, 5])
+    assert sliced.string_storage().data == "🙂\0".encode()
+    assert gathered.string_storage().offsets == array("i", [0, 5, 13, 18, 18, 18])
+    assert gathered.string_storage().data == "🙂\0Київ🙂\0".encode()
+    column.string_storage().offsets[4] = 0
+    column.string_storage().data[:] = b""
     assert_column(sliced, String, ["", None, "🙂\0"])
     assert_column(gathered, String, ["🙂\0", "Київ", "🙂\0", None, ""])
 
@@ -114,18 +115,22 @@ def test_categorical_dictionary_codes_and_ownership() -> None:
     values = ["🙂", "Київ", "🙂", None, "", "Київ"]
     column = Column.from_list(iter(values), Categorical)
     arrow = pa.array(values, type=pa.string()).dictionary_encode()
-    assert column._values.dictionary == tuple(arrow.dictionary.to_pylist()) == ("🙂", "Київ", "")
     assert (
-        column._values.codes.tolist()
+        column.categorical_storage().dictionary
+        == tuple(arrow.dictionary.to_pylist())
+        == ("🙂", "Київ", "")
+    )
+    assert (
+        column.categorical_storage().codes.tolist()
         == arrow.indices.fill_null(0).to_pylist()
         == [0, 1, 0, 0, 2, 1]
     )
 
     sliced = column.slice(3, 3)
     gathered = column.take(iter([4, 3, 4, 1]))
-    assert sliced._values.codes == array("i", [0, 2, 1])
-    assert gathered._values.codes == array("i", [2, 0, 2, 1])
-    column._values.codes[4] = 0
+    assert sliced.categorical_storage().codes == array("i", [0, 2, 1])
+    assert gathered.categorical_storage().codes == array("i", [2, 0, 2, 1])
+    column.categorical_storage().codes[4] = 0
     assert_column(sliced, Categorical, [None, "", "Київ"])
     assert_column(gathered, Categorical, ["", None, "", "Київ"])
 
@@ -133,8 +138,8 @@ def test_categorical_dictionary_codes_and_ownership() -> None:
 @pytest.mark.parametrize("length", [0, 5])
 def test_all_null_categorical_storage(length: int) -> None:
     column = Column.from_list([None] * length, Categorical)
-    assert column._values.dictionary == ()
-    assert column._values.codes == array("i", [0] * length)
+    assert column.categorical_storage().dictionary == ()
+    assert column.categorical_storage().codes == array("i", [0] * length)
     assert_column(column.slice(0, length), Categorical, [None] * length)
 
 
@@ -272,15 +277,14 @@ def test_column_owns_its_buffers(dtype: DType, zero: Scalar, other: Scalar) -> N
 
     source[:] = [None]
     assert len({id(result) for result in sources_and_results}) == 3
-    assert len({id(result._values) for result in sources_and_results}) == 3
-    assert len({id(result._validity) for result in sources_and_results}) == 3
+    assert len({id(result.storage) for result in sources_and_results}) == 3
+    assert len({id(result.validity) for result in sources_and_results}) == 3
     for result in sources_and_results:
         snapshot = result.to_list()
         snapshot[:] = [None]
-        with pytest.raises(AttributeError):
-            result.dtype = String
-        with pytest.raises(AttributeError):
-            result.null_count = 0
+        for field in ("dtype", "null_count", "storage", "validity"):
+            with pytest.raises(AttributeError):
+                setattr(result, field, None)
         assert_column(result, dtype, [other, None, zero])
 
 
@@ -307,7 +311,7 @@ def test_invariants_detect_corrupt_metadata_and_storage(
 ) -> None:
     column = Column.from_list([None], dtype)
     setattr(column, field, storage)
-    with pytest.raises(AssertionError, match=f"^{message}$"):
+    with pytest.raises(InvariantViolation, match=f"^{message}$"):
         column.check_invariants()
 
 
@@ -319,7 +323,7 @@ def test_invariants_detect_corrupt_metadata_and_storage(
 def test_invariants_detect_corrupt_bitmap_bytes(field: str, packed: bytes, message: str) -> None:
     column = Column.from_list([None], Boolean)
     getattr(column, field)._data[:] = packed
-    with pytest.raises(AssertionError, match=f"^{message}$"):
+    with pytest.raises(InvariantViolation, match=f"^{message}$"):
         column.check_invariants()
 
 
@@ -367,12 +371,12 @@ def test_text_storage_invariants(
     dtype: DType, field: str, replacement: object, message: str
 ) -> None:
     column = Column.from_list(["a", None, "b"], dtype)
-    setattr(column._values, field, replacement)
-    with pytest.raises(AssertionError, match=f"^{message}$"):
+    setattr(column.storage, field, replacement)
+    with pytest.raises(InvariantViolation, match=f"^{message}$"):
         column.check_invariants()
 
 
-SCALARS = {
+SCALARS: dict[DType, st.SearchStrategy[Scalar]] = {
     Int64: st.integers(-(2**63), 2**63 - 1),
     Float64: st.floats(width=64),
     Boolean: st.booleans(),
@@ -399,11 +403,11 @@ def assert_arrow_layout(column: Column, values: list[Scalar]) -> None:
     expected = bytearray(packed.slice(0, size).to_pybytes())
     if len(values) % 8:
         expected[-1] &= (1 << (len(values) % 8)) - 1
-    assert column._validity.to_bytes() == expected
+    assert column.validity.to_bytes() == expected
     if column.dtype is String:
         _, offsets, data = arrow.buffers()
-        assert column._values.offsets.tobytes() == offsets.to_pybytes()
-        assert column._values.data == data.to_pybytes()
+        assert column.string_storage().offsets.tobytes() == offsets.to_pybytes()
+        assert column.string_storage().data == data.to_pybytes()
 
 
 @pytest.mark.parametrize("dtype", tuple(DType))
@@ -439,3 +443,34 @@ def test_roundtrip_and_transformations_against_list_and_arrow(
     assert_column(permuted.take(inverse), dtype, values)
     assert_column(column, dtype, values)
     assert_arrow_layout(column, values)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "accessor"),
+    [
+        pytest.param(Int64, Column.int64_storage, id="int64"),
+        pytest.param(Float64, Column.float64_storage, id="float64"),
+        pytest.param(Boolean, Column.boolean_storage, id="boolean"),
+        pytest.param(String, Column.string_storage, id="string"),
+        pytest.param(Categorical, Column.categorical_storage, id="categorical"),
+    ],
+)
+@pytest.mark.parametrize("values", [[], [None]], ids=["empty", "nullable"])
+def test_storage_accessor_requires_matching_dtype(
+    dtype: DType, accessor: Callable[[Column], object], values: list[None]
+) -> None:
+    for candidate in DType:
+        column = Column(values, candidate)
+        if candidate is dtype:
+            assert accessor(column) is column.storage
+        else:
+            with pytest.raises(InvariantViolation):
+                accessor(column)
+
+
+def test_debug_construction_rejects_malformed_buffers(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(InvariantViolation, match="^incorrect array typecode$"):
+        Column.from_storage(Float64, array("q"), Bitmap(0))
+    monkeypatch.setattr(Bitmap, "from_bools", lambda values: Bitmap(0))
+    with pytest.raises(InvariantViolation, match="^value length differs from column length$"):
+        Column([1], Int64)

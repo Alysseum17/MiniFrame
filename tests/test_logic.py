@@ -30,7 +30,6 @@ def scalar_or(left: NullableBool, right: NullableBool) -> NullableBool:
 
 
 def assert_result(result: Column, expected: list[NullableBool]) -> None:
-    result.check_invariants()
     assert result.dtype is Boolean
     assert len(result) == len(expected)
     assert result.null_count == expected.count(None)
@@ -72,7 +71,7 @@ def test_packed_boundaries_and_buffer_ownership(length: int) -> None:
     a = ([True, None, False] * ((length + 2) // 3))[:length]
     b = ([None, False, True, True] * ((length + 3) // 4))[:length]
     left, right = Column(a, Boolean), Column(b, Boolean)
-    sources = (left._values, left._validity, right._values, right._validity)
+    sources = (left.boolean_storage(), left.validity, right.boolean_storage(), right.validity)
     snapshots = [buffer.to_bytes() for buffer in sources]
     results = (
         (and_kleene(left, right), [scalar_and(x, y) for x, y in zip(a, b, strict=True)]),
@@ -81,8 +80,8 @@ def test_packed_boundaries_and_buffer_ownership(length: int) -> None:
     )
     for result, expected in results:
         assert_result(result, expected)
-        assert result._values._data is not result._validity._data
-        for buffer in (result._values, result._validity):
+        assert result.boolean_storage()._data is not result.validity._data
+        for buffer in (result.boolean_storage(), result.validity):
             assert all(buffer._data is not source._data for source in sources)
     assert [buffer.to_bytes() for buffer in sources] == snapshots
     assert_result(left, a)
@@ -141,7 +140,6 @@ def test_kleene_laws(rows: list[tuple[NullableBool, NullableBool, NullableBool]]
     a, b, c = (Column((row[i] for row in rows), Boolean) for i in range(3))
 
     def checked(result: Column) -> Column:
-        result.check_invariants()
         assert result.dtype is Boolean
         assert len(result) == len(rows)
         return result

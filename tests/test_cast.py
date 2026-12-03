@@ -37,19 +37,19 @@ conversions = {
 
 
 def buffers(column: Column) -> tuple[bytearray | array, ...]:
-    values = column._values
-    validity = column._validity._data
+    values = column.storage
+    validity = column.validity._data
     if isinstance(values, Bitmap):
         return validity, values._data
     if isinstance(values, array):
         return validity, values
     if column.dtype is String:
-        return validity, values.offsets, values.data
-    return validity, values.codes
+        text = column.string_storage()
+        return validity, text.offsets, text.data
+    return validity, column.categorical_storage().codes
 
 
 def assert_result(column: Column, dtype: DType, expected: list[Scalar]) -> None:
-    column.check_invariants()
     assert column.dtype is dtype
     assert column.null_count == expected.count(None)
     assert len(column) == len(expected)
@@ -86,7 +86,7 @@ def test_float_identity_and_numeric_limits() -> None:
     source = Column(values, Float64)
     copy = cast_column(source, Float64)
     assert_result(copy, Float64, values)
-    assert bytes(copy._values) == bytes(source._values)
+    assert bytes(copy.float64_storage()) == bytes(source.float64_storage())
     exact = [INT64_MIN, 2**53 - 1, 2**53, 2**53 + 2, INT64_MAX - 1023]
     floats = cast_column(Column(exact, Int64), Float64)
     assert_result(floats, Float64, list(map(float, exact)))
@@ -141,8 +141,8 @@ def test_text_dictionary_order_and_utf8() -> None:
     values = [None, "🍋", "", "Київ", "🍋", "", None]
     encoded = cast_column(Column(values, String), Categorical)
     assert_result(encoded, Categorical, values)
-    assert encoded._values.dictionary == ("🍋", "", "Київ")
-    assert list(encoded._values.codes) == [0, 0, 1, 2, 0, 1, 0]
+    assert encoded.categorical_storage().dictionary == ("🍋", "", "Київ")
+    assert list(encoded.categorical_storage().codes) == [0, 0, 1, 2, 0, 1, 0]
     assert_result(cast_column(encoded, String), String, values)
     with pytest.raises(ComputeError):
         cast_column(Column(["\ud800"], Categorical), String)
@@ -176,7 +176,7 @@ def test_dictionary_roundtrip(values: list[str | None]) -> None:
     assert_result(encoded, Categorical, values)
     assert_result(cast_column(encoded, String), String, values)
     expected = pa.array(values, type=pa.string()).dictionary_encode()
-    assert list(encoded._values.dictionary) == expected.dictionary.to_pylist()
+    assert list(encoded.categorical_storage().dictionary) == expected.dictionary.to_pylist()
 
 
 @given(st.lists(st.floats(allow_nan=False, allow_infinity=False) | st.none(), max_size=40))

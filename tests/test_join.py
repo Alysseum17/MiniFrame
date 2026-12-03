@@ -58,7 +58,6 @@ def check_invariants(result: DataFrame) -> None:
     for name in result.columns:
         column = result[name]._column
         assert len(column) == result.height
-        column.check_invariants()
 
 
 @pytest.mark.parametrize(

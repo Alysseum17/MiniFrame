@@ -39,7 +39,6 @@ def assert_series(series: Series, dtype: DType, expected: list[Scalar], name: st
             assert actual.hex() == wanted.hex()
         else:
             assert actual == wanted
-    series._column.check_invariants()
 
 
 @pytest.mark.parametrize(("dtype", "value"), SAMPLES)
@@ -49,8 +48,8 @@ def test_construction_fill_and_copy(dtype: DType, value: Scalar) -> None:
         assert_series(source, dtype, values)
         for result in (source.slice(0, len(source)), source.cast(dtype), source.fill_null(None)):
             assert_series(result, dtype, values)
-            assert result._column._values is not source._column._values
-            assert result._column._validity._data is not source._column._validity._data
+            assert result._column.storage is not source._column.storage
+            assert result._column.validity._data is not source._column.validity._data
         assert_series(source.fill_null(value), dtype, [value] * len(values))
         assert_series(source, dtype, values)
 
@@ -126,8 +125,8 @@ def test_arithmetic_operands(op: Callable) -> None:
     ):
         result = op(a, b)
         assert_series(result, Float64 if op is operator.truediv else Int64, expected)
-        assert result._column._values is not source._column._values
-        assert result._column._validity._data is not source._column._validity._data
+        assert result._column.storage is not source._column.storage
+        assert result._column.validity._data is not source._column.validity._data
     assert_series(source, Int64, [6, None, 4])
     assert_series(right, Float64, [2.5, 8.0, None], "y")
 
@@ -235,11 +234,10 @@ def test_cast_and_packed_null_masks() -> None:
     with pytest.raises(SchemaError):
         source.cast("String")
     for mask, packed in ((source.is_null(), b"\x65\x01"), (source.is_not_null(), b"\x9a\x02")):
-        assert mask._column._values.to_bytes() == packed
-        assert mask._column._validity.to_bytes() == b"\xff\x03"
-        assert mask._column._values._data is not source._column._validity._data
-        assert mask._column._validity._data is not source._column._validity._data
-        mask._column.check_invariants()
+        assert mask._column.boolean_storage().to_bytes() == packed
+        assert mask._column.validity.to_bytes() == b"\xff\x03"
+        assert mask._column.boolean_storage()._data is not source._column.validity._data
+        assert mask._column.validity._data is not source._column.validity._data
 
 
 @pytest.mark.parametrize(
@@ -401,8 +399,8 @@ def test_series_sort_owns_result(dtype: DType, low: Scalar, high: Scalar) -> Non
         (source.sort(descending=True, nulls_last=True), [high, high, low, None]),
     ):
         assert_series(result, dtype, expected, "key")
-        assert result._column._values is not source._column._values
-        assert result._column._validity._data is not source._column._validity._data
+        assert result._column.storage is not source._column.storage
+        assert result._column.validity._data is not source._column.validity._data
     assert_series(source, dtype, values, "key")
 
 

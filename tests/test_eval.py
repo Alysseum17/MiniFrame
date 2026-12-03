@@ -32,7 +32,6 @@ from miniframe.kernels import arithmetic, compare, logic
 
 def assert_column(result: Value, dtype: DType, values: list[_Scalar]) -> None:
     assert isinstance(result, Column)
-    result.check_invariants()
     assert result.dtype is dtype
     assert len(result) == len(values)
     assert result.null_count == values.count(None)

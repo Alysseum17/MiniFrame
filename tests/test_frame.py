@@ -312,7 +312,6 @@ def test_row_operations_against_python(
         for name in names:
             column = frame[name]._column
             assert len(column) == frame.height
-            column.check_invariants()
     expr = col("id") * 2 + 1
     reference = evaluate_expr(expr, {"id": Column(range(len(rows)), Int64)}, height=len(rows))
     assert df.select(expr)["id"].to_list() == reference.to_list()
@@ -511,7 +510,6 @@ def test_constructors_accept_text_cells(
     assert result.dtype is (String if dtype is None else dtype)
     assert result.to_list() == original
     assert values == original
-    result._column.check_invariants()
 
 
 @CONSTRUCTORS

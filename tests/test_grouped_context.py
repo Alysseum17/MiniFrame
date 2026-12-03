@@ -61,13 +61,11 @@ def snapshot(df: DataFrame) -> list[tuple]:
 
 def reduced(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[_Scalar]:
     result = df.group_by(*keys or ("k",)).agg(expr.alias("out"))["out"]
-    result._column.check_invariants()
     return result.to_list()
 
 
 def spread(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[_Scalar]:
     result = df.select(expr.over(*keys or ("k",)).alias("out"))["out"]
-    result._column.check_invariants()
     return result.to_list()
 
 
@@ -277,8 +275,6 @@ def test_empty_frames_keep_the_output_schema(expr: Expr, dtype: DType) -> None:
     windowed = df.select(expr.over("k"))
     assert windowed.schema == {"out": dtype}
     assert windowed.shape == (0, 1)
-    for column in (result["out"], windowed["out"]):
-        column._column.check_invariants()
 
 
 def test_zero_row_validation_is_skipped_when_groups_exist() -> None:
@@ -696,8 +692,6 @@ def test_evaluation_contexts_agree(local: bool, data: st.DataObject) -> None:
     assert [observed(value) for value in windowed["out"].to_list()] == [
         by_row[i] for i in range(df.height)
     ]
-    for column in (result["out"], windowed["out"]):
-        column._column.check_invariants()
     assert snapshot(df) == before
 
 
@@ -718,8 +712,6 @@ def test_fast_and_general_paths_agree(case: Case) -> None:
     fast, general = paths
     assert fast.dtype is general.dtype
     assert list(map(observed, fast.to_list())) == list(map(observed, general.to_list()))
-    for column in paths:
-        column.check_invariants()
 
 
 def test_row_local_operands_never_gather_groups(monkeypatch: pytest.MonkeyPatch) -> None:

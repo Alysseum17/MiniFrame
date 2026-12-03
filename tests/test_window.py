@@ -53,7 +53,6 @@ def check(df: DataFrame, expr: Expr, dtype: DType, expected: list[_Scalar]) -> N
     assert result.shape == (df.height, 1)
     series = result[result.columns[0]]
     assert series.dtype is dtype
-    series._column.check_invariants()
     same(series.to_list(), expected)
 
 
@@ -420,7 +419,6 @@ def test_polars_differential() -> None:
     for expr, ref in pairs:
         result = df.select(expr)
         assert result["x"].to_list() == oracle.select(ref).to_series().to_list()
-        result["x"]._column.check_invariants()
 
 
 def test_large_windows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -444,7 +442,6 @@ def test_large_windows(monkeypatch: pytest.MonkeyPatch) -> None:
         assert reads <= 5 * length
         for i in (1, size - 1, size, length - 1):
             assert result[i] == reference(values[max(0, i - size + 1) : i + 1], op, 1)
-        result._column.check_invariants()
     grouped = df.select(x.sum().over("k"))["x"]
     ranked = df.select(x.rank("dense"))["x"]
     prefix = df.select(x.cum_sum())["x"]
@@ -458,8 +455,6 @@ def test_large_windows(monkeypatch: pytest.MonkeyPatch) -> None:
         else:
             assert ranked[i] == distinct.index(values[i]) + 1
             assert prefix[i] == sum(v for v in values[: i + 1] if v is not None)
-    for series in (grouped, ranked, prefix):
-        series._column.check_invariants()
 
 
 @pytest.mark.parametrize(

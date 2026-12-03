@@ -76,10 +76,10 @@ class Expr:
     def __neg__(self) -> Expr:
         return _Unary("neg", self)
 
-    def __eq__(self, other: _Operand) -> Expr:
+    def __eq__(self, other: _Operand) -> Expr:  # type: ignore[override]
         return _Binary("eq", self, _as_expr(other))
 
-    def __ne__(self, other: _Operand) -> Expr:
+    def __ne__(self, other: _Operand) -> Expr:  # type: ignore[override]
         return _Binary("ne", self, _as_expr(other))
 
     def __lt__(self, other: _Operand) -> Expr:

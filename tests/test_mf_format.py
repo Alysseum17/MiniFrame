@@ -15,6 +15,7 @@ from hypothesis import strategies as st
 from strategies import frames
 
 import miniframe as mf
+from miniframe.column import Column, InvariantViolation
 from miniframe.io import mf_format
 
 GOLDEN = bytes.fromhex(
@@ -39,7 +40,11 @@ def wire(rows: int, columns: list[WireColumn]) -> bytes:
     for slot, buffer in slots:
         pack_into("<QQI", header, slot, len(header) + 4 + len(payload), len(buffer), crc32(buffer))
         payload.extend(buffer)
-    return header + pack("<I", crc32(header)) + payload + b"MF1\0"
+    return bytes(header) + pack("<I", crc32(header)) + payload + b"MF1\0"
+
+
+def corrupt_null_placeholder(column: Column) -> None:
+    column.int64_storage()[1] = 2
 
 
 def rejected(path: Path, data: bytes | bytearray, message: str | None = None) -> None:
@@ -57,8 +62,6 @@ def assert_same(restored: mf.DataFrame, original: mf.DataFrame) -> None:
     assert restored.columns == original.columns
     for name in original.columns:
         actual, expected = restored[name], original[name]
-        actual._column.check_invariants()
-        expected._column.check_invariants()
         assert actual._column is not expected._column
         assert actual.null_count == expected.null_count
         if actual.dtype is mf.Float64:
@@ -70,8 +73,14 @@ def assert_same(restored: mf.DataFrame, original: mf.DataFrame) -> None:
         else:
             assert actual.to_list() == expected.to_list()
         if actual.dtype is mf.Categorical:
-            assert actual._column._values.codes == expected._column._values.codes
-            assert actual._column._values.dictionary == expected._column._values.dictionary
+            assert (
+                actual._column.categorical_storage().codes
+                == expected._column.categorical_storage().codes
+            )
+            assert (
+                actual._column.categorical_storage().dictionary
+                == expected._column.categorical_storage().dictionary
+            )
 
 
 def test_golden_nullable_boolean(tmp_path: Path) -> None:
@@ -173,8 +182,8 @@ def test_sliced_category_dictionaries_stay_independent(tmp_path: Path) -> None:
         mf.write_mf(original, path)
         restored = mf.read_mf(path)
         assert_same(restored, original)
-        assert restored["left"]._column._values.dictionary == ("unused", "x", "y")
-        assert restored["right"]._column._values.dictionary == ("y", "x")
+        assert restored["left"]._column.categorical_storage().dictionary == ("unused", "x", "y")
+        assert restored["right"]._column.categorical_storage().dictionary == ("y", "x")
 
 
 def test_every_prefix_and_byte_replacement(tmp_path: Path) -> None:
@@ -190,11 +199,11 @@ def test_every_prefix_and_byte_replacement(tmp_path: Path) -> None:
                 rejected(path, sample)
 
 
-def changed_header(offset: int, replacement: bytes) -> bytearray:
+def changed_header(offset: int, replacement: bytes) -> bytes:
     sample = bytearray(GOLDEN)
     sample[offset : offset + len(replacement)] = replacement
     pack_into("<I", sample, 59, crc32(sample[:59]))
-    return sample
+    return bytes(sample)
 
 
 @pytest.mark.parametrize(
@@ -232,8 +241,8 @@ def test_checksums_footer_and_extra_bytes(tmp_path: Path) -> None:
         sample = bytearray(GOLDEN)
         sample[offset] ^= 1
         rejected(path, sample, message)
-    for sample in [GOLDEN + b"!", GOLDEN[:-4] + b"!" + GOLDEN[-4:]]:
-        rejected(path, sample, "Unexpected MF1 payload size")
+    for extended in [GOLDEN + b"!", GOLDEN[:-4] + b"!" + GOLDEN[-4:]]:
+        rejected(path, extended, "Unexpected MF1 payload size")
     empty = bytearray(wire(0, [(b"i", 1, 0, [b""])]))
     pack_into("<I", empty, 35, 1)
     pack_into("<I", empty, 39, crc32(empty[:39]))
@@ -421,9 +430,10 @@ def test_failed_writes_preserve_destination(
     path = tmp_path / "dest"
     path.write_bytes(GOLDEN)
     invalid = mf.DataFrame({"x": [1, None]})
-    invalid["x"]._column._values[1] = 2
+    corrupt_null_placeholder(invalid["x"]._column)
     with pytest.raises(mf.SchemaError) as exc:
         mf.write_mf(invalid, path)
+    assert isinstance(exc.value.__cause__, InvariantViolation)
     assert str(exc.value) == "Column 'x': nonzero value at a null position"
     with pytest.raises(mf.SchemaError):
         mf.write_mf(mf.DataFrame._from_columns(invalid._columns, 3), path)
@@ -544,8 +554,6 @@ def test_arbitrary_bytes_and_checksum_valid_payloads(tmp_path: Path) -> None:
                 df = mf.read_mf(path)
             except mf.CorruptedFileError:
                 continue
-            for name in df.columns:
-                df[name]._column.check_invariants()
             mf.write_mf(df, path)
             assert path.read_bytes() == sample
 
@@ -687,6 +695,7 @@ def test_failed_replacement_is_undone_and_can_be_retried(
 
     def fail(first: object, second: object) -> None:
         if operation == "fchmod":
+            assert isinstance(first, int)
             descriptors.append(first)
         raise PermissionError("simulated filesystem failure")
 
@@ -782,3 +791,67 @@ def test_platform_without_posix_permissions_skips_them(
     mf.write_mf(NEW, path)
     assert_same(mf.read_mf(path), NEW)
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("operation", ["read", "write"])
+def test_unexpected_validation_assertion_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    path = tmp_path / "valid.mf"
+    path.write_bytes(GOLDEN)
+    frame = mf.read_mf(path)
+    defect = AssertionError("unexpected validation defect")
+
+    def fail_validation(self: Column) -> None:
+        raise defect
+
+    monkeypatch.setattr(Column, "check_invariants", fail_validation)
+    with pytest.raises(AssertionError) as error:
+        if operation == "read":
+            mf.read_mf(path)
+        else:
+            mf.write_mf(frame, path)
+    assert error.value is defect
+    assert path.read_bytes() == GOLDEN
+
+
+@pytest.mark.parametrize("debug", [True, False], ids=["debug", "production"])
+def test_reader_translates_physical_invariant_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, debug: bool
+) -> None:
+    monkeypatch.setattr("miniframe.column.DEBUG_INVARIANTS", debug)
+    path = tmp_path / "invalid.mf"
+    path.write_bytes(wire(2, [(b"x", 1, 1, [bytes([1]), pack("<2q", 5, -1)])]))
+    with pytest.raises(mf.CorruptedFileError) as failure:
+        mf.read_mf(path)
+    assert str(failure.value) == "Column 'x': nonzero value at a null position"
+    assert isinstance(failure.value.__cause__, InvariantViolation)
+
+
+def test_construction_checks_cover_computation_and_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked: list[Column] = []
+    validate = Column.check_invariants
+
+    def record(column: Column) -> None:
+        validate(column)
+        checked.append(column)
+
+    monkeypatch.setattr(Column, "check_invariants", record)
+    frame = mf.DataFrame({"k": ["a", "a", "b"], "x": [1, None, 3]})
+    result = frame.select(
+        mf.lit(4).alias("scalar"),
+        (mf.col("x") + 1).alias("plus"),
+        (mf.col("x") > 1).alias("above"),
+        mf.col("x").sum().over("k").alias("group"),
+    )
+    assert list(result.rows()) == [(4, 2, False, 1), (4, None, None, 1), (4, 4, True, 3)]
+    for column in (*frame._columns.values(), *result._columns.values()):
+        assert checked.count(column) == 1
+    path = tmp_path / "verified.mf"
+    mf.write_mf(result, path)
+    checked.clear()
+    restored = mf.read_mf(path)
+    assert restored.equals(result)
+    assert checked == list(restored._columns.values())

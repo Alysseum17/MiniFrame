@@ -11,7 +11,7 @@ from miniframe import Boolean, DType, Expr, Float64, Int64, col, lit
 from miniframe.column import Column, _Scalar
 
 TEXT = st.text(max_size=16) | st.sampled_from(["", "é", "猫", 'q,u"o\nte'])
-SCALARS = {
+SCALARS: dict[DType, st.SearchStrategy[_Scalar]] = {
     mf.Int64: st.integers(-(2**63), 2**63 - 1) | st.sampled_from([-(2**63), 2**63 - 1]),
     mf.Float64: st.floats(width=64)
     | st.sampled_from([-0.0, 0.0, float("inf"), float("-inf"), float("nan")]),
@@ -40,7 +40,7 @@ def tree_cases(draw: st.DrawFn, dtype: DType, numeric: DType, depth: int) -> Tre
             name = "flag" if dtype is Boolean else draw(st.sampled_from(["a", "b"]))
             return TreeCase(col(name), pl.col(name), operator.itemgetter(name), True)
         values = st.booleans() if dtype is Boolean else st.integers(-4, 4)
-        literal = draw(st.none() | values)
+        literal: int | float | None = draw(st.none() | values)
         if dtype is Float64 and literal is not None:
             literal = float(literal) / 2
         return TreeCase(
@@ -123,16 +123,18 @@ def join_tables(
 
 
 def physical_snapshot(column: Column) -> tuple:
-    storage = column._values
+    buffers: tuple[bytes | tuple[str, ...], ...]
     if column.dtype is mf.Categorical:
-        buffers = (storage.codes.tobytes(), storage.dictionary)
+        categories = column.categorical_storage()
+        buffers = (categories.codes.tobytes(), categories.dictionary)
     elif column.dtype is mf.String:
-        buffers = (storage.offsets.tobytes(), bytes(storage.data))
+        text = column.string_storage()
+        buffers = (text.offsets.tobytes(), bytes(text.data))
     elif column.dtype is mf.Boolean:
-        buffers = (storage.to_bytes(),)
+        buffers = (column.boolean_storage().to_bytes(),)
     else:
-        buffers = (storage.tobytes(),)
-    return column.dtype, len(column), column.null_count, column._validity.to_bytes(), buffers
+        buffers = (column.numeric_storage().tobytes(),)
+    return column.dtype, len(column), column.null_count, column.validity.to_bytes(), buffers
 
 
 def scalar_bits(value: _Scalar) -> object:
