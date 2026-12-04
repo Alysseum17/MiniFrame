@@ -1,6 +1,6 @@
 # MiniFrame Stage 1 quality audit
 
-**Stage 1 engineering milestone reached. Strict design-document MVP incomplete.** The working engine contains 2,573 conventional Python code lines. The stricter exclusions give a conservative estimate of about 1,450 algorithmic lines. Branch coverage exceeds 90%. The full mutation gate, CSV API and 3,000-line algorithmic threshold remain open.
+**Stage 1 engineering milestone reached. Strict design-document MVP incomplete.** The working engine contains 2,573 conventional Python code lines. The stricter exclusions give a conservative estimate of about 1,450 algorithmic lines. Branch coverage exceeds 90%. The full mutation gate, CSV API and 3,000-line algorithmic threshold remain open. Patch 21 later executed the full configured mutation population. See [Patch 21 full mutation campaigns](#patch-21-full-mutation-campaigns).
 
 ## Engine and tests
 
@@ -137,9 +137,120 @@ uv run mutmut run --max-children 3 'miniframe.bitmap.*_position__mutmut_*' \
 uv run mutmut results
 ```
 
-The measured runs used disposable source copies with pytest selection narrowed to test_logic, test_compare and test_bitmap for the first batch, and test_bitmap, test_sort, test_join, test_groupby, test_window and test_mf_format for the second. The fifteen timeout retries selected the invalid-index, stable null-placement, IEEE ties, multi-key flags, trailing-window, signed-zero extrema and expiring-text extrema tests. The final configuration uses forkserver with no pre-fork test collection. Only the mutation runner omits the exhaustive byte-replacement sweep. The initial extended run reported 0.12 mutants per second. For the full gate run `HYPOTHESIS_PROFILE=mutation uv run mutmut run --max-children 3` without name filters, then inspect survivors with `uv run mutmut show MUTANT_NAME`.
+The measured runs used disposable source copies with pytest selection narrowed to test_logic, test_compare and test_bitmap for the first batch, and test_bitmap, test_sort, test_join, test_groupby, test_window and test_mf_format for the second. The fifteen timeout retries selected the invalid-index, stable null-placement, IEEE ties, multi-key flags, trailing-window, signed-zero extrema and expiring-text extrema tests. The final configuration uses forkserver with no pre-fork test collection. At the time of this Stage 1 run the mutation runner omitted the exhaustive byte-replacement sweep. Patch 21 confirmed that it now runs under mutmut. The initial extended run reported 0.12 mutants per second. For the full gate run `HYPOTHESIS_PROFILE=mutation uv run mutmut run --max-children 3` without name filters, then inspect survivors with `uv run mutmut show MUTANT_NAME`.
 
-All eleven applicable design faults were killed by their paired control/changed-source experiments. Scenario 12 is **N/A — LazyFrame not implemented**. The fault definitions, pytest nodes and observed failures are recorded separately. [Injected-bug evidence](injected-bugs.md)
+All eleven design faults applicable at Stage 1 were killed by their paired control/changed-source experiments. Scenario 12 was not applicable then because LazyFrame did not exist yet. It was detected after LazyFrame was implemented and again in Patch 21 against the current optimizer. The fault definitions, pytest nodes and observed failures are recorded separately. [Injected-bug evidence](injected-bugs.md)
+
+### Patch 21 full mutation campaigns
+
+The Stage 1 run above measured 292 selected mutants. Patch 21 executed every generated mutant of the nine configured modules (Campaign A) and of eight further modules (Campaign B). Both ran on `ccc3d25`, before the Patch 21 test changes, with mutmut 3.8.1, CPython 3.14.10, forkserver isolation, `HYPOTHESIS_PROFILE=mutation` (30 examples, derandomized, no deadline) and the repository configuration plus `also_copy = ["docs"]`. That line is needed because `test_deviation_registry_ids_match_design` reads the design document. Without it, mutmut stops with "failed to collect stats". Each campaign ran in a disposable copy with its own environment.
+
+```sh
+HYPOTHESIS_PROFILE=mutation uv run mutmut run --max-children 3    # Campaign A
+HYPOTHESIS_PROFILE=mutation uv run mutmut run --max-children 12   # Campaign B, second phase
+```
+
+Campaign A used 3 workers and took 2,171 s. Campaign B's `only_mutate` listed column, dtype, kernels/arithmetic, kernels/cast, kernels/aggregate, eval, expr and frame. It ran 2,539 s with 3 workers and was stopped deliberately after 399 results. A resumed run with 12 workers finished the rest in 4,006 s and kept the stored results. mutmut's CPU limit uses CPU seconds, so extra workers do not shorten it. Its wall-clock watchdog does shorten under load: it fires at half the CPU limit.
+
+**Result codes.** No mutant was uncovered, skipped, suspicious, segfaulted or left unexecuted. mutmut labels two different outcomes as timeouts, and they are reported separately here.
+
+- *Runner error (exit 255).* The forkserver child exits with −1 when `pytest.main` raises. That happens when the mutant breaks test collection, for example a module-level `Column` or `Bitmap` built while a test module imports. Every such mutant was rerun directly with `pytest --continue-on-collection-errors` on the same mutated tree, with `--maxfail` set above the number of collection errors. The same run with no active mutant gave 2,863 passed, no failures and no errors. Campaign A: 127 of 127 produced genuine test failures besides the collection errors. Campaign B: 624 of 627 did the same. The other three, `DType.__hash__` 1 to 3, make `import miniframe` itself raise, because a module-level set needs hashable dtypes. No test can run against them.
+- *CPU timeout (SIGXCPU, −24).* All six in Campaign A are non-terminating loops: `join._run_end` 16, `sort_merge_join_pairs` 23 and 28, `argsort` 110 and `window.rank` 31 and 32 reassign or reverse a loop counter. In Campaign B, `broadcast_scalar` 27 takes from an infinite `repeat(0)`. `Expr.__eq__` 9 and the two `_to_float` message mutants 12 and 13 failed their mapped tests in 4 to 6 s when run alone, so the watchdog fired because of the 12-worker load.
+
+| Campaign A module | Generated | Killed | Runner error | CPU timeout | Survived | Strict | Instructor-comparable |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bitmap | 213 | 105 | 106 | 0 | 2 | 49.3% | 99.1% |
+| io/_atomic | 83 | 72 | 0 | 0 | 11 | 86.7% | 86.7% |
+| io/mf_format | 551 | 529 | 0 | 0 | 22 | 96.0% | 96.0% |
+| kernels/compare | 119 | 118 | 0 | 0 | 1 | 99.2% | 99.2% |
+| kernels/logic | 49 | 49 | 0 | 0 | 0 | 100% | 100% |
+| ops/groupby | 85 | 73 | 0 | 0 | 12 | 85.9% | 85.9% |
+| ops/join | 384 | 360 | 0 | 3 | 21 | 93.8% | 94.5% |
+| ops/sort | 169 | 155 | 0 | 1 | 13 | 91.7% | 92.3% |
+| ops/window | 241 | 216 | 21 | 2 | 2 | 89.6% | 99.2% |
+| **Total** | **1,894** | **1,677** | **127** | **6** | **84** | **88.5%** | **95.6%** |
+
+| Campaign B module | Generated | Killed | Runner error | CPU timeout | Survived | Strict | Instructor-comparable |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| column | 719 | 329 | 364 | 0 | 26 | 45.8% | 96.4% |
+| dtype | 23 | 1 | 21 | 0 | 1 | 4.3% | 95.7% |
+| eval | 453 | 426 | 10 | 1 | 16 | 94.0% | 96.5% |
+| expr | 501 | 332 | 160 | 1 | 8 | 66.3% | 98.4% |
+| frame | 370 | 297 | 72 | 0 | 1 | 80.3% | 99.7% |
+| kernels/aggregate | 346 | 317 | 0 | 0 | 29 | 91.6% | 91.6% |
+| kernels/arithmetic | 217 | 210 | 0 | 0 | 7 | 96.8% | 96.8% |
+| kernels/cast | 112 | 107 | 0 | 2 | 3 | 95.5% | 97.3% |
+| **Total** | **2,741** | **2,019** | **627** | **4** | **91** | **73.7%** | **96.7%** |
+
+| Score | Campaign A | Campaign B | Combined |
+|---|---:|---:|---:|
+| Strict raw: pytest failures / generated | 1,677/1,894 = 88.54% | 2,019/2,741 = 73.66% | 3,696/4,635 = 79.74% |
+| Instructor-comparable: failures and all mutmut timeouts / generated | 1,810/1,894 = 95.57% | 2,650/2,741 = 96.68% | 4,460/4,635 = 96.22% |
+| Equivalent-adjusted strict: failures / (generated − equivalent survivors) | 1,677/1,842 = 91.04% | 2,019/2,679 = 75.36% | 3,696/4,521 = 81.75% |
+
+The strict raw score gives no credit to runner errors or timeouts. A low strict score for bitmap, column, dtype and expr therefore shows where mutants break test collection, not weak tests. The instructor-comparable score counts every mutmut timeout as a kill, as the midterm report did. Directly verified runner errors and non-terminating loops are listed above, separately from both scores.
+
+**Survivors.** All 175 survivors were classified from their diffs, with focused control and mutant probes where the code alone did not decide the question.
+
+| Category | Campaign A | Campaign B |
+|---|---:|---:|
+| 1. Genuine missing behavioral test, now killed | 17 | 16 |
+| 2. Equivalent under supported public inputs | 52 | 62 |
+| 3. Justified non-contractual difference | 2 | 2 |
+| 4. Test-only or unreachable production path | 13 | 11 |
+| 5. Unresolved | 0 | 0 |
+
+- *Genuine, A.*
+  - MF1 reader: `_bitmap` 2 (a bitmap that fills its last byte), `_dictionary` 14 and 32 (entry count and entry length bounds), `_decode_mf` 2, 3 and 17 (inclusive minimum size and a header reaching into its checksum or trailer), `_read_header` 4.
+  - Atomic writer: `_replaced_mode` 5 (replacing a symbolic link) and `_create_temporary` 23, 25, 26, 28, 29 and 31 (errno, message and filename of the exhausted temporary-name error).
+  - Sort-merge join, used only as a test oracle: `join._compare` 15, 17 and 21 (NaN keys within composite keys and against a larger number).
+- *Genuine, B.* The exact messages of `_check_bitmap` 2–5, `_init_storage` 3–6, `int64_storage` 2, 6, 7, 8 and `float64_storage` 2, 6, 7, 8.
+- *Equivalent (114).*
+  - 28 `typing.cast` arguments: `_gather` 3, `_materialize` 15, `rolling` 31, `Column.__init__` 16, 25, 33, 53, 69, `_reduce_within_groups` 14, 35, `with_children` 23, 13 in `kernels/aggregate`, arithmetic `_values` 5 and `_binary` 88, `cast_column` 49, 55.
+  - 8 spellings that compare equal at runtime: 6 codec names (`_encode_text` 3, `_text` 6, `check_invariants` 49, `_utf8_chunks` 8, `_get_at` 9, `DType.__hash__` 4) and `Decimal("nan")` or `"NAN"` (`_Welford.extend` 17, 18).
+  - 24 strict-zip relaxations over lengths that are equal by construction:
+    - `_validate_layout` 10, 13, 14;
+    - `scatter` 6, 9, 10;
+    - `join._compare` 3, 6, 7;
+    - `join_layout` 52, 55, 56;
+    - `join_columns` 30, 33, 34;
+    - `argsort` 48, 52, 53;
+    - `with_children` 5, 8, 10;
+    - arithmetic `_binary` 55, 58, 67.
+  - 12 comparator-magnitude changes whose sign alone is consumed: `sort._compare_rows` 7, 9, 14, 15, 22, 27, 32, 37 and `join._compare` 18, 22, 29, 34.
+  - 9 scalar-evaluation changes:
+    - Scalars broadcast to 2 rows and then read at row 0: `_binary` 48 and `_elementwise` 14, 22, 48, 57.
+    - A `Scalar` dtype that is inferred from its `bool` value: `_elementwise` 33, 35.
+    - An internal dictionary key: `evaluate_expr` 105, 106.
+  - 11 numeric changes that differ only for values that cannot reach them:
+    - `_FloatTotal.update` 12, 24, 25, 26, 28, 30 and `finish` 15, 16. These are a rescale by 1, sign-flipped counters consumed as truthiness, and `>=` or `> 1` applied to infinities or overflowing numerators.
+    - `_divide` 11 and 20: infinity divided by ±1 or multiplied by ±2.
+    - The negated Welford input, `extend` 21. Variance is invariant under negation, and Decimal rounding is symmetric.
+  - 22 further changes:
+    - Results equal by construction:
+      - `bitmap.slice` 19, 23: extra bytes are masked.
+      - `_create_temporary` 4, 5: token length.
+      - `_physical_buffers` 8, 14, 24: identical byte views.
+      - `_dictionary` 13: true division in a bound.
+      - `_decode_mf` 28, 30: reading the remaining trailer.
+      - `_ordered_pairs` 21: a truthy marker.
+      - `hash_join_pairs` 20: the index holds no null key.
+      - `_valid_numeric_values` 2, 3: canonical zero placeholders in an Int64 sum.
+      - `_to_float` 24: a strip set gains a letter that numeric text cannot contain.
+    - Asserts or work only:
+      - `compare._compare` 48 and `join._compare` 23: asserts weakened on paths that never see null.
+      - `argsort` 59, 62, `_rolling_extreme` 4, `broadcast_scalar` 13 and `head` 3: extra work or a falsy flag.
+- *Non-contractual.* `atomic_write` 42 and 43 only change the note added when the temporary file vanished concurrently. `_init_storage` 1 and `from_storage` 1 enable verification of already valid storage by default, which costs work but returns the same result. Tests run with `DEBUG_INVARIANTS` and cannot observe it.
+- *Unreachable.*
+  - `Partition.scatter` 12–14, 18–20 and 25–27: `_window_within_groups` checks the shape first.
+  - The header-CRC read label (`_read_header` 89, 93–95): the bytes were bounded before the read.
+  - The partitioned-window shape check (`_window_within_groups` 19, 22–24).
+  - The `with_children` fallback (14, 34–36): leaves return before the match.
+  - The Welford non-negativity assertion message (`finish` 6–8).
+
+**Focused rerun.** The 33 genuine survivors were rerun by name in a fresh copy of the final working tree. The production source was unchanged from `ccc3d25`, so mutant numbering and diffs were identical. The rerun mutated column, ops/join, ops/sort, io/_atomic and io/mf_format with 6 workers and took 305 s. All 33 were killed by pytest failures. The other campaign results belong to `ccc3d25` with its own tests and were not rerun. Each module score above would rise by the number of its genuine survivors.
+
+The diagnostic-message population differs from the historical 282. Of 35 message-only survivors in Patch 21, 22 are now killed and 13 are on the unreachable paths above. `mutmut tests-for-mutant` confirms that reader mutants select `test_every_prefix_and_byte_replacement` along with the checksum-valid structure and storage tests and the inclusive-limit tests.
 
 ## Performance observations
 
@@ -184,4 +295,4 @@ The standalone Arrow logic property reproduced the cold deadline failure at 262.
 
 ## Remaining design requirements
 
-CSV reading, writing and the corresponding CSV oracle/fuzz coverage remain absent from the mandatory Section 3.1 API. Some public operations still lack individual contract docstrings. The full mutation population, larger scale and skew benchmarks from Section 11, and the strict algorithmic LOC target remain open. LazyFrame is optional and outside Stage 1. The eager engine and measured quality gates support the original approximately 2,000-line working-code milestone, with the stricter MVP gates tracked independently.
+CSV reading, writing and the corresponding CSV oracle/fuzz coverage remain absent from the mandatory Section 3.1 API. Some public operations still lack individual contract docstrings. Larger scale and skew benchmarks from Section 11 and the strict algorithmic LOC target remain open. Patch 21 executed the full mutation population. LazyFrame is optional and outside Stage 1. The eager engine and measured quality gates support the original approximately 2,000-line working-code milestone, with the stricter MVP gates tracked independently.

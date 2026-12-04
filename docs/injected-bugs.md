@@ -19,7 +19,6 @@ All twelve faults were experimentally detected, the twelfth after LazyFrame was 
 
 These targeted experiments use separate faults from the generated mutmut population. They contribute zero observations to the reported mutation score.
 
-
 ## Patch 20 complexity fault checks
 
 Each fault ran in a separate disposable source copy. The combined control passed all eight selected test items. The counters printed below ran after the complete result assertions at both sizes.
@@ -30,3 +29,67 @@ Each fault ran in a separate disposable source copy. The combined control passed
 | Read every rolling-extrema input once and rescan each eligible trailing window with the original strict `_Extreme.dominates` comparison. | `test_rolling_extrema_comparison_growth[min-repeated]` counted 348 and 697 on the control and 27,764 and 111,622 on the fault. All output values and zero signs agreed with the reference before the comparison bound ran. | The work assertion failed. Both text-extrema expiry cases passed. |
 
 The isolated copies were discarded. These checks are separate from the full sabotage and mutation campaigns.
+
+## Patch 21 sabotage verification
+
+Patch 21 repeated both catalogs on the `ccc3d25` source. The first pass used the `ccc3d25` tests. Scenario 7 and the historical gap faults ran again after the Patch 21 test additions. The later `tests/test_column.py` assertions only strengthen existing checks. Each fault ran alone in a disposable copy of the repository with its own environment. Before every fault the runner restored `miniframe/` from a pristine copy, required each edited fragment to occur exactly once, imported the package, ran the selected test files under `HYPOTHESIS_PROFILE=mutation`, and checked that the same selection passed on the restored source. A fault counts as detected only when an assertion or an expected exception check fails. An import error or a malformed edit does not count. The production tree was never edited, and no fault implementation is kept.
+
+### Instructor catalog
+
+**18 of 18 detected**, compared with 15 of 18 at the midterm. Seventeen were detected by the tests at `ccc3d25`. Scenario 7 was the exception until Patch 21 added a production-mode regression. Where Patch 02 or later patches had removed the original code, the fault reproduces the same semantic violation in the shared implementation named here.
+
+| # | Injected behavior and current location | Selected tests (control) | Fault result and first failing tests |
+|---|---|---|---|
+| 1 | Writer and reader both exclude the 14-byte prefix from the header CRC (`io/mf_format._prepare`, `_read_header.take`). | test_mf_format (191 passed) | 60 failed: `test_golden_nullable_boolean`, `test_schema_descriptors_and_physical_bytes` (golden bytes differ). |
+| 2 | NaN keys never match, in `_hash_key` and the sort-merge key filter (`ops/join`). | test_join, test_dataframe_oracles, test_lazy_frame (261 passed) | 10 failed: `test_nan_cartesian_product_and_signed_zero_coalescing`, `test_three_way_equivalence`. |
+| 3 | The shared distinct-count state skips null (`kernels/aggregate._Distinct.update`), so Series and group-by `n_unique` both change. | test_aggregate, test_groupby, test_grouped_context, test_series (361 passed) | 30 failed: `test_aggregate.py::test_empty_and_all_null[1-DType.Int64]` and related cases. |
+| 4 | `_distinct_indices` keeps the last row of each key (`kernels/aggregate`, used by `DataFrame.unique`). | test_frame, test_dataframe_oracles (262 passed) | 4 failed: `test_float_and_categorical_keys`, `test_row_operations_against_python`. |
+| 5 | `Bitmap.concat` appends bytes instead of shifting bits (`bitmap`). | test_bitmap, test_column, test_frame (519 passed) | 2 failed: `test_vstack_preserves_order_values_and_schema`, `test_row_operations_against_python`. |
+| 6 | Original fault: the key dtype check runs only for `on=`, not for `left_on`/`right_on` (`ops/join.join_layout`). | test_join (75 passed) | 2 failed: `test_join_rejects_key_dtype_mismatch[separate-keys]`, `[separate-composite-second-key]`. |
+| 7 | The MF1 reader builds Categorical columns with `verify=False` (`io/mf_format._decode`). | test_mf_format (213 passed) | At `ccc3d25`: not detected, because `conftest.py` enables `DEBUG_INVARIANTS` and the constructor rechecked the column. After Patch 21: 4 failed, the production-mode `test_checksum_valid_storage_corruption` cases for two out-of-range codes, a nonzero code at a null position and a duplicate dictionary entry. |
+| 8 | Series Int64 `sum` returns the raw total and skips the overflow check in `finish` (`kernels/aggregate` Series path). | test_aggregate, test_series (146 passed) | 4 failed: `test_int64_intermediate_overflow[9223372036854775807-1]`, `[-9223372036854775808--1]`. |
+| 9 | Cumulative windows restart their state after every null (`ops/window`). | test_window, test_partitioned_window (245 passed) | 31 failed: `test_trailing_frames[1-None-values2]`, `[1-None-values3]`. |
+| 10 | The reversible Float64 total never removes NaN or ±inf counts (`kernels/aggregate._FloatTotal`). | test_window, test_partitioned_window (245 passed) | 3 failed: `test_float_extremes[values1]`, `test_properties[DType.Float64]`. |
+| 11 | Group-by `var` and `std` use the naive sum-of-squares formula in Float64 (`ops/groupby.reduce_groups`). | test_groupby, test_grouped_context, test_reduction_contract (352 passed) | 15 failed: `test_precision_and_nonfinite_values`, `test_partition_properties`. |
+| 12 | Group-by `sum` of an all-null group returns null instead of 0 (`ops/groupby.reduce_groups`). | Same selection (352 passed) | 10 failed: `test_all_reductions_and_schema`, `test_key_and_operand_evaluation`. |
+| 13 | Null placement follows the direction instead of `nulls_last` (`ops/sort._compare_rows`). | test_sort, test_frame (284 passed) | 20 failed: `test_stable_indices_and_null_placement[True-False-expected1]`, `[True-True-expected3]`. |
+| 14 | `min_periods` compares with the rows in the window, not the valid values (`ops/window`, both the total and extrema paths). | test_window, test_partitioned_window (245 passed) | 19 failed: `test_trailing_frames[1-None-values1]`, `[1-None-values2]`. |
+| 15 | `hash_join_pairs` scans every right key for each left key while keeping the ordering routine (`ops/join`). | `test_complexity.py::test_hash_join_key_comparison_growth` and test_join (76 passed) | 1 failed: the work bound. The control counted 1,000 and 2,000 comparisons. The fault counted 503,496 and 2,006,996 and still returned the exact 1,005 and 2,005 ordered pairs. All 75 join tests passed under the fault, including `test_exact_order_and_schema`. |
+| 16 | `DataFrame.sort` skips the `_sequence` check, so a set of keys is accepted (`frame`). | test_frame (257 passed) | 1 failed: `test_sort_rejects_invalid_keys_or_flags[unordered-key-set]`. |
+| 17 | `DataFrame.unique` reads `subset` names directly instead of through `_subset` (`frame`). | `test_unique_rejects_invalid_subset[missing-subset]` and `[string-subset]` (2 passed) | Both failed separately: the missing-column case raised `KeyError: 'missing'` instead of `ColumnNotFoundError`, and the bare-string case did not raise `TypeError`. |
+| 18 | The rolling dtype check is narrowed to Boolean, so String and Categorical reach the registry (`ops/window`). | test_window, test_partitioned_window (245 passed) | 2 failed: `test_partitioned_window_validates_schema_even_without_groups[invalid-rolling-dtype-empty]`, `[…-populated]`. |
+
+### Project design faults
+
+**12 of 12 detected** on the current code, including fault 12 against the current optimizer. Faults 1–11 repeat the rows above in the current implementation. Fault 12 edits `_join_sources` in `lazy/optimizer.py`, so production code moves right-side predicates below a left join. It is not a hand-built incorrect plan.
+
+| # | Selected tests (control) | Fault result and first failing tests |
+|---|---|---|
+| 1 | test_bitmap (47 passed) | 3 failed: `test_lsb_first_layout_across_byte_boundaries`, `test_packed_input_ownership`. |
+| 2 | test_logic (35 passed) | 13 failed: `test_binary_truth_tables[None-False-False-None]`, `test_packed_boundaries_and_buffer_ownership[7]`. |
+| 3 | test_sort (27 passed) | 22 failed: `test_stable_indices_and_null_placement[False-False-expected0]`. |
+| 4 | test_sort (27 passed) | 16 failed: `test_stable_indices_and_null_placement[True-False-expected1]`. |
+| 5 | test_join (75 passed) | 14 failed: `test_exact_order_and_schema[inner-expected0]`, `[left-expected1]`. |
+| 6 | test_join (75 passed) | 5 failed: `test_exact_order_and_schema[left-expected1]`, `test_key_only_and_empty[a6-b6-left]`. |
+| 7 | test_groupby (29 passed) | 7 failed: `test_all_reductions_and_schema`, `test_key_and_operand_evaluation`. |
+| 8 | test_aggregate (53 passed) | 11 failed: `test_welford_against_exact_rational_oracle[adjacent-max]`, `[adjacent-min]`. |
+| 9 | test_window (178 passed) | 21 failed: `test_trailing_frames[1-None-values2]`, `[1-None-values3]`. |
+| 10 | test_mf_format (191 passed) | 6 failed: `test_header_structure[19-…-Column 'b': invalid buffer bounds]`. |
+| 11 | test_mf_format (191 passed) | 6 failed: `test_every_prefix_and_byte_replacement`, `test_corrupted_golden_file_checks[values-crc]`. |
+| 12 | test_lazy_pushdown, test_lazy_optimizer (332 passed) | 8 failed: all four `test_left_join_keeps_right_predicates_above` cases, `test_predicates_stay_above_barriers[left-payload]` and `[left-null]` (the null-accepting counterexample), `test_pushing_into_the_right_of_a_left_join_would_be_wrong` and `test_generated_join_pushdown_matches_eager`. |
+
+### Historical mutation-gap faults
+
+Where refactoring removed the original mutant, the same violation was injected at the current location.
+
+| Gap | Injected behavior and location | Fault result |
+|---|---|---|
+| MUT-01 | `eval.evaluate_grouped` treats reductions under an alias, unary, cast, fill, binary left or binary right operand as row-local (six faults), or evaluates grouped operands over the whole frame. | alias 6, unary 7, cast 4, fill 2, binary left 7, binary right 14 and whole frame 52 failed, including `test_aggregates_see_only_their_group[reduction-under-alias]`, `[reduction-under-negation]`, `[reduction-under-cast]`, `[reduction-under-fill]`, `[reduction-as-left-operand]` and `[reduction-as-right-operand]`. |
+| MUT-02 | The registry accepts Boolean `mean`, `var` and `std`. | 19 failed: `test_invalid_operands_fail_with_and_without_rows[mean-reduced-empty]` and related cases. |
+| MUT-03 | `_Welford` uses a 28-digit context instead of 50 digits. | 11 failed: `test_grouped_variance_uses_extended_precision`, `test_moments_own_precision_across_contexts[adjacent-floats-series-var]`. |
+| MUT-04 | Extrema keep the last tied value. | 7 failed: `test_extrema_keep_the_first_tied_zero[positive-first-min]`, `[positive-first-max]`. |
+| MUT-08 | `read_mf` wraps `OSError` in a new exception. | 4 failed: `test_missing_mf_file`, `test_read_permission_error_propagates`. |
+| MUT-09 | Cumulative evaluation of a literal ignores the frame height. | 2 failed: `test_aggregates_see_only_their_group[literal-window]`, `test_evaluation_contexts_agree[cross-row]`. |
+| MUT-10 | `over` drops the outer alias. | 15 failed: `test_over_aliases_name_the_output[alias-before-over]`, `[repeated-alias]`. |
+
+Every control passed. These manual faults contribute no observations to the generated mutation scores.

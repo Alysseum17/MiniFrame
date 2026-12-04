@@ -485,6 +485,18 @@ CONSTRUCTION_ERRORS: list[Any] = [
         id="string-null-sort-direction",
     ),
     pytest.param(
+        lambda f: f.sort("i", descending={True}),
+        TypeError,
+        "descending must be a bool or a sequence of bools",
+        id="unordered-sort-direction-set",
+    ),
+    pytest.param(
+        lambda f: f.sort("i", nulls_last=frozenset({False})),
+        TypeError,
+        "nulls_last must be a bool or a sequence of bools",
+        id="unordered-null-placement-set",
+    ),
+    pytest.param(
         lambda f: f.group_by(),
         ValueError,
         "at least one grouping key is required",

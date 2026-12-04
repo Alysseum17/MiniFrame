@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from math import inf, isnan, nan
 from pickle import dumps
 from random import Random
@@ -108,6 +109,23 @@ def test_flag_validation(flag: str) -> None:
     for invalid in ([], [False], [True] * 3):
         with pytest.raises(ShapeError, match=f"^{flag} requires one flag per sort key$"):
             argsort(keys, **{flag: invalid})
+
+
+@pytest.mark.parametrize("flag", ["descending", "nulls_last"])
+@pytest.mark.parametrize(
+    "flags",
+    [
+        pytest.param({True, False}, id="set"),
+        pytest.param(frozenset({True, False}), id="frozenset"),
+        pytest.param({True: 0, False: 1}.keys(), id="dict-keys"),
+    ],
+)
+def test_unordered_flag_collections_are_rejected(flag: str, flags: Collection[bool]) -> None:
+    keys = [Column([2, None, 1], Int64), Column([True, False, None], Boolean)]
+    before = [key.to_list() for key in keys]
+    with pytest.raises(TypeError, match=f"^{flag} must be a bool or a sequence of bools$"):
+        argsort(keys, **{flag: flags})
+    assert [key.to_list() for key in keys] == before
 
 
 def reference_order(

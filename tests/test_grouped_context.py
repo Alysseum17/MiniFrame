@@ -86,6 +86,12 @@ def spread(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[CellValue]:
         pytest.param(A.shift(1).fill_null(0).cum_sum().last(), [1, 10], id="stacked-windows"),
         pytest.param((-A.alias("z").shift(1)).alias("m").sum(), [-1, -10], id="inner-aliases"),
         pytest.param(lit(1).cum_sum().sum(), [3, 3], id="literal-window"),
+        pytest.param((A.sum().alias("s") + A).max(), [5, 50], id="reduction-under-alias"),
+        pytest.param((A.sum() - A).min(), [1, 10], id="reduction-as-left-operand"),
+        pytest.param((A - A.sum()).min(), [-2, -20], id="reduction-as-right-operand"),
+        pytest.param((-A.sum()).first(), [-3, -30], id="reduction-under-negation"),
+        pytest.param(A.sum().cast(Float64).first(), [3.0, 30.0], id="reduction-under-cast"),
+        pytest.param(A.max().fill_null(0).first(), [2, 20], id="reduction-under-fill"),
     ],
 )
 def test_aggregates_see_only_their_group(expr: Expr, expected: list[CellValue]) -> None:

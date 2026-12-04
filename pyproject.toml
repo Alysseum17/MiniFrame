@@ -64,6 +64,7 @@ only_mutate = [
     "miniframe/io/mf_format.py",
 ]
 pytest_add_cli_args_test_selection = ["tests/"]
+also_copy = ["docs"]
 
 [tool.mypy]
 python_version = "3.14"

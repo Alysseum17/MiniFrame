@@ -3,7 +3,7 @@ import subprocess
 import sys
 import tracemalloc
 from collections.abc import Buffer, Callable
-from errno import EACCES, EBADF, EIO, ENOENT, ENOSPC
+from errno import EACCES, EBADF, EEXIST, EIO, ENOENT, ENOSPC
 from io import BufferedReader, BufferedWriter, BytesIO, FileIO
 from pathlib import Path
 from stat import S_IMODE
@@ -81,6 +81,21 @@ def test_golden_nullable_boolean(tmp_path: Path) -> None:
     assert_frame_storage_matches(mf.read_mf(str(path)), df)
     mf.write_mf(df, str(path))
     assert path.read_bytes() == GOLDEN
+
+
+@pytest.mark.parametrize("height", [8, 16], ids=["one-byte", "two-bytes"])
+def test_bitmaps_that_fill_their_last_byte_roundtrip(tmp_path: Path, height: int) -> None:
+    flags = [i % 3 != 1 for i in range(height)]
+    original = mf.DataFrame(
+        {
+            "b": [None if i == height - 1 else flag for i, flag in enumerate(flags)],
+            "f": flags,
+            "i": [None if i == 0 else i for i in range(height)],
+        }
+    )
+    path = tmp_path / "full-bytes.mf"
+    mf.write_mf(original, path)
+    assert_frame_storage_matches(mf.read_mf(path), original)
 
 
 @pytest.mark.parametrize("height", [0, 2], ids=["empty", "nonempty"])
@@ -331,9 +346,16 @@ def test_schema_corruption(columns: list[WireColumn], message: str) -> None:
         (5, 0, [bytes(8), pack("<III", 2, 0, 0)], "duplicate dictionary entry"),
     ],
 )
+@pytest.mark.parametrize("debug", [True, False], ids=["debug", "production"])
 def test_checksum_valid_storage_corruption(
-    tag: int, flag: int, buffers: list[bytes], reason: str
+    monkeypatch: pytest.MonkeyPatch,
+    tag: int,
+    flag: int,
+    buffers: list[bytes],
+    reason: str,
+    debug: bool,
 ) -> None:
+    monkeypatch.setattr("miniframe.column.DEBUG_INVARIANTS", debug)
     rejected(wire(2, [(b"x", tag, flag, buffers)]), f"Column 'x': {reason}")
 
 
@@ -342,7 +364,9 @@ def test_checksum_valid_storage_corruption(
     [
         (b"\x01", "missing entry count"),
         (pack("<I", 2**32 - 1), "invalid entry count"),
+        (pack("<II", 2, 0), "invalid entry count"),
         (pack("<II", 1, 2**32 - 1), "invalid entry length"),
+        (pack("<II", 1, 5) + b"abc", "invalid entry length"),
         (pack("<II", 2, 4) + b"text", "missing entry length"),
         (pack("<II", 1, 1) + b"\xff", "invalid UTF-8"),
         (pack("<I", 0) + b"!", "trailing bytes"),
@@ -794,6 +818,28 @@ def test_decoder_leaves_successful_stream_open() -> None:
         assert stream.read() == GOLDEN
 
 
+def test_minimum_file_size_is_inclusive() -> None:
+    smallest = wire(0, [])
+    assert len(smallest) == PREFIX_SIZE + U32_SIZE + MAGIC_SIZE
+    assert mf_format._decode_mf(BytesIO(smallest), len(smallest)).shape == (0, 0)
+    rejected(smallest[:-1], "Invalid MF1 file size")
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        pytest.param(4, id="into-checksum"),
+        pytest.param(7, id="through-checksum"),
+        pytest.param(11, id="to-end-of-file"),
+    ],
+)
+def test_header_cannot_extend_into_its_checksum_or_trailer(declared: int) -> None:
+    prefix = pack("<4sHII", b"MF1\0", 1, 0, 1)
+    columns = pack("<H", declared) + b"x" + bytes([1, 0])
+    data = prefix + columns + pack("<I", crc32(prefix + columns)) + b"MF1\0"
+    rejected(data, "Truncated MF1 header")
+
+
 @pytest.mark.parametrize(
     ("data", "size", "message"),
     [
@@ -1001,6 +1047,20 @@ def test_replacement_keeps_permissions_under_any_umask(
     path.chmod(0o600)
     assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert list(tmp_path.iterdir()) == [path]
+
+
+@POSIX
+def test_replacing_a_symbolic_link_creates_an_ordinary_file(tmp_path: Path) -> None:
+    path, target, ordinary = tmp_path / "frame.mf", tmp_path / "target", tmp_path / "ordinary"
+    target.write_bytes(b"target")
+    target.chmod(0o600)
+    path.symlink_to(target)
+    ordinary.write_bytes(b"")
+    mf.write_mf(NEW, path)
+    assert not path.is_symlink()
+    assert permissions(path) == permissions(ordinary)
+    assert (target.read_bytes(), permissions(target)) == (b"target", "0o600")
+    assert_frame_storage_matches(mf.read_mf(path), NEW)
 
 
 @POSIX
@@ -1437,8 +1497,13 @@ def test_exhausted_temporary_names_preserve_every_file(
     path.write_bytes(GOLDEN)
     taken.write_bytes(b"occupied")
     monkeypatch.setattr(_atomic, "token_hex", lambda size: "taken")
-    with pytest.raises(FileExistsError, match="no usable temporary file name"):
+    with pytest.raises(FileExistsError) as error:
         mf.write_mf(NEW, path)
+    assert (error.value.errno, error.value.strerror, error.value.filename) == (
+        EEXIST,
+        "no usable temporary file name",
+        str(tmp_path),
+    )
     assert path.read_bytes() == GOLDEN
     assert taken.read_bytes() == b"occupied"
     assert sorted(tmp_path.iterdir()) == sorted([path, taken])

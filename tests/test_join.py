@@ -1,4 +1,5 @@
 from collections import Counter
+from collections.abc import Callable
 from functools import partial
 from math import copysign, inf, isnan, nan
 from typing import Any, cast
@@ -500,3 +501,61 @@ def test_all_nan_keys(how: JoinMode) -> None:
     assert result.select("l", "r").rows() == expected
     assert all(isnan(value) for value in result["k"].to_list())
     assert_frame_consistent(result)
+
+
+NAN_COMPOSITE_LEFT: list[Row] = [
+    (nan, "a"),
+    (1.0, "a"),
+    (nan, "b"),
+    (2.0, "a"),
+    (None, "a"),
+    (5.0, "a"),
+]
+NAN_COMPOSITE_RIGHT: list[Row] = [(2.0, "a"), (nan, "b"), (nan, "a"), (1.0, "a"), (3.0, "a")]
+NAN_COMPOSITE_MATCHES: list[Pair] = [(0, 2), (1, 3), (2, 1), (3, 0)]
+
+
+@pytest.mark.parametrize(
+    ("how", "expected"),
+    [
+        pytest.param("inner", NAN_COMPOSITE_MATCHES, id="inner"),
+        pytest.param("left", [*NAN_COMPOSITE_MATCHES, (4, None), (5, None)], id="left"),
+        pytest.param("right", [*NAN_COMPOSITE_MATCHES, (None, 4)], id="right"),
+        pytest.param("full", [*NAN_COMPOSITE_MATCHES, (4, None), (5, None), (None, 4)], id="full"),
+    ],
+)
+@pytest.mark.parametrize(
+    "algorithm",
+    [
+        pytest.param(hash_join_pairs, id="hash"),
+        pytest.param(sort_merge_join_pairs, id="sort-merge"),
+    ],
+)
+def test_nan_keys_order_above_numbers_within_composite_keys(
+    algorithm: Callable[..., list[Pair]], how: JoinMode, expected: list[Pair]
+) -> None:
+    def keys(rows: list[Row]) -> list[Column]:
+        return [
+            Column.from_list([row[0] for row in rows], Float64),
+            Column.from_list([row[1] for row in rows], String),
+        ]
+
+    assert nested_pairs(NAN_COMPOSITE_LEFT, NAN_COMPOSITE_RIGHT, how) == expected
+    assert algorithm(keys(NAN_COMPOSITE_LEFT), keys(NAN_COMPOSITE_RIGHT), how=how) == expected
+
+
+@pytest.mark.parametrize(
+    "algorithm",
+    [
+        pytest.param(hash_join_pairs, id="hash"),
+        pytest.param(sort_merge_join_pairs, id="sort-merge"),
+    ],
+)
+def test_nan_key_does_not_match_a_larger_number(algorithm: Callable[..., list[Pair]]) -> None:
+    left = [Column.from_list([nan, 1.0], Float64), Column.from_list(["a", "a"], String)]
+    right = [
+        Column.from_list([3.0, 1.0, nan], Float64),
+        Column.from_list(["a", "a", "a"], String),
+    ]
+    assert algorithm(left, right, how="inner") == [(0, 2), (1, 1)]
+    assert algorithm(left, right, how="full") == [(0, 2), (1, 1), (None, 0)]

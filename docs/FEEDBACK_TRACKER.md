@@ -31,9 +31,9 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 143 |
-| PARTIAL | 15 |
-| Outstanding (TODO and IN PROGRESS) | 22 |
+| DONE | 149 |
+| PARTIAL | 13 |
+| Outstanding (TODO and IN PROGRESS) | 18 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
 | Current algorithmic core, local estimate | 3,183 |
@@ -451,6 +451,26 @@ Patch 20 builds on `0f64342`. Ordinary pytest collects 16 additional determinist
 | `uv run pytest -q` | 2,863 passed in 97.68 s under the default dev profile |
 | `git diff --check` and `git diff --exit-code -- miniframe` | passed |
 
+### Patch 21 validation
+
+Patch 21 builds on `ccc3d25`. It ran the full mutation population of both campaigns, both fault catalogs and the historical gap faults in disposable copies. It added tests only, plus `also_copy = ["docs"]` in the mutmut configuration. Production code is unchanged, so LOC-01 keeps its estimate. Details are in `docs/testing-audit.md` and `docs/injected-bugs.md`.
+
+| Command or check | Result |
+|---|---|
+| Campaign A, 9 configured modules, 3 workers | 1,894 of 1,894 executed in 2,171 s. 1,677 killed, 127 runner errors, 6 CPU timeouts and 84 survived. Strict 88.54%, instructor-comparable 95.57%. |
+| Campaign B, 8 further modules, 3 then 12 workers | 2,741 of 2,741 executed in 2,539 s and 4,006 s. 2,019 killed, 627 runner errors, 4 CPU timeouts and 91 survived. Strict 73.66%, instructor-comparable 96.68%. |
+| Direct pytest runs for runner errors (exit 255) | 751 of 754 failed genuine tests. Three `DType.__hash__` mutants break `import miniframe`. Control without a mutant: 2,863 passed. |
+| Survivor classification, A and B | 33 genuine, 114 equivalent, 4 non-contractual, 24 unreachable, 0 unresolved |
+| Focused mutmut rerun of the 33 genuine survivors on the final tree | 33 killed in 305 s |
+| Instructor sabotage catalog | 18 of 18 detected. Scenario 7 needed the new production-mode regression. |
+| Project design faults | 12 of 12 detected, fault 12 in the current optimizer |
+| Historical gap faults MUT-01 to MUT-04 and MUT-08 to MUT-10 | All detected |
+| Focused changed-test runs | 972 passed in six changed files, and 216 passed in `tests/test_column.py` under the mutation profile |
+| `uv run ruff check .` and `uv run ruff format --check .` | passed, 77 files already formatted |
+| `uv run mypy` with the Patch 20 targets | passed, 48 files |
+| `uv run pytest -q` | 2,921 passed in 108.60 s under the default dev profile |
+| `git diff --check` and `git diff --exit-code -- miniframe` | passed |
+
 ## Findings
 
 ### Confirmed bugs
@@ -648,32 +668,32 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| MUT-01 | §11 group 1 | Nested reduction inside `over` silently computed over the whole table (14 mutants). | P1 required | DONE | The mutated `in_partition` code no longer exists. PP-1, `test_nested_over_is_rejected` and ten injected faults (including whole-frame evaluation) fail as expected. In the local run no `evaluate_grouped` mutant survives, and the two `_reduce_within_groups` survivors only change `typing.cast` arguments. | `a20e240` |
-| MUT-02 | §11 group 2 | `mean`, `var`, `std` of Boolean in group by and `over` (6 mutants). | P1 required | DONE | The six old grouped validation mutants survived Patch 01 at `a20e240`. That guard was replaced with registry validation. Allowing Boolean mean, var and std in the registry fails all 12 grouped and over cases. | `f3350aa` |
-| MUT-03 | §11 group 3 | `var().over(k)` without 50-digit precision (1 mutant). | P1 required | DONE | Patch 01 at `a20e240` removed old window.over and set precision in reduce_groups. Patch 02 moves ownership to `_Welford`. The replacement 28-digit fault fails 10 precision cases spanning Series, select, group-by, over and the group-local path. | `f3350aa` |
-| MUT-04 | §11 group 4 | Tied zeros in grouped `max` and `min` (2 mutants). | P1 required | DONE | Both old grouped comparison mutants survived Patch 01 at `a20e240`. The shared strict comparison now serves all extrema. Replacing ties with the last value fails all 4 dedicated cases. | `f3350aa` |
-| MUT-05 | §11 group 5 | MF1 limits at their documented values (9 mutants). | P1 required | PARTIAL | Tests accept each inclusive boundary and reject maximum plus one through the writer and decoder. Exact file and dictionary limits also exercise zero-based size counters, incremental dictionary encoding and decoder layout checks. Mutation verification remains. | `d94c561` |
-| MUT-06 | §11 group 6 | Writer file-size check uses all columns (1 mutant). | P1 required | PARTIAL | Two nullable columns with five payload buffers serialize to exactly 164 bytes. Adding one UTF-8 byte makes both APIs reject the frame under that budget. Independent wire bytes check the header, descriptors, CRC, all payloads and footer. Mutation verification remains. | `d94c561` |
-| MUT-07 | §11 group 7 | A set of Booleans as `descending` flags (1 mutant). | P1 required | TODO | — | — |
-| MUT-08 | §11 group 8 | Reader keeps the file-system error message (1 mutant). | P1 required | DONE | The old wrapping branch was removed. Open and read failure regressions assert the original exception object, preserving its error message and metadata. No mutation run was made. | `18ab6fe` |
-| MUT-09 | §11 group 9 | `lit(1).cum_sum()` returns values (1 mutant). | P1 required | DONE | `test_aggregates_see_only_their_group[literal-window]` evaluates it. The cumulative-height mutant of `evaluate_expr` is killed in the local run. | `a20e240` |
-| MUT-10 | §11 group 10 | Alias kept in `col("a").sum().alias("total").over("k")` (1 mutant). | P1 required | DONE | `test_over_aliases_name_the_output` builds the expression inside the test. Injected alias loss fails 16 tests. | `a20e240` |
-| MUT-11 | §11 | `ops/sort.py` scored 78.9%, below the 80% target. See STY-11, MUT-07. | P1 required | TODO | — | — |
-| MUT-12 | §11, §9 | 282 survivors change only message text. See RDB-02. | P2 recommended | TODO | — | — |
-| MUT-13 | §7, §11 | Judge the MF1 reader with its exhaustive test under mutation. See MF1-02. | P2 recommended | PARTIAL | The exhaustive sweep is now included in mutmut. Reader mutation results and resource-limit gaps still require a dedicated run. | `18ab6fe` |
+| MUT-01 | §11 group 1 | Nested reduction inside `over` silently computed over the whole table (14 mutants). | P1 required | DONE | The mutated `in_partition` code no longer exists. PP-1, `test_nested_over_is_rejected` and ten injected faults (including whole-frame evaluation) fail as expected. In the local run no `evaluate_grouped` mutant survives, and the two `_reduce_within_groups` survivors only change `typing.cast` arguments. Patch 21 reproduced the gap on the shared evaluator: treating a reduction under an alias, unary, cast, fill, binary left or binary right operand as row-local failed 6, 7, 4, 2, 7 and 14 tests, and whole-frame grouped operands failed 52. Six new `test_aggregates_see_only_their_group` cases cover each wrapper directly. No `evaluate_grouped` mutant survived Campaign B. | `a20e240` |
+| MUT-02 | §11 group 2 | `mean`, `var`, `std` of Boolean in group by and `over` (6 mutants). | P1 required | DONE | The six old grouped validation mutants survived Patch 01 at `a20e240`. That guard was replaced with registry validation. Allowing Boolean mean, var and std in the registry fails all 12 grouped and over cases. Patch 21: the same registry fault failed 19 tests. | `f3350aa` |
+| MUT-03 | §11 group 3 | `var().over(k)` without 50-digit precision (1 mutant). | P1 required | DONE | Patch 01 at `a20e240` removed old window.over and set precision in reduce_groups. Patch 02 moves ownership to `_Welford`. The replacement 28-digit fault fails 10 precision cases spanning Series, select, group-by, over and the group-local path. Patch 21: the 28-digit fault failed 11 tests. | `f3350aa` |
+| MUT-04 | §11 group 4 | Tied zeros in grouped `max` and `min` (2 mutants). | P1 required | DONE | Both old grouped comparison mutants survived Patch 01 at `a20e240`. The shared strict comparison now serves all extrema. Replacing ties with the last value fails all 4 dedicated cases. Patch 21: keeping the last tie failed 7 tests. | `f3350aa` |
+| MUT-05 | §11 group 5 | MF1 limits at their documented values (9 mutants). | P1 required | DONE | Boundary tests from `d94c561`. Patch 21 Campaign A killed every limit mutant of `_supported_shape`, `_encode_dictionary`, `_prepare` and `_validate_layout` at `ccc3d25`. Three survivors were genuine gaps: `_dictionary` 14 (entry-count bound) and `_decode_mf` 2 and 3 (inclusive minimum file size). New dictionary rows, `test_minimum_file_size_is_inclusive` and `test_header_cannot_extend_into_its_checksum_or_trailer` kill them in the focused rerun. `_dictionary` 13 (`/` for `//` in a bound comparison) is equivalent. | pending |
+| MUT-06 | §11 group 6 | Writer file-size check uses all columns (1 mutant). | P1 required | DONE | Size tests from `d94c561`. Patch 21 Campaign A killed all `_prepare` header-size, payload-size and total-size mutants (51 to 65), including the per-column accumulation and the inclusive `_MAX_FILE` comparison. | pending |
+| MUT-07 | §11 group 7 | A set of Booleans as `descending` flags (1 mutant). | P1 required | DONE | `test_unordered_flag_collections_are_rejected` checks set, frozenset and dict-keys flags for `descending` and `nulls_last` with the exact message and unchanged keys. Public `sort` rows cover DataFrame and LazyFrame. Campaign A killed every `_flags` mutant. The historical `and`-for-`or` fault failed 8 of the new cases. | pending |
+| MUT-08 | §11 group 8 | Reader keeps the file-system error message (1 mutant). | P1 required | DONE | The old wrapping branch was removed. Open and read failure regressions assert the original exception object, preserving its error message and metadata. No mutation run was made. Patch 21: wrapping `OSError` again failed 4 tests. | `18ab6fe` |
+| MUT-09 | §11 group 9 | `lit(1).cum_sum()` returns values (1 mutant). | P1 required | DONE | `test_aggregates_see_only_their_group[literal-window]` evaluates it. The cumulative-height mutant of `evaluate_expr` is killed in the local run. Patch 21: ignoring the literal height failed 2 tests. Campaign B killed every cumulative-height mutant of `evaluate_expr`. | `a20e240` |
+| MUT-10 | §11 group 10 | Alias kept in `col("a").sum().alias("total").over("k")` (1 mutant). | P1 required | DONE | `test_over_aliases_name_the_output` builds the expression inside the test. Injected alias loss fails 16 tests. Patch 21: dropping the alias failed 15 tests. No alias mutant of `expr.py` or `eval.py` survived Campaign B. | `a20e240` |
+| MUT-11 | §11 | `ops/sort.py` scored 78.9%, below the 80% target. See STY-11, MUT-07. | P1 required | DONE | Patch 21 Campaign A at `ccc3d25`: `ops/sort.py` killed 155 of 169 (91.7% strict), plus one non-terminating `argsort` mutant. All 13 survivors are equivalent: 8 change only the magnitude of a comparator result whose sign is consumed, and 5 are in `argsort` (three strict zips over equal lengths, an overwritten buffer and an extra copy pass). The Boolean comparator of STY-11 was not needed. | pending |
+| MUT-12 | §11, §9 | 282 survivors change only message text. See RDB-02. | P2 recommended | DONE | Patch 21 found 35 message-only survivors in the new campaigns. Campaign A had 10 and Campaign B had 25. New exact assertions kill 22 of them: 6 in the exhausted temporary-name error and 16 in Column invariant and typed-accessor messages. The other 13 are on unreachable paths: the header-CRC read label (4), the partitioned-window shape check (3), the `with_children` fallback (3) and the Welford non-negativity assertion (3). The historical 282 came from a different code base and population. | pending |
+| MUT-13 | §7, §11 | Judge the MF1 reader with its exhaustive test under mutation. See MF1-02. | P2 recommended | DONE | Patch 21: `mutmut tests-for-mutant` maps `test_every_prefix_and_byte_replacement`, the checksum-valid descriptor and storage corruption tests, and the inclusive-limit tests to `_read_header`, `_validate_layout` and `_decode_mf` mutants. Campaign A ran all 551 `io/mf_format.py` mutants with this selection: 529 killed and 22 survived, all classified. `also_copy = ["docs"]` lets the full suite collect under mutmut. | pending |
 
 ### Sabotages
 
-15 of 18 were detected at the midterm.
+15 of 18 were detected at the midterm. Patch 21 detected 18 of 18 in disposable copies. Scenario 7 was undetected at `ccc3d25`, because the test-wide `DEBUG_INVARIANTS` rechecked every column. A production-mode regression now detects it. See `docs/injected-bugs.md`.
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| SAB-15 | §12 sabotage 15 | Undetected: quadratic hash join. See CPX-01. | P1 required | DONE | An isolated nested scan precomputed the right keys and preserved all 1,005 and 2,005 ordered pairs. The complexity case failed with 503,496 and 2,006,996 comparisons. The control made 1,000 and 2,000 comparisons. All four ordinary join cases still passed on the fault. | pending |
-| SAB-16 | §12 sabotage 16 | Undetected: `sort` accepts a set. See NEG-07. | P1 required | DONE | The set-key case passed in control. Removing sort's sequence guard caused it to fail in the isolated copy because no TypeError was raised. | pending |
-| SAB-18 | §12 sabotage 18 | Undetected: rolling dtype guard narrowed. See NEG-22. | P1 required | DONE | The separate rolling-only guard was removed. An equivalent relaxed registry guard for sum and mean fails all four String/Categorical cases. See NEG-22. | `f3350aa` |
-| SAB-17 | §12 sabotage 17 | Partially detected: only through the string-subset row. See NEG-09. | P1 required | DONE | Under the missing-column variant, the new subset case failed on KeyError while the preserved string-subset case passed. Both passed in control. | pending |
-| SAB-06 | §12 sabotage 6 | Detected by one table row. See NEG-16. | P2 recommended | DONE | Skipping dtype validation for shared on failed its dedicated isolated regression. Both separate-key regressions passed under that fault; all three passed in control. | pending |
-| SAB-11 | §12 sabotage 11, §4.B | Detected by one test. See ARC-13, ARC-14. | P2 recommended | DONE | A naive Float64 sum-of-squares injection in the shared state fails 30 tests among the focused Series, global, grouped, over and group-local precision cases and existing Welford regressions. | `f3350aa` |
+| SAB-15 | §12 sabotage 15 | Undetected: quadratic hash join. See CPX-01. | P1 required | DONE | An isolated nested scan precomputed the right keys and preserved all 1,005 and 2,005 ordered pairs. The complexity case failed with 503,496 and 2,006,996 comparisons. The control made 1,000 and 2,000 comparisons. All four ordinary join cases still passed on the fault. Patch 21 repeated it: 1 complexity failure with the same counts, and all 75 join tests passed under the fault. | `ccc3d25` |
+| SAB-16 | §12 sabotage 16 | Undetected: `sort` accepts a set. See NEG-07. | P1 required | DONE | The set-key case passed in control. Removing sort's sequence guard caused it to fail in the isolated copy because no TypeError was raised. Patch 21: 1 failed (`unordered-key-set`). | `0f64342` |
+| SAB-18 | §12 sabotage 18 | Undetected: rolling dtype guard narrowed. See NEG-22. | P1 required | DONE | The separate rolling-only guard was removed. An equivalent relaxed registry guard for sum and mean fails all four String/Categorical cases. See NEG-22. Patch 21: narrowing the guard to Boolean failed 2 tests. | `f3350aa` |
+| SAB-17 | §12 sabotage 17 | Partially detected: only through the string-subset row. See NEG-09. | P1 required | DONE | Under the missing-column variant, the new subset case failed on KeyError while the preserved string-subset case passed. Both passed in control. Patch 21 checked both cases separately: the missing column raised `KeyError` instead of `ColumnNotFoundError`, and the bare string raised no `TypeError`. | `0f64342` |
+| SAB-06 | §12 sabotage 6 | Detected by one table row. See NEG-16. | P2 recommended | DONE | Skipping dtype validation for shared on failed its dedicated isolated regression. Both separate-key regressions passed under that fault; all three passed in control. Patch 21 injected the original fault, which skips the check for `left_on`/`right_on`. Both separate-key regressions failed. | `0f64342` |
+| SAB-11 | §12 sabotage 11, §4.B | Detected by one test. See ARC-13, ARC-14. | P2 recommended | DONE | A naive Float64 sum-of-squares injection in the shared state fails 30 tests among the focused Series, global, grouped, over and group-local precision cases and existing Welford regressions. Patch 21: the grouped naive formula failed 15 tests. | `f3350aa` |
 
 ### Algorithmic complexity
 
@@ -689,7 +709,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | MF1-01 | §7 fault injection | Fault tests for temporary-file creation, each write, partial write, close, full disk, cleanup and retry. Implemented by PP-5. | P1 required | DONE | Patch 05 (`5df4722`) covered collisions and exhaustion, permission changes, replacement, cleanup and retry. PP-5 now covers metadata, creation, every write, flush, close and both short and partial writes. Separate cleanup faults verify exception notes and the retained temporary file when unlink fails. | `d94c561` |
-| MF1-02 | §7 | Split `read_mf` into opening and `decode_mf(stream, size)`. Run unit and fuzz tests from memory and keep the byte sweep under mutation. | P2 recommended | DONE | read_mf owns the file and delegates to the bounded stream decoder. Corruption and fuzz tests use BytesIO. The unchanged exhaustive sweep is selected under mutmut. | `18ab6fe` |
+| MF1-02 | §7 | Split `read_mf` into opening and `decode_mf(stream, size)`. Run unit and fuzz tests from memory and keep the byte sweep under mutation. | P2 recommended | DONE | read_mf owns the file and delegates to the bounded stream decoder. Corruption and fuzz tests use BytesIO. The unchanged exhaustive sweep is selected under mutmut. Patch 21 confirmed that the sweep runs under mutmut. See MUT-13. | `18ab6fe` |
 | MF1-03 | §7 | State in `docs/mf1-format.md` which failures the writer survives (no `fsync`). | P2 recommended | DONE | Design 8.6 and the MF1 specification document the no-fsync durability boundary (`5df4722`). Patch 08 details pre-replacement failures, short writes, ENOSPC, failed cleanup and canonical retries. | `d94c561` |
 | MF1-04 | §7, §13 Bug 2 | Test file metadata, not only bytes. See BUG-02. | P1 required | DONE | File modes are checked by the BUG-02 tests, `test_replacement_is_private_until_its_permissions_are_set`, `test_special_mode_bits_are_not_copied` and `test_new_file_matches_an_ordinary_file`. | `5df4722` |
 
@@ -719,7 +739,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 | DOC-06 | §1, §4 | Count `io/csv_io.py` in design 6.2 and drop the exclusion in 8.7. | P2 recommended | DONE | Design 3.4, 6.2, 8.7. | `a20e240` |
 | DOC-07 | §13 Bug 1, §14 | Record the grouped rule in design 8.3 before relying on it. See ARC-04. | P1 required | DONE | Design 4.5, 4.7, 8.3, 8.4. | `a20e240` |
 | DOC-08 | §14, §15.1 | Record the final scope and selected extensions in the design document. | P1 required | DONE | Design 3.5, 14. | `a20e240` |
-| DOC-09 | §6, §7 | Refresh `docs/testing-audit.md` and `docs/injected-bugs.md`, which still describe `c74832d`. | P1 required | TODO | — | — |
+| DOC-09 | §6, §7 | Refresh `docs/testing-audit.md` and `docs/injected-bugs.md`, which still describe `c74832d`. | P1 required | PARTIAL | Patch 21 refreshed the mutation and fault-injection evidence in both files and corrected the stale fault 12 and exhaustive-sweep statements. The other Stage 1 sections still describe the older code. | pending |
 
 ### CSV (remaining MVP)
 
@@ -751,7 +771,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 | LZY-05 | §14, design 8.8 | Constant folding. | P1 selected extension | DONE | `fold_constants` evaluates scalar-only nodes through `evaluate_expr` and keeps the resulting dtype. Tests cover 31 folded constants, operands inside context-dependent expressions, every expression-bearing plan node, expressions that must not fold, and failing constants kept for `collect`. Design 8.8. | `21b7eef` |
 | LZY-06 | §14 | Property: optimized, unoptimized and eager results agree on generated plans. | P1 selected extension | DONE | `test_generated_pipelines_match_eager` (`5f02d51`), `test_generated_rewrites_match_eager` (`21b7eef`), `test_generated_projections_match_eager` and `test_generated_join_pushdown_matches_eager` compare eager, unoptimized and optimized results. The last three verify that their rules fired, and repeated optimization must give an equal plan. | `06c3411` |
 | LZY-07 | §14 | Each rule tested where it applies and where it must not. | P1 selected extension | DONE | All four rules have positive and negative tests of plan structure in `tests/test_lazy_optimizer.py` (`21b7eef`) and `tests/test_lazy_pushdown.py`, with first-error comparisons and generated properties. | `06c3411` |
-| LZY-08 | §14, design 10.8 bug 12 | Sabotage that pushes a predicate to the right side of a left join must be caught. | P1 selected extension | DONE | Moving right-side predicates below a left join was injected into `_join_sources` in an isolated copy. Control: 6 passed. Injected: the same 6 failed. A probe returned (1, None), (2, 20), (3, None) for `score > 10` instead of (2, 20). `test_pushing_into_the_right_of_a_left_join_would_be_wrong` also builds the bad plans explicitly, including `is_null` with a residual filter. `docs/injected-bugs.md` row 12. | `06c3411` |
+| LZY-08 | §14, design 10.8 bug 12 | Sabotage that pushes a predicate to the right side of a left join must be caught. | P1 selected extension | DONE | Moving right-side predicates below a left join was injected into `_join_sources` in an isolated copy. Control: 6 passed. Injected: the same 6 failed. A probe returned (1, None), (2, 20), (3, None) for `score > 10` instead of (2, 20). `test_pushing_into_the_right_of_a_left_join_would_be_wrong` also builds the bad plans explicitly, including `is_null` with a residual filter. `docs/injected-bugs.md` row 12. Patch 21 repeated the production fault in `_join_sources` on the current optimizer: 332 passed in control and 8 failed, including the null-accepting `left-null` counterexample. | `06c3411` |
 
 ### Alternative extensions not selected
 

@@ -2,6 +2,7 @@ from array import array
 from collections.abc import Callable, Sequence
 from math import copysign, inf, isnan, nan
 from struct import pack
+from typing import cast
 
 import pyarrow as pa
 import pytest
@@ -343,6 +344,7 @@ def test_column_owns_its_buffers(dtype: DType, zero: Scalar, other: Scalar) -> N
         (Boolean, "_values", array("q", [0]), "expected a Bitmap"),
         (Boolean, "_values", Bitmap(0), "bitmap length differs from column length"),
         (Boolean, "_values", Bitmap(1, True), "nonzero value at a null position"),
+        (Int64, "_validity", array("q", [0]), "expected a Bitmap"),
         (Int64, "_validity", Bitmap(2), "bitmap length differs from column length"),
         (Int64, "_null_count", 0, "incorrect null count"),
     ],
@@ -486,29 +488,36 @@ def test_roundtrip_and_transformations_against_list_and_arrow(
 
 
 @pytest.mark.parametrize(
-    ("dtype", "accessor"),
+    ("dtype", "accessor", "message"),
     [
-        pytest.param(Int64, Column.int64_storage, id="int64"),
-        pytest.param(Float64, Column.float64_storage, id="float64"),
-        pytest.param(Boolean, Column.boolean_storage, id="boolean"),
-        pytest.param(String, Column.string_storage, id="string"),
-        pytest.param(Categorical, Column.categorical_storage, id="categorical"),
+        pytest.param(Int64, Column.int64_storage, "expected Int64 dtype", id="int64"),
+        pytest.param(Float64, Column.float64_storage, "expected Float64 dtype", id="float64"),
+        pytest.param(Boolean, Column.boolean_storage, "expected a Bitmap", id="boolean"),
+        pytest.param(String, Column.string_storage, "expected string storage", id="string"),
+        pytest.param(
+            Categorical,
+            Column.categorical_storage,
+            "expected categorical storage",
+            id="categorical",
+        ),
     ],
 )
 @pytest.mark.parametrize("values", [[], [None]], ids=["empty", "nullable"])
 def test_storage_accessor_requires_matching_dtype(
-    dtype: DType, accessor: Callable[[Column], object], values: list[None]
+    dtype: DType, accessor: Callable[[Column], object], message: str, values: list[None]
 ) -> None:
     for candidate in DType:
         column = Column(values, candidate)
         if candidate is dtype:
             assert accessor(column) is column.storage
         else:
-            with pytest.raises(InvariantViolation):
+            with pytest.raises(InvariantViolation, match=f"^{message}$"):
                 accessor(column)
 
 
 def test_debug_construction_rejects_malformed_buffers(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(InvariantViolation, match="^expected a Bitmap$"):
+        Column.from_storage(Int64, array("q"), cast(Bitmap, b""))
     with pytest.raises(InvariantViolation, match="^incorrect array typecode$"):
         Column.from_storage(Float64, array("q"), Bitmap(0))
     monkeypatch.setattr(Bitmap, "from_bools", lambda values: Bitmap(0))

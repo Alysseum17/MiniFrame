@@ -362,6 +362,20 @@ def test_filter_checks_overflow_in_boolean_expression() -> None:
             "nulls_last flags must be bools",
             id="nonboolean-flag",
         ),
+        pytest.param(
+            ["a", "b"],
+            {"descending": {True, False}},
+            TypeError,
+            "descending must be a bool or a sequence of bools",
+            id="unordered-descending-set",
+        ),
+        pytest.param(
+            ["a", "b"],
+            {"nulls_last": frozenset({True, False})},
+            TypeError,
+            "nulls_last must be a bool or a sequence of bools",
+            id="unordered-nulls-last-set",
+        ),
     ],
 )
 def test_sort_rejects_invalid_keys_or_flags(
