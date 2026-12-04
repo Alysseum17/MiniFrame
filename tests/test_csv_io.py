@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import cast
 
 import pytest
+from helpers import assert_frame_consistent
 from hypothesis import given
 from hypothesis import strategies as st
 from strategies import scalar_bits
@@ -54,8 +55,7 @@ def assert_frame(
     assert df.columns == list(schema)
     assert df.schema == schema
     assert df.shape == (len(rows), len(schema))
-    for column in df._columns.values():
-        column.check_invariants()
+    assert_frame_consistent(df)
     actual = [tuple(map(scalar_bits, row)) for row in df.rows()]
     assert actual == [tuple(map(scalar_bits, row)) for row in rows]
 
@@ -430,7 +430,6 @@ def test_arbitrary_bytes_give_a_frame_or_documented_error(
             return
     assert valid_text
     assert len(df.columns) == len(set(df.columns)) == df.width
-    for name, column in df._columns.items():
-        column.check_invariants()
-        assert len(column) == df.height
-        assert schema is None or name not in schema or column.dtype is schema[name]
+    assert_frame_consistent(df)
+    for name, dtype in df.schema.items():
+        assert schema is None or name not in schema or dtype is schema[name]

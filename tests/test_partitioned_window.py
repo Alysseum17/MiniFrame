@@ -5,9 +5,10 @@ from typing import cast
 
 import polars as pl
 import pytest
+from helpers import column_of
 from hypothesis import given
 from hypothesis import strategies as st
-from strategies import physical_snapshot
+from strategies import frame_snapshot
 
 from miniframe import (
     Boolean,
@@ -91,10 +92,10 @@ def test_window_restores_interleaved_rows_and_types(
             "a": [3, 10, None, 20, 1, -2, None, None],
         }
     )
-    before = physical_snapshot(frame["a"]._column)
+    before = frame_snapshot(frame)
     assert_window(frame, expr, dtype, expected)
     assert_window(frame.head(0), expr, dtype, [])
-    assert physical_snapshot(frame["a"]._column) == before
+    assert frame_snapshot(frame) == before
 
 
 @pytest.mark.parametrize(
@@ -125,7 +126,7 @@ def test_rank_methods_within_groups(
 
 def test_partitioned_expressions_compose_and_keep_aliases() -> None:
     frame = DataFrame({"k": ["x", "y", "x", "y", "x"], "a": [1, 10, 2, 20, 3]})
-    before = tuple(physical_snapshot(frame[name]._column) for name in frame.columns)
+    before = frame_snapshot(frame)
     running = A.cum_sum().alias("running").over("k")
     shifted = A.shift(1).over("k").alias("previous")
     rolling = A.rolling_sum(2).over("k").alias("rolling")
@@ -144,7 +145,7 @@ def test_partitioned_expressions_compose_and_keep_aliases() -> None:
         .select("running", "previous")
         .equals(result.select("running", "previous"))
     )
-    assert tuple(physical_snapshot(frame[name]._column) for name in frame.columns) == before
+    assert frame_snapshot(frame) == before
 
 
 @pytest.mark.parametrize(
@@ -217,10 +218,10 @@ def test_categorical_scatter_reencodes_different_group_dictionaries() -> None:
 @pytest.mark.parametrize("expr", [A.cum_sum(), A.rolling_sum(2)], ids=["prefix", "rolling-window"])
 def test_partition_local_int64_overflow_leaves_frame_unchanged(expr: Expr) -> None:
     frame = DataFrame({"k": ["x", "y", "x", "y", "x"], "a": [INT64_MAX, -INT64_MAX, 1, 2, -1]})
-    before = tuple(physical_snapshot(frame[name]._column) for name in frame.columns)
+    before = frame_snapshot(frame)
     with pytest.raises(ComputeError, match="^Int64 overflow$"):
         frame.select(expr.over("k"))
-    assert tuple(physical_snapshot(frame[name]._column) for name in frame.columns) == before
+    assert frame_snapshot(frame) == before
     assert_window(frame, A.rolling_sum(3), Int64, [None, None, None, None, INT64_MAX])
 
 
@@ -366,7 +367,7 @@ def test_partitioned_window_builds_one_partition_and_gathers_only_references(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     frame = DataFrame({"k": [1, 2, 1, 2], "a": [2, 3, 4, 5], "unused": [0] * 4})
-    source = frame["a"]._column
+    source = column_of(frame["a"])
     partitions: list[int] = []
     gathered: list[tuple[int, ...]] = []
     build = Partition.from_keys

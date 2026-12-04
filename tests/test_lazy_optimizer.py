@@ -3,7 +3,7 @@ from math import inf, nan
 from typing import Any
 
 import pytest
-from strategies import physical_snapshot, scalar_bits
+from strategies import frame_snapshot, scalar_bits
 
 from miniframe import (
     Boolean,
@@ -55,12 +55,12 @@ def optimized(query: Frame) -> str:
 
 
 def assert_agreement(build: Pipeline, df: DataFrame = DF) -> None:
-    before = [physical_snapshot(df[name]._column) for name in df.columns]
+    before = frame_snapshot(df)
     expected = contents(build(df))
     query = build(df.lazy())
     for optimize in (True, False, True):
         assert contents(query.collect(optimize=optimize)) == expected
-    assert [physical_snapshot(df[name]._column) for name in df.columns] == before
+    assert frame_snapshot(df) == before
 
 
 @pytest.mark.parametrize(

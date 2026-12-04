@@ -6,7 +6,7 @@ from math import copysign, inf, isfinite, nan
 from typing import cast
 
 import pytest
-from helpers import assert_fails
+from helpers import assert_fails, assert_frame_consistent, column_of
 from hypothesis import given
 from hypothesis import strategies as st
 from strategies import (
@@ -318,7 +318,7 @@ def assert_matches_rows(
         rows = source.to_dicts()
     else:
         assert [tuple(map(logical_value, row.values())) for row in rows] == before[2]
-    columns = {name: source[name]._column for name in source.columns}
+    columns = {name: column_of(source[name]) for name in source.columns}
 
     def evaluate() -> Column | Scalar:
         return evaluate_expr(tree.expr, columns, height=source.height)
@@ -348,7 +348,7 @@ def assert_matches_rows(
         projected = select()
         assert projected.shape == (source.height, 1)
         assert projected.schema == {"out": dtype}
-        projected["out"]._column.check_invariants()
+        assert_frame_consistent(projected)
         assert list(map(logical_value, projected["out"].to_list())) == list(
             map(logical_value, expected)
         )

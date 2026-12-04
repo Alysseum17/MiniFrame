@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import BinaryIO, cast
 
 import pytest
+from helpers import assert_frame_consistent
 from hypothesis import example, given
 from hypothesis import strategies as st
 from strategies import scalar_bits, values
@@ -67,8 +68,8 @@ def assert_logical(
     assert df.columns == list(schema)
     assert df.schema == schema
     assert df.shape == (height, len(schema))
+    assert_frame_consistent(df)
     for name, expected in data.items():
-        df._columns[name].check_invariants()
         assert list(map(logical, df[name].to_list())) == list(map(logical, expected))
 
 

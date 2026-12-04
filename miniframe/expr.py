@@ -184,16 +184,19 @@ class Expr:
         )
 
     def rolling_mean(self, window_size: int, min_periods: int | None = None) -> Expr:
+        """Average valid trailing values as Float64, with the minimum rule of rolling_sum."""
         return _Rolling(
             "mean", self, window_size, window.resolve_min_periods(window_size, min_periods)
         )
 
     def rolling_min(self, window_size: int, min_periods: int | None = None) -> Expr:
+        """Take the smallest valid trailing value under the ordering of the min aggregate."""
         return _Rolling(
             "min", self, window_size, window.resolve_min_periods(window_size, min_periods)
         )
 
     def rolling_max(self, window_size: int, min_periods: int | None = None) -> Expr:
+        """Take the largest valid trailing value under the ordering of the max aggregate."""
         return _Rolling(
             "max", self, window_size, window.resolve_min_periods(window_size, min_periods)
         )
@@ -203,9 +206,11 @@ class Expr:
         return _Cumulative("sum", self)
 
     def cum_min(self) -> Expr:
+        """Emit the smallest valid value so far at each non-null row. Null rows stay null."""
         return _Cumulative("min", self)
 
     def cum_max(self) -> Expr:
+        """Emit the largest valid value so far at each non-null row. Null rows stay null."""
         return _Cumulative("max", self)
 
     def rank(self, method: window.RankMethod = "average", descending: bool = False) -> Expr:

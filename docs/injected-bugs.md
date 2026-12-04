@@ -1,4 +1,21 @@
-# Stage 1 fault injection
+# Fault injection
+
+## Fault replay on the Patch 23 source
+
+Patch 23 replayed every catalog on the Patch 23 source (`8e9e347` plus the Patch 23 working tree, whose production changes are docstrings only). The catalogs were not replayed after Patch 23.1 replaced the sort comparator; the changed `ops/sort.py` was checked by a targeted mutmut run instead (testing-audit). The Patch 21 harness applied each fault to a disposable copy, ran a clean control of the same test selection first and restored the pristine sources between faults. The fault edits were mapped to the Patch 22 names (`check_sequence`, `distinct_indices`, `Extreme`, `child_expressions`, `window_size`, `min_periods`). Every edit applied exactly once and every control passed.
+
+| Catalog | Detected on the Patch 23 source |
+|---|---|
+| Instructor sabotages 1–18 | 18 of 18 |
+| Project design faults 1–12 | 12 of 12 |
+| Historical mutation-gap faults (MUT-01 to MUT-04, MUT-08 to MUT-10, 13 variants) | 13 of 13 |
+| Faults derived from Patch 21 genuine survivors (MF1, atomic write, join comparator, sort flags) | 18 of 18 |
+
+Patch 23 also checked that its new tests detect their target faults. An MF1 decoder doing work in proportion to a claimed row count passed the memory bound. It used 1.44 s of process CPU time, which the new test measures after the decoder returns and requires to stay below 0.25 s. A production-mode-only `null_count` fault failed the new debug-versus-production comparison.
+
+The sections below keep the earlier results with the source they ran against.
+
+## Stage 1 fault injection (commit `c74832d`, historical)
 
 All twelve faults were experimentally detected, the twelfth after LazyFrame was implemented. The settings below describe the first eleven runs. Each row below had a passing control on the original code and a failing pytest assertion after changing a single behavior in an isolated source copy. Each run used a fresh Python process, the local source tree, the mutation Hypothesis profile and `pytest -xq`. The runner restored the source after each experiment. No injected implementation is included in the package.
 

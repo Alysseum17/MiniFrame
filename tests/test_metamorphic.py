@@ -5,7 +5,7 @@ import polars as pl
 from helpers import assert_fails, integer
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-from strategies import TreeCase, frames, join_tables, physical_snapshot, tree_cases
+from strategies import TreeCase, frame_snapshot, frames, join_tables, tree_cases
 
 import miniframe as mf
 
@@ -46,7 +46,7 @@ def test_filter_partition_and_commutation(rows: list[tuple], p: TreeCase, q: Tre
 @settings(deadline=None)
 @given(frames(), st.integers(-18, 18))
 def test_inverse_shift_retains_surviving_rows(df: mf.DataFrame, distance: int) -> None:
-    before = [physical_snapshot(df[n]._column) for n in df.columns]
+    before = frame_snapshot(df)
     shifted = df.select(*(mf.col(n).shift(distance).shift(-distance) for n in df.columns))
     assert shifted.schema == df.schema
     assert shifted.shape == df.shape
@@ -56,7 +56,7 @@ def test_inverse_shift_retains_surviving_rows(df: mf.DataFrame, distance: int) -
                 assert shifted[n].slice(i, 1).equals(df[n].slice(i, 1))
             else:
                 assert shifted[n][i] is None
-    assert before == [physical_snapshot(df[n]._column) for n in df.columns]
+    assert before == frame_snapshot(df)
 
 
 def test_composite_outer_join_then_grouped_window() -> None:

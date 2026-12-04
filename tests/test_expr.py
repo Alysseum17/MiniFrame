@@ -83,17 +83,26 @@ def test_validate_literal_bounds(value: int) -> None:
         lit(value)
 
 
-def test_names_and_dtypes() -> None:
+def test_col_builds_a_column_reference() -> None:
     assert isinstance(col(""), _ColumnRef)
     price = col("price")
     assert isinstance(price, _ColumnRef) and price.name == "price"
-    for name in (None, b"price", 42):
-        with pytest.raises(SchemaError, match="^column name must be a string$"):
-            col(name)  # type: ignore[arg-type]
-        with pytest.raises(SchemaError, match="^column name must be a string$"):
-            col("price").alias(name)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("name", [None, b"price", 42], ids=["none", "bytes", "int"])
+def test_column_and_alias_names_must_be_strings(name: object) -> None:
+    with pytest.raises(SchemaError, match="^column name must be a string$"):
+        col(name)  # type: ignore[arg-type]
+    with pytest.raises(SchemaError, match="^column name must be a string$"):
+        col("price").alias(name)  # type: ignore[arg-type]
+
+
+def test_cast_requires_a_dtype() -> None:
     with pytest.raises(SchemaError, match="^unsupported cast dtype: 'Float64'$"):
         col("price").cast("Float64")  # type: ignore[arg-type]
+
+
+def test_output_name_requires_an_expression() -> None:
     with pytest.raises(TypeError, match=r"^expected an expression built with col\(\) or lit\(\)$"):
         output_name("price")  # type: ignore[arg-type]
 
@@ -198,13 +207,17 @@ def test_reduction_metadata(op: str) -> None:
     assert root_aggregation(source.alias("x")) is None
 
 
-def test_immutable_nodes_and_ambiguous_truth() -> None:
+def test_expression_truth_value_is_ambiguous() -> None:
     expr = col("a") == col("a")
     assert isinstance(expr, Expr)
     with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
         bool(expr)
     with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
         _ = 0 < col("a") < 10
+
+
+def test_expression_nodes_are_frozen_and_slotted() -> None:
+    expr = col("a") == col("a")
     with pytest.raises(FrozenInstanceError):
         expr.left = lit(9)  # type: ignore[attr-defined]
     with pytest.raises(FrozenInstanceError):

@@ -5,6 +5,7 @@ from math import isnan
 from typing import Literal, cast
 
 import pytest
+from helpers import assert_frame_consistent
 from hypothesis import given
 from hypothesis import strategies as st
 from strategies import expression_height, expression_value, frame_snapshot, make_frame, values
@@ -219,11 +220,10 @@ def check_results(
             if context in ("filter", "sort"):
                 assert result.schema == source.schema
             for name, dtype in result.schema.items():
-                column = result[name]._column
                 assert isinstance(dtype, DType)
-                assert column.dtype is dtype
-                assert len(column) == result.height
-                column.check_invariants()
+                assert result[name].dtype is dtype
+                assert len(result[name]) == result.height
+            assert_frame_consistent(result)
 
         if isinstance(eager, mf.DataFrame):
             expected = frame_snapshot(eager)[:3]

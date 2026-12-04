@@ -43,7 +43,7 @@ class SinglePass:
         yield from (None, 2)
 
 
-def test_construction_and_metadata() -> None:
+def test_construction_copies_inputs_and_returns_fresh_metadata() -> None:
     source = SinglePass()
     labels = ["Ї", ""]
     df = DataFrame({"id": source, "label": labels}, schema={"label": Categorical})
@@ -56,21 +56,31 @@ def test_construction_and_metadata() -> None:
     assert df.schema == {"id": Int64, "label": Categorical}
     assert df.rows() == [(None, "Ї"), (2, "")]
     assert df.column("label").equals(Series("label", ["Ї", ""], Categorical))
+
+
+@pytest.mark.parametrize("from_mapping", [False, True], ids=["schema-only", "empty-mapping"])
+def test_empty_frame_keeps_the_declared_schema(from_mapping: bool) -> None:
     schema = {"text": String, "flag": Boolean, "cat": Categorical}
-    for empty in (DataFrame(schema=schema), DataFrame({}, schema=schema)):
-        assert empty.columns == list(schema)
-        assert empty.schema == schema
-        assert empty.shape == (0, 3)
+    empty = DataFrame({}, schema=schema) if from_mapping else DataFrame(schema=schema)
+    assert empty.columns == list(schema)
+    assert empty.schema == schema
+    assert empty.shape == (0, 3)
+
+
+def test_empty_column_name_with_an_explicit_dtype() -> None:
     assert DataFrame({"": [None]}, schema={"": Float64}).rows() == [(None,)]
 
 
-def test_from_series() -> None:
+def test_from_series_keeps_names_order_and_values() -> None:
     items = [Series("猫", ["b", None, "a"], Categorical), Series("f", [nan, -0.0, None])]
     frame = DataFrame.from_series(items)
     assert frame.columns == ["猫", "f"]
     assert all(frame[item.name].equals(item) for item in items)
     items.clear()
     assert frame.shape == (3, 2)
+
+
+def test_from_series_without_series_is_the_empty_frame() -> None:
     assert DataFrame.from_series([]).equals(DataFrame())
 
 
@@ -493,22 +503,41 @@ def test_zero_columns() -> None:
     assert df.filter(lit(False)).schema == df.schema
 
 
-def test_float_and_categorical_keys() -> None:
-    df = DataFrame(
+def float_and_categorical_keys() -> DataFrame:
+    return DataFrame(
         {"f": [nan, None, -0.0, nan, 0.0, None, nan], "c": list("bbabbba"), "id": range(7)},
         schema={"c": Categorical},
     )
+
+
+def test_unique_treats_nans_and_zero_signs_as_one_key() -> None:
+    df = float_and_categorical_keys()
     assert df.unique(["c", "f"])["id"].to_list() == [0, 1, 2, 4, 6]
     assert df.unique([])["id"].to_list() == [0]
+
+
+def test_drop_nulls_keeps_nan_rows() -> None:
+    df = float_and_categorical_keys()
     assert df.drop_nulls(["f"])["id"].to_list() == [0, 2, 3, 4, 6]
     assert df.drop_nulls([]).equals(df)
+
+
+def test_sort_orders_float_and_categorical_keys() -> None:
+    df = float_and_categorical_keys()
     assert df.sort(["f", "c"], descending=[True, False], nulls_last=[True, False])[
         "id"
     ].to_list() == [6, 0, 3, 2, 4, 1, 5]
     assert df.sort(-col("id"))["id"].to_list() == list(reversed(range(7)))
-    unique = df["f"].unique()
+
+
+def test_series_unique_keeps_the_first_zero_sign() -> None:
+    unique = float_and_categorical_keys()["f"].unique()
     assert unique.equals(Series("f", [nan, None, 0.0]))
     assert copysign(1, number(unique[2])) == -1
+
+
+def test_frames_with_nulls_differ_from_themselves_without_null_equality() -> None:
+    df = float_and_categorical_keys()
     assert not df.equals(df, null_equal=False)
 
 
@@ -632,8 +661,7 @@ def test_row_operations_against_python(
             tuple(map(canonical, row)) for row in expected
         ]
         for name in names:
-            column = frame[name]._column
-            assert len(column) == frame.height
+            assert len(frame[name]) == frame.height
     expr = col("id") * 2 + 1
     reference = evaluate_expr(expr, {"id": Column(range(len(rows)), Int64)}, height=len(rows))
     assert isinstance(reference, Column)

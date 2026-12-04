@@ -92,6 +92,7 @@ class DataFrame:
 
     @classmethod
     def from_series(cls, series: Sequence[Series]) -> Self:
+        """Build a frame from a sequence of equally long Series, named by their names."""
         check_sequence(series)
         columns = {}
         for item in series:
@@ -146,6 +147,7 @@ class DataFrame:
             raise ColumnNotFoundError(f"column not found: {name!r}") from None
 
     def column(self, name: str) -> Series:
+        """Return the named column as a Series. A missing name raises ColumnNotFoundError."""
         return Series._from_column(name, self._lookup(name))
 
     __getitem__ = column
@@ -213,6 +215,7 @@ class DataFrame:
         return self._from_columns(columns, len(indices))
 
     def filter(self, predicate: Expr) -> Self:
+        """Keep the rows where a Boolean predicate is True, dropping False and null rows."""
         mask = self._evaluate(predicate)
         if mask.dtype is not Boolean:
             raise SchemaError("filter predicate must be Boolean")
@@ -245,6 +248,7 @@ class DataFrame:
         return self._from_columns(kept, self.height)
 
     def rename(self, mapping: Mapping[str, str]) -> Self:
+        """Rename existing columns, keeping their order. Duplicate results raise SchemaError."""
         if not isinstance(mapping, Mapping):
             raise TypeError("rename requires a mapping")
         for source, destination in mapping.items():
@@ -263,9 +267,11 @@ class DataFrame:
         return self._from_columns(columns, length)
 
     def head(self, n: int = 5) -> Self:
+        """Return the first n rows, or every row when the frame is shorter."""
         return self._slice_end(n, tail=False)
 
     def tail(self, n: int = 5) -> Self:
+        """Return the last n rows, or every row when the frame is shorter."""
         return self._slice_end(n, tail=True)
 
     def _subset(self, subset: Sequence[str] | None) -> tuple[Column, ...]:
@@ -279,12 +285,14 @@ class DataFrame:
         return self._take(distinct_indices(self._subset(subset), self.height))
 
     def drop_nulls(self, subset: Sequence[str] | None = None) -> Self:
+        """Remove rows with a null in any subset column, or in any column when subset is None."""
         checks = [column for column in self._subset(subset) if column.null_count]
         if not checks:
             return self._from_columns(self._columns.copy(), self.height)
         return self._take([i for i in range(self.height) if all(c.validity.get(i) for c in checks)])
 
     def vstack(self, other: DataFrame) -> Self:
+        """Append the rows of a frame with the same ordered names and dtypes."""
         if not isinstance(other, DataFrame):
             raise TypeError("other must be a DataFrame")
         if self.columns != other.columns or self.schema != other.schema:
@@ -301,11 +309,13 @@ class DataFrame:
         return LazyFrame(self)
 
     def rows(self) -> list[tuple[CellValue, ...]]:
+        """Return each row as a tuple of logical values in column order, with None for null."""
         return [
             tuple(column.get(i) for column in self._columns.values()) for i in range(self.height)
         ]
 
     def to_dicts(self) -> list[dict[str, CellValue]]:
+        """Return each row as a dict from column name to logical value, with None for null."""
         return [
             {name: column.get(i) for name, column in self._columns.items()}
             for i in range(self.height)

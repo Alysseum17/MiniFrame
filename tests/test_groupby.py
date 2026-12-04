@@ -152,7 +152,7 @@ def test_ordered_text_and_boolean(dtype: DType) -> None:
     assert [result.schema[n] for n in ("s", "end", "low", "high")] == [dtype] * 4
 
 
-def test_empty_and_scalar_inputs() -> None:
+def test_empty_frame_aggregates_keep_the_output_schema() -> None:
     v = col("v")
     df = DataFrame(schema={"k": String, "v": Float64})
     result = df.group_by("k").agg(v.sum(), v.count().alias("n"), v.var().alias("var"))
@@ -163,12 +163,19 @@ def test_empty_and_scalar_inputs() -> None:
         ("n", Int64),
         ("var", Float64),
     ]
+
+
+def test_scalar_key_and_operands_form_one_group_of_every_row() -> None:
     bare = DataFrame({"id": range(4)}).select()
     grouped = bare.group_by(lit(None).cast(Categorical).alias("key"))
     f = lit(None).cast(Float64)
     result = grouped.agg(f.sum().alias("sum"), f.mean().alias("mean"), f.len().alias("len"))
     assert result.rows() == [(None, 0.0, None, 4)]
     assert result.schema == {"key": Categorical, "sum": Float64, "mean": Float64, "len": Int64}
+
+
+def test_aggregating_nothing_returns_the_keys() -> None:
+    df = DataFrame(schema={"k": String, "v": Float64})
     assert df.group_by("k").agg().equals(df.select("k"))
 
 
@@ -263,15 +270,21 @@ def test_errors_even_without_rows(
 
 
 @pytest.mark.parametrize(("limit", "step"), [(INT64_MAX, 1), (INT64_MIN, -1)])
-def test_checked_final_sum_and_unbounded_mean(limit: int, step: int) -> None:
+def test_group_sum_checks_only_the_final_total(limit: int, step: int) -> None:
     df = DataFrame({"k": [0, 1, 0, 0], "v": [limit, -step, step, -step]})
-    grouped = df.group_by("k")
-    assert grouped.agg(col("v").sum()).rows() == [(0, limit), (1, -step)]
-    assert grouped.agg(col("v").mean()).rows() == [(0, limit / 3), (1, -step)]
-    overflowing = df.head(3).group_by("k")
+    assert df.group_by("k").agg(col("v").sum()).rows() == [(0, limit), (1, -step)]
     with pytest.raises(ComputeError, match="^Int64 overflow$"):
-        overflowing.agg(col("v").sum())
-    assert overflowing.agg(col("v").mean()).rows() == [(0, (limit + step) / 2), (1, -step)]
+        df.head(3).group_by("k").agg(col("v").sum())
+
+
+@pytest.mark.parametrize(("limit", "step"), [(INT64_MAX, 1), (INT64_MIN, -1)])
+def test_group_mean_never_overflows(limit: int, step: int) -> None:
+    df = DataFrame({"k": [0, 1, 0, 0], "v": [limit, -step, step, -step]})
+    assert df.group_by("k").agg(col("v").mean()).rows() == [(0, limit / 3), (1, -step)]
+    assert df.head(3).group_by("k").agg(col("v").mean()).rows() == [
+        (0, (limit + step) / 2),
+        (1, -step),
+    ]
 
 
 def test_precision_and_nonfinite_values() -> None:

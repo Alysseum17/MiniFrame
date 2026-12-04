@@ -3,7 +3,8 @@ from collections.abc import Callable
 import pytest
 from strategies import frame_snapshot
 
-from miniframe import DataFrame
+from miniframe import DataFrame, Series
+from miniframe.column import Column
 
 
 def assert_frame_consistent(frame: DataFrame) -> None:
@@ -17,7 +18,7 @@ def assert_frame_consistent(frame: DataFrame) -> None:
         assert series.name == name
         assert series.dtype is dtype
         assert len(series) == frame.height
-        series._column.check_invariants()
+        column_of(series).check_invariants()
 
 
 def assert_fails(
@@ -46,13 +47,24 @@ def assert_frame_storage_matches(restored: DataFrame, original: DataFrame) -> No
     assert_frame_consistent(original)
     assert frame_snapshot(restored) == frame_snapshot(original)
     for name in original.columns:
-        assert restored[name]._column is not original[name]._column
+        assert column_of(restored[name]) is not column_of(original[name])
 
 
 def corrupt_int64_null_placeholder(frame: DataFrame, name: str, position: int) -> None:
-    column = frame[name]._column
+    column = column_of(frame[name])
     assert column.get(position) is None
     column.int64_storage()[position] = 2
+
+
+def column_of(series: Series) -> Column:
+    """Return the storage behind a Series, for tests whose contract is the physical layout."""
+    return series._column
+
+
+def assert_separate_buffers(result: Series, source: Series) -> None:
+    """Check that a result owns its value and validity buffers."""
+    assert column_of(result).storage is not column_of(source).storage
+    assert column_of(result).validity._data is not column_of(source).validity._data
 
 
 def integer(value: object) -> int:

@@ -8,7 +8,7 @@ from sys import float_info
 
 import polars as pl
 import pytest
-from helpers import assert_fails, number
+from helpers import assert_fails, integer, number
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import (
@@ -220,7 +220,7 @@ def test_tie_blocks(
     )
 
 
-def test_expr_composition_and_scalar_broadcast() -> None:
+def test_windows_compose_with_row_expressions() -> None:
     x, y = col("x"), col("y")
     df = DataFrame({"x": [1, 3, None, 4], "y": [2, 1, 2, 2]})
     expr = (x + y).rolling_mean(3, 1)
@@ -229,17 +229,33 @@ def test_expr_composition_and_scalar_broadcast() -> None:
     check(df, (x > 2).cast(Int64).rolling_sum(2, 1), Int64, [0, 1, 1, 1])
     result = df.with_columns((x.cum_sum() * 2).alias("run"))
     assert result.rows() == [(1, 2, 2), (3, 1, 8), (None, 2, None), (4, 2, 16)]
+    assert df.rows() == [(1, 2), (3, 1), (None, 2), (4, 2)]
+
+
+def test_windows_over_literals_broadcast_to_the_frame_height() -> None:
+    df = DataFrame({"x": [1, 3, None, 4], "y": [2, 1, 2, 2]})
     check(df.select(), lit(3).shift(-1), Int64, [3, 3, 3, None])
     check(df, lit(None).cast(Float64).rolling_sum(2, 0), Float64, [0.0] * 4)
     check(df, lit(4).rank(), Float64, [2.5] * 4)
-    for node in (expr, x.cum_sum(), x.rank(), x.shift(1), x.sum().over("y")):
-        assert root_aggregation(node) is None
-        with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
-            bool(node)
-        with pytest.raises(FrozenInstanceError):
-            node.operand = x  # type: ignore[attr-defined]
-        assert not hasattr(node, "__dict__")
-    assert df.rows() == [(1, 2), (3, 1), (None, 2), (4, 2)]
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        pytest.param((col("x") + col("y")).rolling_mean(3, 1), id="rolling"),
+        pytest.param(col("x").cum_sum(), id="cumulative"),
+        pytest.param(col("x").rank(), id="rank"),
+        pytest.param(col("x").shift(1), id="shift"),
+        pytest.param(col("x").sum().over("y"), id="over"),
+    ],
+)
+def test_window_nodes_are_frozen_row_expressions(node: Expr) -> None:
+    assert root_aggregation(node) is None
+    with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
+        bool(node)
+    with pytest.raises(FrozenInstanceError):
+        node.operand = col("x")  # type: ignore[attr-defined]
+    assert not hasattr(node, "__dict__")
 
 
 @pytest.mark.parametrize(
@@ -385,55 +401,69 @@ def test_over_preserves_alias(expr: Expr) -> None:
     )
 
 
-def test_over_all_reductions() -> None:
-    keys = [nan, None, nan, -0.0, None, 0.0, nan, nan]
-    labels = ["b", "a", "b", "x", "a", "x", "a", "b"]
-    values = [2, None, 4, 1, None, 9, 6, None]
-    df = DataFrame({"k": keys, "c": labels, "x": values}, schema={"c": Categorical})
-    operand = col("x") * 2
+OVER_REDUCTIONS = [
+    "sum",
+    "min",
+    "max",
+    "mean",
+    "std",
+    "var",
+    "first",
+    "last",
+    "n_unique",
+    "count",
+    "len",
+]
+
+
+def reduction_partitions() -> DataFrame:
+    return DataFrame(
+        {
+            "k": [nan, None, nan, -0.0, None, 0.0, nan, nan],
+            "c": ["b", "a", "b", "x", "a", "x", "a", "b"],
+            "x": [2, None, 4, 1, None, 9, 6, None],
+        },
+        schema={"c": Categorical},
+    )
+
+
+@pytest.mark.parametrize("op", OVER_REDUCTIONS)
+def test_over_reduction_matches_each_partition(op: str) -> None:
+    df = reduction_partitions()
+    keys, labels, values = df["k"].to_list(), df["c"].to_list(), df["x"].to_list()
     partitions = [(order(k), c) for k, c in zip(keys, labels, strict=True)]
-    for op in (
-        "sum",
-        "min",
-        "max",
-        "mean",
-        "std",
-        "var",
-        "first",
-        "last",
-        "n_unique",
-        "count",
-        "len",
-    ):
-        expected = []
-        for key in partitions:
-            observations = [
-                2 * v if v is not None else None
-                for k, v in zip(partitions, values, strict=True)
-                if k == key
-            ]
-            valid = [v for v in observations if v is not None]
-            reductions = {
-                "sum": sum(valid),
-                "min": min(valid, default=None),
-                "max": max(valid, default=None),
-                "mean": sum(valid) / len(valid) if valid else None,
-                "var": variance(valid) if len(valid) > 1 else None,
-                "std": stdev(valid) if len(valid) > 1 else None,
-                "first": observations[0],
-                "last": observations[-1],
-                "count": len(valid),
-                "len": len(observations),
-                "n_unique": len(set(observations)),
-            }
-            expected.append(reductions[op])
-        expr = getattr(operand, op)().alias("inside").over(col("k"), "c").alias("out")
-        dtype = Float64 if op in ("mean", "std", "var") else Int64
-        check(df, expr, dtype, expected)
-        check(df.head(0), expr, dtype, [])
+    expected = []
+    for key in partitions:
+        observations = [
+            2 * integer(v) if v is not None else None
+            for k, v in zip(partitions, values, strict=True)
+            if k == key
+        ]
+        valid = [v for v in observations if v is not None]
+        reductions = {
+            "sum": sum(valid),
+            "min": min(valid, default=None),
+            "max": max(valid, default=None),
+            "mean": sum(valid) / len(valid) if valid else None,
+            "var": variance(valid) if len(valid) > 1 else None,
+            "std": stdev(valid) if len(valid) > 1 else None,
+            "first": observations[0],
+            "last": observations[-1],
+            "count": len(valid),
+            "len": len(observations),
+            "n_unique": len(set(observations)),
+        }
+        expected.append(reductions[op])
+    expr = getattr(col("x") * 2, op)().alias("inside").over(col("k"), "c").alias("out")
+    dtype = Float64 if op in ("mean", "std", "var") else Int64
+    check(df, expr, dtype, expected)
+    check(df.head(0), expr, dtype, [])
+    assert df.equals(reduction_partitions())
+
+
+def test_over_a_computed_null_key() -> None:
+    df = reduction_partitions()
     check(df, lit(1).sum().over(col("x").is_null()), Int64, [5, 3, 5, 5, 3, 5, 5, 3])
-    rebuilt = DataFrame({"k": keys, "c": labels, "x": values}, schema={"c": Categorical})
-    assert df.equals(rebuilt)
 
 
 VALUES: dict[DType, st.SearchStrategy[CellValue]] = {

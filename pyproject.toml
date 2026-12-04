@@ -48,6 +48,9 @@ addopts = "--import-mode=importlib --ignore=tests/benchmarks"
 branch = true
 source = ["miniframe"]
 
+[tool.coverage.report]
+fail_under = 90
+
 [tool.mutmut]
 process_isolation = "forkserver"
 forkserver_warmup = "none"

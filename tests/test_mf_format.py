@@ -8,11 +8,17 @@ from io import BufferedReader, BufferedWriter, BytesIO, FileIO
 from pathlib import Path
 from stat import S_IMODE
 from struct import calcsize, pack, pack_into, unpack, unpack_from
+from time import process_time
 from typing import BinaryIO, Literal, cast
 from zlib import crc32
 
 import pytest
-from helpers import assert_fails, assert_frame_storage_matches, corrupt_int64_null_placeholder
+from helpers import (
+    assert_fails,
+    assert_frame_storage_matches,
+    column_of,
+    corrupt_int64_null_placeholder,
+)
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import frames
@@ -74,12 +80,15 @@ def rejected(data: bytes | bytearray, message: str | None = None) -> None:
         assert str(error.value) == message
 
 
-def test_golden_nullable_boolean(tmp_path: Path) -> None:
-    df = mf.DataFrame({"b": [True, None, False]})
+def test_golden_file_reads_as_nullable_boolean(tmp_path: Path) -> None:
     path = tmp_path / "golden.mf"
     path.write_bytes(GOLDEN)
-    assert_frame_storage_matches(mf.read_mf(str(path)), df)
-    mf.write_mf(df, str(path))
+    assert_frame_storage_matches(mf.read_mf(str(path)), mf.DataFrame({"b": [True, None, False]}))
+
+
+def test_writer_reproduces_the_golden_file(tmp_path: Path) -> None:
+    path = tmp_path / "golden.mf"
+    mf.write_mf(mf.DataFrame({"b": [True, None, False]}), str(path))
     assert path.read_bytes() == GOLDEN
 
 
@@ -204,8 +213,8 @@ def test_sliced_category_dictionaries_stay_independent(tmp_path: Path) -> None:
         mf.write_mf(original, path)
         restored = mf.read_mf(path)
         assert_frame_storage_matches(restored, original)
-        assert restored["left"]._column.categorical_storage().dictionary == ("unused", "x", "y")
-        assert restored["right"]._column.categorical_storage().dictionary == ("y", "x")
+        assert column_of(restored["left"]).categorical_storage().dictionary == ("unused", "x", "y")
+        assert column_of(restored["right"]).categorical_storage().dictionary == ("y", "x")
 
 
 def test_every_prefix_and_byte_replacement() -> None:
@@ -379,8 +388,8 @@ def test_malformed_bounded_dictionary(dictionary: bytes, reason: str) -> None:
     )
 
 
-def test_tiny_files_with_extreme_claims_have_bounded_allocation() -> None:
-    samples = [
+def extreme_claims() -> list[tuple[bytes, str]]:
+    return [
         (wire(8_388_608, [(b"i", 1, 0, [b""])]), "Column 'i': incorrect buffer length"),
         (
             wire(8_388_608, [(bytes([65 + n]), 1, 0, [b""]) for n in range(5)]),
@@ -399,7 +408,10 @@ def test_tiny_files_with_extreme_claims_have_bounded_allocation() -> None:
             "Column 'c' dictionary: invalid entry count",
         ),
     ]
-    for sample, reason in samples:
+
+
+def test_tiny_files_with_extreme_claims_have_bounded_allocation() -> None:
+    for sample, reason in extreme_claims():
         tracemalloc.start()
         try:
             rejected(sample, reason)
@@ -407,6 +419,13 @@ def test_tiny_files_with_extreme_claims_have_bounded_allocation() -> None:
         finally:
             tracemalloc.stop()
         assert peak < 1024 * 1024
+
+
+def test_tiny_files_with_extreme_claims_are_rejected_using_little_cpu_time() -> None:
+    for sample, reason in extreme_claims():
+        start = process_time()
+        rejected(sample, reason)
+        assert process_time() - start < 0.25
 
 
 def test_oversized_file_is_rejected(tmp_path: Path) -> None:

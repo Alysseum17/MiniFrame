@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 
 from miniframe import Boolean, Categorical, ComputeError, DType, Float64, Int64, SchemaError, String
 from miniframe.column import Column
-from miniframe.dtype import INT64_MAX, INT64_MIN
+from miniframe.dtype import INT64_MAX, INT64_MIN, CellValue
 from miniframe.kernels.aggregate import (
     aggregate_count,
     aggregate_first,
@@ -86,31 +86,51 @@ def test_text_aggregates_after_slice(dtype: DType) -> None:
 
 
 @pytest.mark.parametrize("special", [inf, -inf, nan])
-def test_nonfinite_samples(special: float) -> None:
+def test_single_valid_nonfinite_sample_has_no_spread(special: float) -> None:
     singleton = Column([None, special], Float64)
     assert aggregate_var(singleton) is aggregate_std(singleton) is None
+
+
+@pytest.mark.parametrize("special", [inf, -inf, nan])
+def test_nonfinite_samples_are_counted_and_make_the_spread_nan(special: float) -> None:
     column = Column([None, 1.0, special, special], Float64)
     assert aggregate_count(column) == 3
     assert aggregate_n_unique(column) == 3
     assert isnan(number(aggregate_std(column))) and isnan(number(aggregate_var(column)))
-    for kernel in (aggregate_sum, aggregate_mean):
-        result = kernel(column)
-        if isnan(special):
-            assert isnan(number(result))
-        else:
-            assert result == special
-        assert isnan(number(kernel(Column([-inf, inf], Float64))))
 
 
-def test_nan_order_distinct_keys_and_endpoints() -> None:
+@pytest.mark.parametrize("special", [inf, -inf, nan])
+@pytest.mark.parametrize("kernel", [aggregate_sum, aggregate_mean], ids=["sum", "mean"])
+def test_sum_and_mean_propagate_a_nonfinite_sample(
+    kernel: Callable[[Column], CellValue], special: float
+) -> None:
+    result = kernel(Column([None, 1.0, special, special], Float64))
+    if isnan(special):
+        assert isnan(number(result))
+    else:
+        assert result == special
+
+
+@pytest.mark.parametrize("kernel", [aggregate_sum, aggregate_mean], ids=["sum", "mean"])
+def test_opposite_infinities_sum_to_nan(kernel: Callable[[Column], CellValue]) -> None:
+    assert isnan(number(kernel(Column([-inf, inf], Float64))))
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reversed"])
+def test_nan_is_the_largest_float_whatever_the_row_order(reverse: bool) -> None:
     values = [float("nan"), -0.0, 0.0, -inf, None, inf, float("nan")]
-    for ordered in (values, list(reversed(values))):
-        column = Column(ordered, Float64)
-        assert aggregate_min(column) == -inf
-        assert isnan(number(aggregate_max(column)))
-        assert aggregate_n_unique(column) == 5
-        assert isnan(number(aggregate_first(column))) and isnan(number(aggregate_last(column)))
+    column = Column(values[::-1] if reverse else values, Float64)
+    assert aggregate_min(column) == -inf
+    assert isnan(number(aggregate_max(column)))
+    assert aggregate_n_unique(column) == 5
+    assert isnan(number(aggregate_first(column))) and isnan(number(aggregate_last(column)))
+
+
+def test_min_of_only_nans_is_nan() -> None:
     assert isnan(number(aggregate_min(Column([nan, None, nan], Float64))))
+
+
+def test_first_and_last_keep_the_sign_of_zero() -> None:
     zeros = Column([-0.0, None, 0.0], Float64)
     assert [copysign(1.0, number(f(zeros))) for f in (aggregate_first, aggregate_last)] == [
         -1.0,
@@ -119,15 +139,17 @@ def test_nan_order_distinct_keys_and_endpoints() -> None:
 
 
 @pytest.mark.parametrize("bound,step", [(INT64_MAX, 1), (INT64_MIN, -1)])
-def test_int64_intermediate_overflow(bound: int, step: int) -> None:
-    column = Column([bound, None, step, -step], Int64)
-    assert aggregate_sum(column) == bound
-    assert aggregate_mean(column) == bound / 3
-    overflowing = Column([bound, step], Int64)
-    with pytest.raises(ComputeError, match="^Int64 overflow$"):
-        aggregate_sum(overflowing)
-    assert aggregate_mean(overflowing) == (bound + step) / 2
+def test_int64_sum_checks_only_the_final_total(bound: int, step: int) -> None:
+    assert aggregate_sum(Column([bound, None, step, -step], Int64)) == bound
     assert aggregate_sum(Column([bound, -step, step], Int64)) == bound
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
+        aggregate_sum(Column([bound, step], Int64))
+
+
+@pytest.mark.parametrize("bound,step", [(INT64_MAX, 1), (INT64_MIN, -1)])
+def test_int64_mean_never_overflows(bound: int, step: int) -> None:
+    assert aggregate_mean(Column([bound, None, step, -step], Int64)) == bound / 3
+    assert aggregate_mean(Column([bound, step], Int64)) == (bound + step) / 2
 
 
 @pytest.mark.parametrize(

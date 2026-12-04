@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
+from helpers import assert_frame_consistent
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
@@ -400,10 +401,9 @@ class FrameMachine(RuleBasedStateMachine):
         assert self.frame.height <= MAX_HEIGHT
         assert self.frame.width <= MAX_WIDTH
         assert list(self.frame.schema.items()) == list(self.schema.items())
+        assert_frame_consistent(self.frame)
         for name in self.schema:
-            column = self.frame[name]._column
-            column.check_invariants()
-            assert list(map(logical_value, column.to_list())) == [
+            assert list(map(logical_value, self.frame[name].to_list())) == [
                 logical_value(row[name]) for row in self.rows
             ]
         self.previous = (self.frame, frame_snapshot(self.frame))

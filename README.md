@@ -130,28 +130,49 @@ SELECT ['id', col('amount').alias('total')]
 
 ## Documentation
 
-- [Design Document](docs/design-doc.md)
+- [Design Document](docs/design-doc.md): API, semantics, storage, algorithms and testing strategy
+- [MF1 format](docs/mf1-format.md): the binary file layout
+- [Testing audit](docs/testing-audit.md): final coverage, mutation, fault-injection, benchmark and
+  core-size evidence
+- [Injected bugs](docs/injected-bugs.md): the design faults and instructor sabotages
+- [Feedback tracker](docs/FEEDBACK_TRACKER.md): the status of every midterm feedback item
 
 ## Status
 
-In development. See the design document for the implementation status.
+The design document's MVP and both selected extensions, partitioned windows and LazyFrame, are
+implemented and tested. Counted with cloc under the midterm Appendix A classification, the
+algorithmic core has 3,557 lines, or 3,218 without the judgment files added since that count was made
+(`docs/testing-audit.md`). Remaining open items are listed in the feedback tracker.
 
 ## Development
 
 Use uv to set up Python 3.14 and install MiniFrame with its development dependencies.
 
 ```bash
-uv sync
+uv sync --locked
 ```
 
-Run the tests, lint checks, formatting checks, and branch coverage report.
+These are the checks that CI runs. The coverage run fails below 90% (`fail_under` in
+`pyproject.toml`) and uses the larger `ci` Hypothesis profile.
 
 ```bash
-uv run pytest
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest --cov=miniframe --cov-branch
+uv run mypy miniframe tests
+HYPOTHESIS_PROFILE=ci uv run pytest --cov=miniframe --cov-branch
 ```
 
-Hypothesis uses the `dev` profile by default. Set `HYPOTHESIS_PROFILE` to `ci` or
-`mutation` to select a different profile.
+For a quicker local run use `uv run pytest`. Hypothesis uses the `dev` profile by default. Set
+`HYPOTHESIS_PROFILE` to `ci` or `mutation` to select a different profile.
+
+Timing benchmarks live in `tests/benchmarks/` and are excluded from the default run. Run them
+explicitly. The scale module runs the design document's scenarios on up to 1,000,000 rows and
+takes about 25 minutes. Deterministic work-count checks in `tests/test_complexity.py` run with the
+normal suite.
+
+```bash
+uv run pytest tests/benchmarks/test_runtime_benchmarks.py
+uv run pytest -s tests/benchmarks/test_scale_benchmarks.py
+```
+
+Count the code lines of each module with `cloc --by-file miniframe`.

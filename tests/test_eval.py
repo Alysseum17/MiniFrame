@@ -233,22 +233,37 @@ def test_comparison_boundaries(operation: Callable) -> None:
     assert_column(result, Boolean, [None if v is None else operation(v, 5) for v in values])
 
 
-def test_ieee_and_strict_cast() -> None:
-    columns = {
+def ieee_columns() -> dict[str, Column]:
+    return {
         "f": Column([nan, None, inf, -0.0], Float64),
         "s": Column(["2", None, "-5", "0"], String),
     }
-    f = col("f")
-    assert_column(evaluate_expr(f == f, columns, height=4), Boolean, [False, None, True, True])
-    assert_column(evaluate_expr(f != f, columns, height=4), Boolean, [True, None, False, False])
-    assert_column(evaluate_expr(f > 0, columns, height=4), Boolean, [False, None, True, False])
-    assert_column(
-        evaluate_expr(f.is_null(), columns, height=4), Boolean, [False, True, False, False]
-    )
+
+
+@pytest.mark.parametrize(
+    ("make", "expected"),
+    [
+        pytest.param(lambda f: f == f, [False, None, True, True], id="nan-is-not-equal"),
+        pytest.param(lambda f: f != f, [True, None, False, False], id="nan-is-unequal"),
+        pytest.param(lambda f: f > 0, [False, None, True, False], id="negative-zero-not-positive"),
+        pytest.param(lambda f: f.is_null(), [False, True, False, False], id="nan-is-not-null"),
+    ],
+)
+def test_float_comparisons_follow_ieee(
+    make: Callable[[Expr], Expr], expected: list[bool | None]
+) -> None:
+    assert_column(evaluate_expr(make(col("f")), ieee_columns(), height=4), Boolean, expected)
+
+
+def test_zero_divided_by_zero_is_a_nan_scalar() -> None:
     quotient = evaluate_expr(lit(0) / 0, {}, height=0)
     assert isinstance(quotient, Scalar)
     assert isnan(number(quotient.value))
-    assert_column(evaluate_expr(col("s").cast(Int64), columns, height=4), Int64, [2, None, -5, 0])
+
+
+def test_string_cast_to_int64_parses_each_value() -> None:
+    result = evaluate_expr(col("s").cast(Int64), ieee_columns(), height=4)
+    assert_column(result, Int64, [2, None, -5, 0])
 
 
 @pytest.mark.parametrize(
@@ -467,16 +482,25 @@ def test_composed_kernels(xs: list[int | None]) -> None:
     assert_column(column, Int64, xs)
 
 
-def test_public_exports_and_typed_null_contract() -> None:
+def test_public_exports_include_cell_value_and_group_by() -> None:
     assert {"CellValue", "GroupBy"} <= set(mf.__all__)
     assert get_type_hints(mf.Series.__getitem__)["return"] is mf.CellValue
-    source = mf.DataFrame({"x": [1, None]})
-    assert type(source.group_by("x")) is mf.GroupBy
+    assert type(mf.DataFrame({"x": [1, None]}).group_by("x")) is mf.GroupBy
+
+
+def test_untyped_null_cannot_broadcast() -> None:
     with pytest.raises(mf.SchemaError, match="^an untyped null needs a dtype to broadcast$"):
-        source.select(mf.lit(None))
-    result = source.select(mf.lit(None).cast(mf.Int64).alias("x"))
+        mf.DataFrame({"x": [1, None]}).select(mf.lit(None))
+
+
+def test_typed_null_broadcasts_to_the_frame_height() -> None:
+    result = mf.DataFrame({"x": [1, None]}).select(mf.lit(None).cast(mf.Int64).alias("x"))
     assert result.schema == {"x": mf.Int64}
     assert result.rows() == [(None,), (None,)]
+
+
+def test_filling_nulls_with_null_changes_nothing() -> None:
+    source = mf.DataFrame({"x": [1, None]})
     assert source.select(mf.col("x").fill_null(None)).equals(source)
     assert source["x"].fill_null(None).equals(source["x"])
 

@@ -26,25 +26,21 @@ def _flags(value: bool | Sequence[bool], count: int, name: str) -> tuple[bool, .
     return tuple(value)
 
 
-def _compare_rows(keys: list[_SortKey], left: int, right: int) -> int:
+def _precedes(keys: list[_SortKey], first: int, second: int) -> bool:
     for values, descending, nulls_last in keys:
-        a, b = values[left], values[right]
+        a, b = values[first], values[second]
         if a == b:
             continue
-        if a is None:
-            return 1 if nulls_last else -1
-        if b is None:
-            return -1 if nulls_last else 1
-        if isinstance(a, float) and isnan(a):
-            if isinstance(b, float) and isnan(b):
-                continue
-            order = 1
-        elif isinstance(b, float) and isnan(b):
-            order = -1
-        else:
-            order = -1 if lt(a, b) else 1
-        return -order if descending else order
-    return 0
+        if a is None or b is None:
+            return (a is None) != nulls_last
+        a_nan = isinstance(a, float) and isnan(a)
+        b_nan = isinstance(b, float) and isnan(b)
+        if a_nan and b_nan:
+            continue
+        if a_nan or b_nan:
+            return b_nan != descending
+        return lt(a, b) != descending
+    return False
 
 
 def _key_values(column: Column) -> Sequence[CellValue]:
@@ -90,7 +86,7 @@ def argsort(
             left, right = start, middle
             for out in range(start, stop):
                 if right == stop or (
-                    left < middle and _compare_rows(keys, source[left], source[right]) <= 0
+                    left < middle and not _precedes(keys, source[right], source[left])
                 ):
                     destination[out] = source[left]
                     left += 1

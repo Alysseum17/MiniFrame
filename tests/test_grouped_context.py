@@ -6,6 +6,7 @@ from typing import get_args
 
 import polars as pl
 import pytest
+from helpers import column_of
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import frame_snapshot, result_value
@@ -707,7 +708,7 @@ def test_evaluation_contexts_agree(local: bool, data: st.DataObject) -> None:
 @given(cases(local=True))
 def test_fast_and_general_paths_agree(case: Case) -> None:
     df = frame_of(case.rows)
-    columns = {name: df[name]._column for name in df.columns}
+    columns = {name: column_of(df[name]) for name in df.columns}
     groups = reference_groups(case)
     group_ids = {i: g for g, rows in enumerate(groups) for i in rows}
     partition = Partition(tuple(group_ids[i] for i in range(df.height)), tuple(map(tuple, groups)))

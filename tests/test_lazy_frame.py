@@ -5,10 +5,10 @@ from math import inf, nan
 from typing import Any, cast
 
 import pytest
-from helpers import assert_fails
+from helpers import assert_fails, assert_frame_consistent
 from hypothesis import given
 from hypothesis import strategies as st
-from strategies import frame_inputs, make_frame, physical_snapshot, scalar_bits, values
+from strategies import frame_inputs, frame_snapshot, make_frame, scalar_bits, values
 
 from miniframe import (
     Boolean,
@@ -55,23 +55,18 @@ def contents(df: DataFrame) -> tuple[object, ...]:
     return df.shape, list(df.schema.items()), rows
 
 
-def physical(df: DataFrame) -> list[object]:
-    return [physical_snapshot(df[name]._column) for name in df.columns]
-
-
 def assert_equivalent(build: Pipeline, df: DataFrame) -> DataFrame:
-    before = physical(df)
+    before = frame_snapshot(df)
     expected = build(df)
     query = build(df.lazy())
     assert isinstance(query, LazyFrame)
     for optimize in (False, True):
         result = query.collect(optimize=optimize)
         assert contents(result) == contents(expected)
-        for column in result._columns.values():
-            column.check_invariants()
+        assert_frame_consistent(result)
     once = optimize_plan(query._plan)
     assert explain(optimize_plan(once)) == explain(once)
-    assert physical(df) == before
+    assert frame_snapshot(df) == before
     return expected
 
 
@@ -199,13 +194,23 @@ def test_vstack_matches_eager() -> None:
         assert contents(query.collect()) == contents(DF.head(1).vstack(DF.tail(2)))
 
 
-def test_zero_column_frames_keep_height() -> None:
+def test_zero_column_frame_keeps_its_height_when_collected() -> None:
     empty = DF.select()
     assert empty.shape == (6, 0)
-    query = empty.lazy()
-    assert query.collect().shape == (6, 0)
-    assert query.head(4).vstack(empty).collect().shape == (10, 0)
-    assert query.with_columns(lit(1).alias("one")).collect().rows() == [(1,)] * 6
+    assert empty.lazy().collect().shape == (6, 0)
+
+
+def test_zero_column_frames_stack_their_heights() -> None:
+    empty = DF.select()
+    assert empty.lazy().head(4).vstack(empty).collect().shape == (10, 0)
+
+
+def test_literal_column_takes_the_height_of_a_zero_column_frame() -> None:
+    query = DF.select().lazy().with_columns(lit(1).alias("one"))
+    assert query.collect().rows() == [(1,)] * 6
+
+
+def test_empty_frame_collects_to_an_empty_frame() -> None:
     assert DataFrame().lazy().collect().shape == (0, 0)
 
 
@@ -424,14 +429,14 @@ DEFERRED_ERRORS: list[Any] = [
 def test_errors_are_deferred_and_match_eager(
     build: Pipeline, error: type[Exception], message: str
 ) -> None:
-    before = physical(DF)
+    before = frame_snapshot(DF)
     assert_fails(lambda: build(DF), error, message, DF, SIDE)
     query = build(DF.lazy())
     description = query.explain()
     for optimize in (False, True, False):
         assert_fails(partial(query.collect, optimize=optimize), error, message, DF, SIDE)
     assert query.explain() == description
-    assert physical(DF) == before
+    assert frame_snapshot(DF) == before
 
 
 CONSTRUCTION_ERRORS: list[Any] = [

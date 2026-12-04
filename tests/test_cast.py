@@ -93,16 +93,22 @@ def test_conversion_matrix_and_ownership(source: DType, target: DType) -> None:
         assert_result(column, source, values)
 
 
-def test_float_identity_and_numeric_limits() -> None:
+def test_float64_identity_cast_preserves_every_bit() -> None:
     values = [nan, inf, -inf, -0.0, 0.0, None]
     source = Column(values, Float64)
     copy = cast_column(source, Float64)
     assert_result(copy, Float64, values)
     assert bytes(copy.float64_storage()) == bytes(source.float64_storage())
+
+
+def test_exact_int64_values_round_trip_through_float64() -> None:
     exact = [INT64_MIN, 2**53 - 1, 2**53, 2**53 + 2, INT64_MAX - 1023]
     floats = cast_column(Column(exact, Int64), Float64)
     assert_result(floats, Float64, list(map(float, exact)))
     assert_result(cast_column(floats, Int64), Int64, exact)
+
+
+def test_negative_zero_casts_to_int64_zero() -> None:
     assert_result(cast_column(Column([-0.0, None], Float64), Int64), Int64, [0, None])
 
 

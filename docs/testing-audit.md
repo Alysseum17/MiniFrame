@@ -1,8 +1,253 @@
-# MiniFrame Stage 1 quality audit
+# MiniFrame quality audit
 
-**Stage 1 engineering milestone reached. Strict design-document MVP incomplete.** The working engine contains 2,573 conventional Python code lines. The stricter exclusions give a conservative estimate of about 1,450 algorithmic lines. Branch coverage exceeds 90%. The full mutation gate, CSV API and 3,000-line algorithmic threshold remain open. Patch 21 later executed the full configured mutation population. See [Patch 21 full mutation campaigns](#patch-21-full-mutation-campaigns).
+## Final audit (Patch 23 and 23.1)
 
-## Engine and tests
+This section describes the final source: commit `8e9e347` plus the uncommitted Patch 23 and Patch 23.1 changes. Production changes are the contract docstrings of Patch 23 and the Boolean sort predicate of Patch 23.1 (STY-11). The later sections keep earlier results and name the commit each one ran against. They are not results for the final source unless this section says so.
+
+### Commands and the source they ran on
+
+Rows marked "Patch 23 source" ran before Patch 23.1 replaced the sort comparator. Every other row ran on the final Patch 23.1 source.
+
+Linux x86-64 (Intel Core i5-13500H, 16 logical CPUs, 31 GiB RAM, kernel 7.3.7), CPython 3.14.10, uv 0.13.8 locally. CI pins uv 0.13.9. Remote CI was not run.
+
+| Command | Result |
+|---|---|
+| `uv run ruff check .` and `uv run ruff format --check .` | Passed, 78 files already formatted |
+| `uv run mypy miniframe tests` | Success: no issues found in 73 source files |
+| `HYPOTHESIS_PROFILE=ci uv run --locked pytest --cov=miniframe --cov-branch` | 3,015 passed in 581.17 s. Coverage 99.34%, so the `fail_under = 90` gate passed |
+| `uv run pytest -q`, default dev profile, after all changes | 3,015 passed in 129.18 s |
+| Targeted mutmut run of `ops/sort.py` (Patch 23.1) | 157 mutants: 151 killed, 1 timeout, 5 equivalent survivors, in 284 s |
+| `uv run pytest tests/benchmarks/test_runtime_benchmarks.py` | 23 passed in 6.47 s |
+| `uv run pytest -s tests/benchmarks/test_scale_benchmarks.py` | 55 passed in 1,395 s. The 19 join and group-by cases, rerun with strengthened oracles: 19 passed in 922.5 s |
+| `cloc --quiet --by-file miniframe` with the Appendix A classification | 3,557 core lines; 3,218 without the new judgment files |
+| H1 to H5 and PP1 to PP6, ci profile (Patch 23 source) | 245 passed |
+| PP6 expression fuzz, 2,300 examples per context (Patch 23 source) | 7 passed in 206.38 s, 16,100 trees |
+| Fault replay of all four catalogs (Patch 23 source) | 61 of 61 detected, every control passed |
+| `git diff --check` | Passed |
+
+### Coverage
+
+Statement coverage is **3,240/3,253 (99.60%)** and branch coverage is **1,247/1,264 (98.66%)**, 99.34% combined. The project configures no exclusions. coverage.py's default rules skip 20 lines of type-only declarations: the `@overload` stubs in `column.py`, the `...` protocol bodies in `kernels/aggregate.py` and the `if TYPE_CHECKING:` import in `frame.py`.
+
+Patch 23 added two tests for consequential gaps. The debug-versus-production comparison covers the production branch of `Column` construction (`column.py` 224), which the suite missed because `conftest.py` enables invariant checks. The lazy join test with an invalid input covers the schema error path in `lazy/schema.py` 194. The 13 missed lines and 17 missed arcs left are not reachable through the public API on supported platforms:
+
+| Location | Why it is not covered |
+|---|---|
+| `column.py` 38, 41 | Import-time platform checks for a 4-byte `array('i')`, 8-byte `q`/`d` and little-endian order. They raise only on unsupported platforms. |
+| `dtype.py` 41→exit, 56→exit; `lazy/explain.py` 155→exit; `lazy/optimizer.py` 277→exit; `lazy/plan.py` 164→exit; `lazy/schema.py` 178→exit | Exhaustive `match` statements over closed sets of members or plan nodes. The fall-through arc exists only for a member that does not exist. |
+| `eval.py` 224; `ops/groupby.py` 61, 65, 69 | Defensive shape checks on partitioned window results. Patch 21 found the mutants here unreachable, because every window operation returns one value per input row. |
+| `expr.py` 399–400 | `with_children` on an expression without operands. Every caller passes only expressions that have operands. |
+| `io/_atomic.py` 51 | A `FileNotFoundError` whose errno is not ENOENT. The operating system does not raise one. |
+| `lazy/explain.py` 93–94, 102 | Fallback formatting for expression and argument types that the builders never place in a plan. |
+| `lazy/optimizer.py` 208 | A projection with an unknown input schema or duplicate outputs. A predicate moves only when its input schema is known, so this check is defensive. Probes with a missing column and with duplicate outputs below a filter did not reach it. |
+
+Subprocess tests run MiniFrame without coverage tracing, so their lines are not counted.
+
+### Mutation and fault evidence
+
+The full mutmut campaigns ran in Patch 21 on `ccc3d25`, before the Patch 21 test additions and the Patch 22 refactoring. They were **not** rerun on the final source, and the full rerun is left until the source is frozen (FIN-01). The [Patch 21 section](#patch-21-full-mutation-campaigns) gives the details.
+
+| Measure | Campaign A, 9 configured modules | Campaign B, 8 further modules | Combined |
+|---|---:|---:|---:|
+| Generated and executed mutants | 1,894 | 2,741 | 4,635 |
+| Strict score: pytest failures / generated | 88.54% | 73.66% | 79.74% |
+| Instructor-comparable: failures and all mutmut timeouts / generated | 95.57% | 96.68% | 96.22% |
+| Survivors | 84 | 91 | 175 |
+
+The design 10.7 target of 80% over the nine configured modules is met by Campaign A on `ccc3d25` under both scores. Of the 175 survivors, 33 were genuine and the tests added in Patch 21 killed all 33 in a focused mutmut rerun. 114 were equivalent, 4 non-contractual and 24 on test-only or unreachable paths. Runner errors (exit 255) were checked directly: 751 of 754 failed real tests, and 3 `DType.__hash__` mutants broke the import. The strict scores are therefore lower bounds on the test strength, not a regression.
+
+**Targeted run on the final sort module (Patch 23.1).** After the comparator change, mutmut 3.8.1 mutated all of `ops/sort.py` in a disposable copy, with `HYPOTHESIS_PROFILE=mutation`, 8 workers and the 11 test files that sort (`test_sort`, `test_complexity`, `test_frame`, `test_dataframe_oracles`, `test_metamorphic`, `test_stateful_frame`, `test_window`, `test_series`, `test_lazy_frame`, `test_regressions`, `test_join`). It took 284 s. Of 157 mutants, 151 were killed, 1 timed out and 5 survived: a strict score of 96.18%, or 96.82% counting the timeout. All 24 mutants of the new `_precedes` predicate were killed. At the midterm, 9 of 38 mutants of `_compare_rows` survived, 8 of them only changing the magnitude of the returned integer. The 5 survivors are in `argsort` and are equivalent. Three relax `zip(strict=True)` over flag tuples that `_flags` has already checked, one changes the initial filler of the merge buffer, which is overwritten before it is read, and `width <= length` adds a final pass that copies the merged run unchanged. The timeout is `width = 2`, which never terminates.
+
+On the Patch 23 source, before the Patch 23.1 sort change, the fault catalogs were replayed instead of the mutant population. 18 of 18 instructor sabotages, 12 of 12 design faults, 13 of 13 historical gap faults and 18 of 18 faults derived from genuine survivors were detected, each with a passing control ([injected-bugs](injected-bugs.md#fault-replay-on-the-patch-23-source)).
+
+### Expression fuzzing
+
+The PP6 generated-schema expression property ran with 2,300 examples for each of its seven contexts, 16,100 generated trees in total, in 206 s on the Patch 23 source. All passed. The instructor's campaign used 16,000 trees and found uncontrolled exceptions only in positional Series access, which API-01, API-02 and DEC-11 fixed. The run used a temporary profile outside the repository that differs from `ci` in `max_examples=2300` and `deadline=None`.
+
+### MF1 resource checks
+
+`test_tiny_files_with_extreme_claims_have_bounded_allocation` traces five tiny MF1 files whose headers claim extreme sizes and requires a peak allocation below 1 MiB. `test_tiny_files_with_extreme_claims_are_rejected_using_little_cpu_time` reads the same files and, after each read returns, requires the elapsed process CPU time to be below 0.25 s. Measured times are 0.04–0.11 ms. The check measures time after the call returns. It does not enforce a timeout, so a decoder that never returned would hang the test instead of failing it. A decoder that looped over the claimed offsets used 1.44 s and failed the check.
+
+### Benchmarks
+
+Both benchmark modules are opt-in: `tests/benchmarks/` is excluded from the default run.
+
+**Small-input module.** `uv run pytest tests/benchmarks/test_runtime_benchmarks.py` passed 23 tests in 6.47 s. Medians of nine rounds, with the invariant checks of `tests/conftest.py` on:
+
+| Operation | 2,048 rows, ms | 4,096 rows, ms | 2n/n |
+|---|---:|---:|---:|
+| Stable frame sort | 21.66 | 70.85 | 3.27 |
+| Hash join pairs | 12.20 | 21.31 | 1.75 |
+| Sort-merge join pairs (test oracle) | 42.11 | 134.47 | 3.19 |
+| GroupBy, eight groups | 9.34 | 18.70 | 2.00 |
+| GroupBy, n/2 groups | 20.24 | 36.74 | 1.82 |
+| Rolling minimum, width 16 | 13.30 | 26.88 | 2.02 |
+| Rolling minimum, width 256 | 13.34 | 27.41 | 2.06 |
+| Rolling sum, width 256 | 7.34 | 15.07 | 2.05 |
+| Naive sum of each 256-row slice | 5.98 | 12.43 | 2.08 |
+| MF1 read | 1.25 | 2.45 | 1.95 |
+| MF1 write | 1.21 | 2.50 | 2.07 |
+
+Single wall-clock runs on this machine are noisy. Two more runs of the sort and join cases gave sort ratios of 2.11 and 2.02 and sort-merge ratios of 3.80 and 2.16, so the first-run sort ratio of 3.27 was not reproducible. The deterministic work counts in `tests/test_complexity.py`, which run with every suite, are the regression evidence for the complexity bounds.
+
+**Scale module (design 11.1).** `uv run pytest -s tests/benchmarks/test_scale_benchmarks.py` passed 55 tests in 1,395 s. Each test checks its result against an independent Python oracle before it reports. The join and group-by oracles were then strengthened to compare complete pair lists, joined rows and all five aggregates, and only those 19 cases were rerun: 19 passed in 922.5 s. Their tables below come from the rerun; the other scenarios come from the first run. Every timing is one wall-clock call in production mode (invariant checks off, as for library users). Peak memory is a separate traced call with `tracemalloc`, which sees Python allocations only, not the process's resident size. The table below gives every scenario of design 11.1 at the documented sizes.
+
+**Sort** (`DataFrame.sort`, keys of 10⁶, 10³ and 10² distinct values, output compared with Python's stable `sorted`):
+
+| Keys | Nulls | 10³ | 10⁴ | 10⁵ | 5·10⁵ | 10⁶ | 10⁶ / 5·10⁵ |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0% | 0.017 s | 0.238 s | 1.384 s | 10.615 s | 20.317 s | 1.91 |
+| 1 | 30% | 0.016 s | 0.156 s | 1.777 s | 7.964 s | 18.449 s | 2.32 |
+| 3 | 0% | 0.021 s | 0.166 s | 2.482 s | 12.222 s | 26.736 s | 2.19 |
+| 3 | 30% | 0.028 s | 0.165 s | 2.179 s | 14.456 s | 28.963 s | 2.00 |
+
+**Join pairs** (inner; left keys 0..n−1, a share of them matched exactly once on the right; the pair list must equal the expected left-major list exactly):
+
+| n per side | Algorithm | Selectivity | Pairs | Time | Peak traced |
+|---:|---|---:|---:|---:|---:|
+| 100,000 | hash | 1% | 1,000 | 0.62 s | 24.9 MiB |
+| 100,000 | hash | 50% | 50,000 | 0.88 s | 29.6 MiB |
+| 100,000 | hash | 100% | 100,000 | 0.55 s | 34.6 MiB |
+| 100,000 | sort-merge | 1% | 1,000 | 3.02 s | 8.5 MiB |
+| 100,000 | sort-merge | 50% | 50,000 | 3.69 s | 16.3 MiB |
+| 100,000 | sort-merge | 100% | 100,000 | 4.28 s | 24.3 MiB |
+| 1,000,000 | hash | 1% | 10,000 | 5.21 s | 239.3 MiB |
+| 1,000,000 | hash | 50% | 500,000 | 5.64 s | 288.0 MiB |
+| 1,000,000 | hash | 100% | 1,000,000 | 6.13 s | 337.8 MiB |
+| 1,000,000 | sort-merge | 1% | 10,000 | 26.61 s | 85.4 MiB |
+| 1,000,000 | sort-merge | 50% | 500,000 | 32.00 s | 164.2 MiB |
+| 1,000,000 | sort-merge | 100% | 1,000,000 | 26.27 s | 244.5 MiB |
+
+**Join skew** (every key equal on both sides, so the output is n² pairs):
+
+| n per side | Algorithm | Pairs | Time | Peak traced |
+|---:|---|---:|---:|---:|
+| 500 | hash | 250,000 | 13.2 ms | 17.1 MiB |
+| 500 | sort-merge | 250,000 | 19.6 ms | 17.1 MiB |
+| 1,000 | hash | 1,000,000 | 54.8 ms | 69.0 MiB |
+| 1,000 | sort-merge | 1,000,000 | 124.8 ms | 69.1 MiB |
+
+A full `DataFrame.join` of two 10⁶-row frames with 50% selectivity took 7.03 s with a traced peak of 288.1 MiB. Its schema and every joined row must equal the expected rows.
+
+**GroupBy** (10⁶ rows; one aggregate is `sum`, five are `sum`, `mean`, `min`, `max`, `count`; every output row, including all five aggregates, must equal a Python model of each group):
+
+| Groups | Aggregates | Time | Peak traced |
+|---:|---:|---:|---:|
+| 10 | 1 | 3.11 s | 61.8 MiB |
+| 10 | 5 | 13.76 s | 61.8 MiB |
+| 1,000 | 1 | 6.00 s | 62.2 MiB |
+| 1,000 | 5 | 15.85 s | 62.2 MiB |
+| 100,000 | 1 | 7.09 s | 92.3 MiB |
+| 100,000 | 5 | 15.68 s | 92.7 MiB |
+
+**Rolling windows** (10⁶ rows, `min_periods=1`; the naive scan applies the C builtins `min` or `sum` to each window slice, and its results must be equal):
+
+| Window | Operation | MiniFrame | Naive O(n·k) scan |
+|---:|---|---:|---:|
+| 10 | min | 9.49 s | 0.53 s |
+| 10 | sum | 6.47 s | 0.66 s |
+| 1,000 | min | 9.45 s | 21.24 s |
+| 1,000 | sum | 5.79 s | 10.67 s |
+
+**Filter and arithmetic** (10⁶ rows):
+
+| Operation | Rows kept | Time |
+|---|---:|---:|
+| Filter, selectivity 1% | 10,028 | 1.85 s |
+| Filter, selectivity 50% | 500,295 | 5.07 s |
+| Filter, selectivity 99% | 989,927 | 7.12 s |
+| `col("a") * 2 + col("b")`, Int64 and nullable Float64 | 1,000,000 | 1.73 s |
+
+**Files** (10⁶ rows of nullable Int64, Float64 and String; the file read back must equal the frame):
+
+| Format | File size | Write | Write peak traced | Read | Read peak traced |
+|---|---:|---:|---:|---:|---:|
+| MF1 | 28.6 MiB | 1.45 s | 376 KiB | 1.88 s | 43.7 MiB |
+| CSV | 40.2 MiB | 10.30 s | 131 KiB | 23.64 s | 284.1 MiB |
+
+**Column memory** (10⁶ values; MiniFrame buffers plus the validity bitmap against a Python list and its distinct objects, from `sys.getsizeof`):
+
+| DType | Column, bytes per value | List, bytes per value | List / column |
+|---|---:|---:|---:|
+| Int64 | 8.31 | 40.44 | 4.87 |
+| String | 20.49 | 64.34 | 3.14 |
+
+Observations:
+
+- Sort grows by 1.9–2.3 from 5·10⁵ to 10⁶ rows, consistent with O(n log n) (expected ratio about 2.1). At 10⁶ rows three keys cost 1.3 to 1.6 times one key, and 30% nulls change the time by less than 10% in either direction.
+- Hash join time depends little on selectivity and grows 6 to 11 times from 10⁵ to 10⁶ rows. The sort-merge oracle is 4 to 8 times slower but traces less memory, because it builds no hash index. With all keys equal, both algorithms are output-bound: four times the pairs took about four times as long for hash and six times as long for sort-merge.
+- GroupBy takes 3.1 to 7.1 s for one aggregate, rising with the number of groups, and five aggregates cost 2.2 to 4.4 times one. Traced memory grows from 62 to 93 MiB between 10 and 10⁵ groups.
+- The rolling minimum and sum cost the same for windows of 10 and 1,000, as the monotonic deque and the exact running sum require. The naive scan in C is faster for a window of 10 but slows by 16 to 40 times at a window of 1,000.
+- Filter time grows with the share of rows kept, because the kept rows are gathered.
+- Writers stream to the file: traced peaks stay below 400 KiB for 10⁶ rows. MF1 reads 10⁶ rows in 1.9 s, and CSV, which parses and infers types from text, in 23.6 s.
+- An Int64 column takes 8.3 bytes per value, and a list of distinct Python ints 4.9 times as much. For strings the list needs 3.1 times as much.
+
+No resource limit was reached. All scenarios ran at the documented sizes. The skew case is limited to 1,000 rows per side because its output is quadratic: 10⁶ pairs at that size.
+
+### Algorithmic core size
+
+The instructor's Appendix A method is reproducible with cloc alone. `cloc --quiet --by-file miniframe` (cloc 2.10, docstrings counted as comments) gives the code lines of each file. Under that method a file is counted in full or not at all. The only partial file is `ops/join.py`, where the sort-merge part is a test oracle. Count it with:
+
+```sh
+sed -n '/^def _sorted_valid_rows/,/^def _names/{/^def _names/!p}' miniframe/ops/join.py | cloc --quiet --stdin-name=sort_merge.py -
+```
+
+| File under miniframe | cloc code | Core | Counted | Reason |
+|---|---:|---|---:|---|
+| bitmap.py | 111 | yes | 111 | Appendix A |
+| column.py | 365 | yes | 365 | Appendix A |
+| dtype.py | 47 | yes | 47 | Appendix A, by component |
+| eval.py | 232 | yes | 232 | Appendix A |
+| kernels/aggregate.py | 265 | yes | 265 | Appendix A |
+| kernels/arithmetic.py | 86 | yes | 86 | Appendix A |
+| kernels/cast.py | 69 | yes | 69 | Appendix A |
+| kernels/compare.py | 65 | yes | 65 | Appendix A |
+| kernels/logic.py | 27 | yes | 27 | Appendix A |
+| ops/groupby.py | 64 | yes | 64 | Appendix A |
+| ops/join.py | 210 | yes, without the sort-merge part | 161 | hash join; the 49 sort-merge lines are a test oracle (Appendix A) |
+| ops/sort.py | 81 | yes | 81 | Appendix A |
+| ops/window.py | 109 | yes | 109 | Appendix A |
+| io/mf_format.py | 280 | yes | 280 | Appendix A |
+| io/csv_io.py | 244 | yes | 244 | design 3.4 counts CSV (DOC-06) |
+| lazy/optimizer.py | 280 | yes | 280 | constant folding, filter merging, predicate and projection pushdown |
+| lazy/schema.py | 172 | yes | 172 | schema inference that decides which rewrites are safe |
+| expr.py | 283 | judgment, counted | 283 | Appendix A counts it |
+| frame.py | 277 | judgment, counted | 277 | Appendix A counts it |
+| lazy/plan.py | 126 | judgment, counted | 126 | plan nodes read by the optimizer, as `expr.py` is read by the evaluator |
+| lazy/explain.py | 148 | judgment, counted | 148 | plan and expression printing |
+| io/_atomic.py | 56 | judgment, counted | 56 | atomic replacement, moved out of `mf_format.py`, which Appendix A counts |
+| io/_path.py | 9 | judgment, counted | 9 | path argument check shared by the readers and writers |
+| series.py | 176 | no | 0 | Appendix A: facade |
+| lazy/frame.py | 138 | no | 0 | LazyFrame query-builder facade, like `series.py` |
+| errors.py | 6 | no | 0 | exception declarations |
+| __init__.py | 41 | no | 0 | exports |
+| io/__init__.py | 3 | no | 0 | exports |
+| lazy/__init__.py | 2 | no | 0 | exports |
+| kernels/__init__.py | 0 | no | 0 | empty |
+| ops/__init__.py | 0 | no | 0 | empty |
+| **Total** | **3,972** | | **3,557** | |
+
+- Core files without any judgment: **2,658**.
+- With `expr.py` and `frame.py`, the two judgment files that Appendix A counts to reach the instructor's 2,326: **3,218**.
+- With every judgment file, including the four added since the midterm: **3,557** of 3,972 package code lines.
+
+Under the instructor's method, the 3,000-line requirement is therefore met even if none of the new judgment files counts. At `c74832d` the same rules give exactly the instructor's 2,326.
+
+Patch 23 also applied a stricter heuristic of its own. It is **not** an instructor requirement. It counts only lines inside function bodies and leaves out imports, declarations, wrapped signatures, functions of a single statement and leading argument guards. Measured on the final source with the script Patch 23 used, which is no longer in the repository, it gives 2,142.
+
+The package has 5,286 physical lines in 31 files (960 blank, 354 comment and docstring lines, 3,972 code lines). The tests have 14,827 cloc code lines in 42 files.
+
+### Test readability (Patch 23.1)
+
+Eighteen multi-behavior example tests were split into 55 focused test functions without dropping an assertion (RDB-01). Test bodies no longer reach through `Series._column` or `DataFrame._columns`. They use `column_of`, `assert_separate_buffers`, `assert_frame_consistent` and `frame_snapshot` from the shared helpers. The remaining private accesses check physical storage, the MF1 decoder, optimizer plans or instrumentation (RDB-06).
+
+### Remaining limitations
+
+- Mutation scores for the full population are historical, from `ccc3d25` (FIN-01). The fault catalogs were replayed on the Patch 23 source, and the sort module changed afterwards had a targeted mutmut run.
+- The MF1 CPU-time check catches slow decoding but not a decoder that never returns.
+- Benchmark timings are single runs on one laptop CPU and vary between runs. Peak memory is traced Python allocation, not resident memory.
+
+## Engine and tests (Stage 1, commit `c74832d`, historical)
 
 The engine implements the five nullable physical DTypes, packed validity and Boolean values, typed kernels, expression evaluation and eager frames. Relational operators include stable multi-key merge sort, first-seen hash grouping, hash and sort-merge joins, and grouped and ordered windows. MF1 stores validated column buffers with deterministic encoding and checksums.
 
@@ -20,7 +265,7 @@ The engine implements the five nullable physical DTypes, packed validity and Boo
 
 **Oracle conventions.** Join comparisons keep both row IDs, sort the oracle by left ID then right ID with nulls last, and coalesce the keys for right-only rows. Repeated matches remain separate rows. Composite keys containing null never match. NaNs match and group together, signed zeros compare equal as keys, and float value-preservation checks compare raw bits. SQL and Polars window counts include every row. GroupBy checks use first-seen order. Integer overflow, IEEE elementwise NaN comparison and SQL's empty sum follow the deviations in design section 12. Exact scalar checks cover the passing pipelines here. Existing approximate comparisons are confined to numerical reductions that require rounding.
 
-## Execution
+## Execution (Stage 1, commit `c74832d`, historical)
 
 Linux x86-64, CPython 3.14.10, uv 0.13.8, pytest 9.2.0, Ruff 0.17.6, Hypothesis 6.170.17, coverage.py 7.17.3, mutmut 3.8.1 and pytest-benchmark 5.3.1. Installed oracle versions were Polars 2.1.0, DuckDB 2.0.0 and PyArrow 26.0.1. pandas 3.1.1 was installed. Runtime dependencies are empty. The Python pin, packaging constraint, Ruff target, lockfile and CI Python selector already target 3.14. Offline locked sync and lockfile verification succeeded.
 
@@ -67,7 +312,7 @@ Callable parameter rows have descriptive IDs, including deferred and constructio
 
 Eight directly selected control cases passed. In isolated copies, removing the arithmetic and suffix guards each caused the exact-message regression to fail on the incidental Python error. Removing the sort sequence check caused the set-key regression to fail. An unchecked unique-column lookup failed with KeyError while the string-subset control passed. Skipping shared-key dtype validation failed the shared-on regression while both separate-key cases passed. These were focused checks, separate from any full mutation or sabotage campaign.
 
-## Coverage and source audit
+## Coverage and source audit (Stage 1, commit `c74832d`, historical)
 
 Branch-only coverage is **860/862 (99.77%)**. All 2,260 executable statements ran. The only missing arcs are exits at lines 40 and 55 of dtype.py, where exhaustive matches over the five declared Enum members could fall through for a hypothetical additional member. The audit found no uncovered reachable branches in the eleven named critical modules. No coverage exclusions were added.
 
@@ -98,7 +343,7 @@ Branch-only coverage is **860/862 (99.77%)**. All 2,260 executable statements ra
 
 The last table column is a reproducible lower-end proxy for a subjective classification. Using the Python AST, take the union of physical body lines of functions with at least two non-docstring statements, excluding bodies consisting solely of assignments. Exclude definitions and signatures, decorators, imports, type aliases, docstrings and lines containing no alphanumeric characters. Count a nested body line once. This omits forwarding, most expression builders and even some substantial one-expression implementations. Counting only executable statement-start lines under the same function selection gives 1,339. Neither count can establish the strict 3,000-line gate. Even the entire package before algorithmic exclusions contains fewer than 3,000 cloc code lines.
 
-## Mutation evidence
+## Mutation evidence (Stage 1 sample, then Patch 21 on `ccc3d25`)
 
 mutmut 3.8.1 generated **2,026** mutants across the eight configured modules. The experiment completed all mutants in two modules and all generated mutants of one selected function in each other module. The raw score counts only pytest failures as kills and includes equivalent survivors in the denominator. Unexecuted mutants have no result.
 
@@ -289,7 +534,7 @@ Targeted single faults were applied to the new code one at a time and restored w
 | Join modes drop `"full"`, or also accept `"outer"` | Detected by `test_exact_order_and_schema` and the existing invalid-mode table. |
 | `Series` or `DataFrame` repr previews too many rows | Detected by the repr tests. |
 
-## Performance observations
+## Performance observations (Stage 1, historical)
 
 The opt-in suite uses seeded inputs, nine single-call rounds after two warmups and median wall time. Both inputs to the joins have two rows per key, so the inner join emits exactly 2n pairs. GroupBy uses eight or n/2 groups. Frame sort includes row gathering. Rolling windows use a minimum of one valid observation. File timings include local filesystem operations and are sensitive to caching.
 
@@ -332,4 +577,4 @@ The standalone Arrow logic property reproduced the cold deadline failure at 262.
 
 ## Remaining design requirements
 
-CSV reading, writing and the corresponding CSV oracle/fuzz coverage remain absent from the mandatory Section 3.1 API. Some public operations still lack individual contract docstrings. Larger scale and skew benchmarks from Section 11 and the strict algorithmic LOC target remain open. Patch 21 executed the full mutation population. LazyFrame is optional and outside Stage 1. The eager engine and measured quality gates support the original approximately 2,000-line working-code milestone, with the stricter MVP gates tracked independently.
+See [Remaining limitations](#remaining-limitations) in the final audit. The Stage 1 list of missing CSV support, missing docstrings and an unexecuted mutation population no longer applies: CSV reading and writing, LazyFrame and the public contract docstrings are implemented, and Patch 21 executed the full mutation population.

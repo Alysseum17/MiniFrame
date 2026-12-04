@@ -123,15 +123,15 @@ def test_group_sum_update_growth(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_sort_comparison_growth(monkeypatch: pytest.MonkeyPatch) -> None:
-    compare = sort._compare_rows
+    precedes = sort._precedes
     calls = 0
 
-    def counted(keys: list[sort._SortKey], left: int, right: int) -> int:
+    def counted(keys: list[sort._SortKey], first: int, second: int) -> bool:
         nonlocal calls
         calls += 1
-        return compare(keys, left, right)
+        return precedes(keys, first, second)
 
-    monkeypatch.setattr(sort, "_compare_rows", counted)
+    monkeypatch.setattr(sort, "_precedes", counted)
     for size in (2048, 4096):
         values = list(range(size))
         Random(17).shuffle(values)

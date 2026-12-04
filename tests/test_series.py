@@ -4,6 +4,7 @@ from math import inf, nan
 from typing import cast
 
 import pytest
+from helpers import assert_separate_buffers, column_of
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -25,7 +26,6 @@ from miniframe import (
 )
 from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
-from miniframe.kernels import arithmetic, compare
 
 type Scalar = int | float | bool | str | None
 COMPARISONS = (operator.eq, operator.ne, operator.lt, operator.le, operator.gt, operator.ge)
@@ -55,8 +55,7 @@ def test_construction_fill_and_copy(dtype: DType, value: Scalar) -> None:
         assert_series(source, dtype, values)
         for result in (source.slice(0, len(source)), source.cast(dtype), source.fill_null(None)):
             assert_series(result, dtype, values)
-            assert result._column.storage is not source._column.storage
-            assert result._column.validity._data is not source._column.validity._data
+            assert_separate_buffers(result, source)
         assert_series(source.fill_null(value), dtype, [value] * len(values))
         assert_series(source, dtype, values)
 
@@ -157,8 +156,7 @@ def test_arithmetic_operands(op: Callable) -> None:
     ):
         result = op(a, b)
         assert_series(result, Float64 if op is operator.truediv else Int64, expected)
-        assert result._column.storage is not source._column.storage
-        assert result._column.validity._data is not source._column.validity._data
+        assert_separate_buffers(result, source)
     assert_series(source, Int64, [6, None, 4])
     assert_series(right, Float64, [2.5, 8.0, None], "y")
 
@@ -268,10 +266,10 @@ def test_cast_and_packed_null_masks() -> None:
     with pytest.raises(SchemaError, match="^Unsupported column dtype: 'String'$"):
         source.cast("String")  # type: ignore[arg-type]
     for mask, packed in ((source.is_null(), b"\x65\x01"), (source.is_not_null(), b"\x9a\x02")):
-        assert mask._column.boolean_storage().to_bytes() == packed
-        assert mask._column.validity.to_bytes() == b"\xff\x03"
-        assert mask._column.boolean_storage()._data is not source._column.validity._data
-        assert mask._column.validity._data is not source._column.validity._data
+        assert column_of(mask).boolean_storage().to_bytes() == packed
+        assert column_of(mask).validity.to_bytes() == b"\xff\x03"
+        assert column_of(mask).boolean_storage()._data is not column_of(source).validity._data
+        assert column_of(mask).validity._data is not column_of(source).validity._data
 
 
 @pytest.mark.parametrize(
@@ -363,8 +361,9 @@ def test_mixed_numeric_series(pairs: list[tuple[int | None, float | None]]) -> N
     assert_series(
         difference, Float64, [None if x is None or y is None else x - y for x, y in pairs]
     )
-    expected = compare.ge(arithmetic.subtract(left._column, right._column), 0)
-    assert_series(difference >= 0, Boolean, expected.to_list())
+    assert_series(
+        difference >= 0, Boolean, [None if x is None or y is None else x - y >= 0 for x, y in pairs]
+    )
     assert_series(
         left < right, Boolean, [None if x is None or y is None else x < y for x, y in pairs]
     )
@@ -395,22 +394,30 @@ def test_series_scalar_aggregates() -> None:
     assert type(s.cast(Float64).sum()) is float
 
 
-def test_series_aggregate_types_and_errors() -> None:
+def test_boolean_series_supports_ordered_reductions() -> None:
     flags = Series("flags", [False, True, None, True])
     assert flags.first() is False
     assert flags.last() is True
     assert flags.n_unique() == 3
     assert flags.min() is False
     assert flags.max() is True
-    for method in (flags.sum, flags.mean, flags.var, flags.std):
-        with pytest.raises(
-            SchemaError, match=f"^{method.__name__} requires a numeric operand, got Boolean$"
-        ):
-            method()
+
+
+@pytest.mark.parametrize("method", ["sum", "mean", "var", "std"])
+def test_boolean_series_rejects_numeric_reductions(method: str) -> None:
+    flags = Series("flags", [False, True, None, True])
+    with pytest.raises(SchemaError, match=f"^{method} requires a numeric operand, got Boolean$"):
+        getattr(flags, method)()
+
+
+def test_categorical_series_orders_by_value_and_has_no_mean() -> None:
     text = Series("text", ["last", "first"], Categorical)
     assert (text.min(), text.max()) == ("first", "last")
     with pytest.raises(SchemaError, match="^mean requires a numeric operand, got Categorical$"):
         text.mean()
+
+
+def test_series_sum_reports_int64_overflow() -> None:
     with pytest.raises(ComputeError, match="^Int64 overflow$"):
         Series("x", [INT64_MAX, 1]).sum()
 
@@ -433,8 +440,7 @@ def test_series_sort_owns_result(dtype: DType, low: Scalar, high: Scalar) -> Non
         (source.sort(descending=True, nulls_last=True), [high, high, low, None]),
     ):
         assert_series(result, dtype, expected, "key")
-        assert result._column.storage is not source._column.storage
-        assert result._column.validity._data is not source._column.validity._data
+        assert_separate_buffers(result, source)
     assert_series(source, dtype, values, "key")
 
 

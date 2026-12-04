@@ -31,13 +31,14 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 160 |
-| PARTIAL | 7 |
-| Outstanding (TODO and IN PROGRESS) | 13 |
+| DONE | 178 |
+| PARTIAL | 1 |
+| Outstanding (TODO and IN PROGRESS) | 0 |
 | DEFERRED | 0 |
-| NOT APPLICABLE | 2 |
-| Current algorithmic core, local estimate | 3,183 |
-| Remaining deficit to 3,000, local estimate | 0, formal classification pending |
+| NOT APPLICABLE | 3 |
+| Algorithmic core, Appendix A with the instructor's judgment files only (cloc 2.10) | 3,218 |
+| Algorithmic core, Appendix A with all judgment files (cloc 2.10) | 3,557 |
+| Remaining deficit to 3,000 | 0 |
 
 Items by priority: P0 defect 5, P1 required 100, P1 selected extension 11, P2 recommended 63, P3 optional 1, P4 alternative 2.
 
@@ -487,6 +488,44 @@ Patch 22 builds on `ff014ea`. It makes the full package-and-test mypy run clean 
 | `uv run pytest -q` | 2,940 passed in 130.29 s under the default dev profile |
 | `git diff --check` | passed |
 
+### Patch 23 validation
+
+Patch 23 builds on `8e9e347` and reconciles every remaining item. Production changes are 15 docstring lines in `frame.py` and `expr.py`. It adds two regression tests, a CPU-time check for MF1 decoding, the coverage gate, the `tools/core_loc.py` audit (removed again in Patch 23.1), a redrawn figure 1 and the final documentation. The Patch 21 mutation campaigns were not rerun. Their results are labeled as `ccc3d25` results everywhere.
+
+| Command or check | Result |
+|---|---|
+| `uv run ruff check .` and `uv run ruff format --check .` | passed, 78 files already formatted |
+| `uv run mypy miniframe tests tools` (`tools/` removed in Patch 23.1) | Success: no issues found in 73 source files |
+| `HYPOTHESIS_PROFILE=ci uv run --locked pytest --cov=miniframe --cov-branch` | 2,944 passed in 517.45 s, statements 99.60%, branches 98.66%, combined 99.34%, gate at 90% passed |
+| `uv run pytest -q`, after all changes | 2,944 passed in 90.89 s |
+| H1 to H5 and PP1 to PP6, ci profile | 245 passed |
+| PP6 expression fuzz | 16,100 trees, 7 passed in 206.38 s |
+| Opt-in benchmarks | 23 passed in 7.60 s |
+| Fault replay on the Patch 23 source | Sabotages 18/18, design faults 12/12, gap faults 13/13, survivor faults 18/18 |
+| Sabotage of the new tests | Linear work on the claimed MF1 row count: 1.44 s of CPU time, caught only by the CPU-time check. Production-only `null_count` fault: caught by the debug-versus-production test |
+| LOC script, removed in Patch 23.1 | file-level 3,561, strict 2,146. 2,326 file-level at `c74832d` |
+| README examples | All run, and the printed plans match the README text |
+| `git diff --check` | passed |
+| CI | `.github/workflows/ci.yml` runs the locked ruff, mypy and ci-profile coverage steps on Python 3.14 with uv 0.13.9. Not run remotely. |
+
+### Patch 23.1 validation
+
+Patch 23.1 builds on the uncommitted Patch 23 tree. It removes `tools/core_loc.py` and returns mypy to `miniframe tests`. It replaces the sort comparator with a Boolean predicate (STY-11), splits multi-behavior tests and centralizes private storage access in test helpers (RDB-01, RDB-06), adds the opt-in scale benchmarks (FIN-04), recounts the core with cloc (LOC-01, LOC-02) and classifies ORC-04 as not applicable. FIN-01 waits for the frozen source.
+
+| Command or check | Result |
+|---|---|
+| `uv run ruff check .` and `uv run ruff format --check .` | Passed, 78 files already formatted |
+| `uv run mypy miniframe tests` | Success: no issues found in 73 source files |
+| `HYPOTHESIS_PROFILE=ci uv run --locked pytest --cov=miniframe --cov-branch` | 3,015 passed in 581.17 s, statements 3,240/3,253 (99.60%), branches 1,247/1,264 (98.66%), combined 99.34%, gate at 90% passed |
+| `uv run pytest -q`, after all changes | 3,015 passed in 129.18 s |
+| Targeted mutmut, `ops/sort.py`, mutation profile, 11 sorting test files | 157 mutants in 284 s: 151 killed, 1 timeout, 5 equivalent survivors in `argsort`. All 24 `_precedes` mutants killed |
+| `uv run pytest tests/benchmarks/test_runtime_benchmarks.py` | 23 passed in 6.47 s. Two repeated sort and join runs: sort ratios 2.11 and 2.02 |
+| `uv run pytest -s tests/benchmarks/test_scale_benchmarks.py` | 55 passed in 1,395 s. With strengthened oracles, the 19 join and group-by cases were rerun: 19 passed in 922.5 s |
+| `cloc --quiet --by-file miniframe` (cloc 2.10) | 3,972 package code lines; Appendix A core 3,557, or 3,218 without the new judgment files |
+| Static test scan | 601 test functions, 68 flagged and reviewed; private access in test modules down from 122 to 72 |
+| `git diff --check` | Passed |
+| CI | `.github/workflows/ci.yml` runs `uv run --locked mypy miniframe tests` again. Not run remotely. |
+
 ## Findings
 
 ### Confirmed bugs
@@ -579,7 +618,7 @@ Each item needs the same answer in the design document, code, tests and register
 | STY-08 | §5 | Delete or justify `DType.__hash__`. | P2 recommended | DONE | `DType.__hash__` was removed. No stable cross-process hash is required. DType sets and dicts are used only for membership, equality and lookup, never iterated in hash order, and MF1 uses explicit tags. Enum's default hash serves dict and set lookup within a process. Grouping, ordering and MF1 bytes are unchanged, and the dtype tests pass. Patch 21's three import-breaking `DType.__hash__` mutants no longer have a target. | pending |
 | STY-09 | §5 | Let the storage builder return validity with values, removing the hidden ordering in `Column.__init__`. | P2 recommended | DONE | `column._build_storage(values, dtype)` returns `(storage, validity)`, and `Column.__init__` passes both at once. Validity is still recorded during the one validating pass inside the builder and is packed only after storage consumption finishes, with no extra list materialization. Validation order, messages, overflow, UTF-8 positions, offset limits, categorical codes, null slots and signed zero are unchanged. `test_column.py::test_construction_consumes_a_single_use_iterator_once` checks single-pass consumption and early stopping for every dtype. A fault that materializes the input first is detected only by this test. | pending |
 | STY-10 | §5 | Add `__repr__` to `Series` and `DataFrame`. | P2 recommended | DONE | `Series.__repr__` shows the name, dtype, length and up to ten leading values. `DataFrame.__repr__` shows shape, schema and up to ten leading rows, then a count of the remaining rows. Both read only the preview rows through `Column.get`, and values use `repr`, so `-0.0`, `nan`, `inf`, `None` and quoted strings stay distinct. Both are documented as debugging aids. Tests cover empty frames, zero-column frames with positive height, nulls, strings, NaN, infinity, signed zero and the bounded read count. | pending |
-| STY-11 | §11 equivalents | Remove causes of equivalent mutants: Boolean comparator in `ops/sort.py`, one record list instead of `zip(strict=True)` over parallel lists, duplicated conditions and fast paths. | P2 recommended | PARTIAL | The duplicated reduction algorithms and guards were consolidated (`f3350aa`). Sort keys are now one named record per key. As required, the comparator was not replaced: its sign-only consumers and magnitude-equivalent mutants remain. Patch 21 classified them as equivalent, and Patch 22 does not relabel them. | pending |
+| STY-11 | §11 equivalents | Remove causes of equivalent mutants: Boolean comparator in `ops/sort.py`, one record list instead of `zip(strict=True)` over parallel lists, duplicated conditions and fast paths. | P2 recommended | DONE | Earlier patches consolidated the duplicated reductions and guards (`f3350aa`) and made each sort key one named record. Patch 23.1 replaces the integer-sign comparator `_compare_rows` with the Boolean predicate `_precedes(keys, first, second)`, which says whether the first row goes strictly before the second. The merge takes the left row unless the right row precedes it, so ties keep input order. Stability, multi-key order, both directions, null placement, NaN as the largest float and equal signed zeros are unchanged, and the full suite and the comparison-count bound pass. A targeted mutmut run of `ops/sort.py` gave 157 mutants: 151 killed, 1 timeout and 5 survivors. All 24 mutants of `_precedes` were killed, against 9 of 38 surviving in `_compare_rows` at the midterm. The 5 survivors in `argsort` are equivalent: three relax `zip(strict=True)` over flag tuples that `_flags` has already checked, one changes the initial filler of the merge buffer, which is always overwritten, and one adds a final pass that copies the merged run unchanged. | pending |
 
 ### Test kinds, oracles and the deviation register
 
@@ -588,7 +627,7 @@ Each item needs the same answer in the design document, code, tests and register
 | ORC-01 | §7 oracles | Rewrite the overflow oracles in `test_aggregate.py` and `test_groupby.py::test_checked_sums` from the design rule, not the code's prefix loop. Depends on BUG-03. | P1 required | DONE | `test_nullable_numeric_reductions` and `test_checked_sums` now use Python's exact sum and final bounds. Cumulative overflow checks remain. H2 and PP-2 distinguish prefix and result checking. | `f3350aa` |
 | ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | DONE | Patch 01 probed broadcast and nested contexts. Patch 02 (`f3350aa`) added Polars extrema and precision tests and verified DuckDB cancellation. Patch 09 (`bc6fd0c`) probed naming, NaN, casts, mixed comparisons and right joins. Patch 10 (`90965ba`) covered literal window broadcasting and rank dtypes. Patch 18 executes all 18 rows against applicable engines with explicit expected results and a design-ID consistency check. | pending |
 | ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | DONE | Patch 01 added rows 9–10 (`a20e240`), Patch 02 clarified row 3 and added rows 11–12 (`f3350aa`), Patch 09 corrected rows 6–7 and added rows 13–16 (`bc6fd0c`), and Patch 10 added row 17 (`90965ba`). Patch 18 adds positional access, verifies all known rows against installed and locked versions, and records SQL non-equivalents and the CSV cross-reference. | pending |
-| ORC-04 | §7 register | Optional: keep register rows as data that differential tests import. | P3 optional | PARTIAL | The executable cases are named data and the design-ID list is checked. Differential properties still choose and document their own compatible domains and options. They do not import per-deviation allowance data. | pending |
+| ORC-04 | §7 register | Optional: keep register rows as data that differential tests import. | P3 optional | NOT APPLICABLE | Section 7 asks first for one parametrised test per register row, run on MiniFrame, Polars and DuckDB. ORC-02 implements this: `tests/test_oracle_deviations.py` runs 18 named rows against the applicable engines with explicit expected results, and a separate test checks the row IDs against design section 12. The instructor offered importable register data only "as an option", did not try it, and named its cost, a second copy of the register that must be kept in step with design 12. The differential properties compare exactly within documented compatible domains, so an unregistered disagreement already fails a test. Adding the data copy would create a second source of truth without closing a verification gap. | — |
 | ORC-05 | §7 comparison layer | Make `same` in `test_window.py` compare the sign of zero. Keep `canonical` in `test_join.py` as it is. | P2 recommended | DONE | Patch 02 (`f3350aa`) checked zero signs in window and PP3 results. The tied-extrema injection failed all 4 cases. The shared result token now also serves the grouped comparison and registry. A direct regression rejects either swapped zero sign and verifies unchanged join-key canonicalization. | pending |
 | ORC-06 | §7 table | Add the pandas comparison where semantics agree. | P2 recommended | DONE | `tests/test_dataframe_oracles.py` uses pandas nullable dtypes for generated filtering, stable multikey ordering, duplicate and null removal, and grouped reductions. Ordered inner and left joins use non-null keys and preserve duplicate multiplicities and Int64 extremes. | pending |
 | ORC-07 | §7 table, §8 | More randomized differential tests. External oracles run mostly on fixed examples. | P2 recommended | DONE | Patch 01 (`a20e240`) added generated comparisons for 11 grouped expression pairs in agg and over. Patch 10 (`90965ba`) added generated comparisons for every direct partitioned window. Patch 18 adds generated eager pipelines and group reductions against pandas and Polars, and ordinary cumulative and rolling windows against Polars. | pending |
@@ -629,19 +668,19 @@ Each item needs the same answer in the design document, code, tests and register
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | FUZ-01 | §7, §8, §10, design 10.6 | Random schemas and expressions, including ill-typed ones, raise only documented errors. Implemented by PP-6. | P1 required | DONE | PP6 generates ordered schemas across all logical dtypes, including empty and zero-column frames, and fuzzes ill-typed expressions. Successful frames pass physical invariant checks. Malformed schemas and public argument violations have exact exception checks. Uncontrolled exceptions fail. | `1a14537` |
-| FUZ-02 | §8 fuzzing | Add the planned MF1 timeout check. | P2 recommended | TODO | — | — |
-| FUZ-03 | §10 | Positional access (`Series[i]`, `slice`) raised the only uncontrolled exceptions in the instructor's 16,000 trees. See API-01, API-02, DEC-11. | P2 recommended | PARTIAL | The targeted positional cases are documented and covered by API-01, API-02 and DEC-11. The full expression fuzz campaign was not rerun. | `bc6fd0c` |
+| FUZ-02 | §8 fuzzing | Add the planned MF1 timeout check. | P2 recommended | DONE | `test_tiny_files_with_extreme_claims_are_rejected_using_little_cpu_time` reads five tiny MF1 files with extreme claims. After each read returns, it requires the elapsed process CPU time to be below 0.25 s (measured 0.04–0.11 ms). This is a measurement after the call, not a hard timeout: a decoder that never returns would hang the test rather than fail it. The tracemalloc test keeps the 1 MiB memory bound. A decoder looping over the claimed `4 * rows` offsets passed the memory test, used 1.44 s of CPU time and failed the new test. | pending |
+| FUZ-03 | §10 | Positional access (`Series[i]`, `slice`) raised the only uncontrolled exceptions in the instructor's 16,000 trees. See API-01, API-02, DEC-11. | P2 recommended | DONE | API-01, API-02 and DEC-11 fixed the positional cases. Patch 23 ran the PP6 generated-schema property with 2,300 examples in each of its seven contexts, 16,100 trees in total, in 206 s with no failure (testing-audit, final audit). | pending |
 
 ### Test readability
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| RDB-01 | §9 | Split act-assert-act-assert tests (81 of 239), starting with `test_frame.py::test_project_and_replace`. | P2 recommended | PARTIAL | The projection example is split into four behaviors. Rename, drop, slicing, Series access and MF1 corruption examples also have focused names. Patch 22 adds only single-behavior repr, accepted-set and single-pass tests. Other multi-behavior examples remain. Stateful, round-trip and recovery sequences retain their ordering. | pending |
+| RDB-01 | §9 | Split act-assert-act-assert tests (81 of 239), starting with `test_frame.py::test_project_and_replace`. | P2 recommended | DONE | Patch 23.1 split 18 multi-behavior example tests into 55 focused test functions, several of them parametrized, keeping every assertion: frame construction, `from_series`, float and categorical keys, IEEE comparisons and casts, public exports and typed nulls, expression names and immutability, aggregate NaN and overflow rules, Float64 casts, empty and scalar group inputs, group sums and means, Series reductions, window composition, literal broadcasting and window nodes, `over` reductions (one case per reduction), the MF1 golden file and zero-column lazy frames. A static scan still flags 68 of 601 test functions for a call after an assertion. They were reviewed: they are sequences whose order is the contract (MF1 write, damage, retry and recovery; buffer ownership after mutation; lazy build, explain and collect; optimizer before and after), Hypothesis properties that state several facts about one generated input, single contracts checked over several inputs, or assertions that read one result through accessor calls. | pending |
 | RDB-02 | §9, §10 | Add `match=` with the library message to ambiguous `pytest.raises` (132 of 173 check only the type), always for `TypeError` and `ValueError`. | P1 required | DONE | Exact reduction negatives (`f3350aa`) and MF1 diagnostics (`18ab6fe`) are retained. Public tables and ambiguous arithmetic, cast, comparison, expression and other failures assert contract messages. A static audit found no remaining bare TypeError or ValueError assertions. Arithmetic and suffix guard removal each failed its exact regression in isolation. | pending |
 | RDB-03 | §9 | Give every lambda table row a `pytest.param` id. | P2 recommended | DONE | Callable parameter rows use descriptive IDs, including the constructor, frame, GroupBy, window and lazy error tables. Join argument rows name the invalid argument or validation order. | pending |
 | RDB-04 | §9 | Name MF1 offsets or build files from named fields. | P2 recommended | DONE | Golden header and descriptor edits use independently derived layout offsets. Malformed payloads use the structured wire builder. | `18ab6fe` |
 | RDB-05 | §9 | Replace or delete `test_errors.py:28-46`, which tests Python itself. | P2 recommended | DONE | The synthetic raise-and-catch table was removed. Public exception hierarchy coverage and concrete library-operation regressions remain. | pending |
-| RDB-06 | §9 | Shared helpers: `assert_frame_consistent`, frame snapshot, named corruption helpers. Stop reaching into private fields. | P2 recommended | PARTIAL | Patch 06 (`0e82e4d`) introduced checked storage access and a named MF1 corruption helper. Patch 19 added shared frame consistency, exact storage comparison and centralized null-slot corruption. Patch 22 adds the typed cell helpers `number` and `integer` to `tests/helpers.py` and uses them instead of repeated casts. Focused Series ownership, MF1 wire-format and evaluator internals still use private storage, and broader cleanup remains. | pending |
+| RDB-06 | §9 | Shared helpers: `assert_frame_consistent`, frame snapshot, named corruption helpers. Stop reaching into private fields. | P2 recommended | DONE | `tests/helpers.py` now provides `column_of(series)` and `assert_separate_buffers(result, source)`, so test bodies no longer reach through `Series._column`. Frame immutability checks use `frame_snapshot`, and invariant checks use `assert_frame_consistent` instead of looping over `DataFrame._columns`. A scan for `._name` attribute access in the test modules now counts 72, down from 122 before this patch. The midterm report counted 191. What remains is deliberate: Column, Bitmap and kernel unit tests that check buffer ownership through `_data`; the MF1 in-memory decoder `_decode_mf` and `_from_columns` for frames the public API cannot build (8,388,608 rows without columns, invalid frames for writer faults); optimizer tests that inspect `LazyFrame._plan`; complexity instrumentation of `_hash_key`, `_distinct_key` and `_precedes`; and a zero-copy tracing check. No public accessor was added for tests. | pending |
 | RDB-07 | §9 | Build join test inputs with `Column.from_list`. | P2 recommended | DONE | Internal hash and sort-merge cases build keys with Column.from_list and explicit dtypes, including generated composite keys. Public joins still verify original rows, order, multiplicity and schema. | pending |
 
 ### Negative-scenario matrix
@@ -741,21 +780,21 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | CI-01 | §4.C, §14 | Type checker in CI. See ARC-21. | P2 recommended | DONE | `.github/workflows/ci.yml` runs `uv run --locked mypy miniframe tests` as a required step. The restricted package-plus-storage-test step and the informational `continue-on-error` step were removed. Verified locally with the same command. Remote CI was not run in Patch 22. | pending |
-| CI-02 | §7 table | Enforce the coverage target with `--cov-fail-under`. | P2 recommended | TODO | — | — |
+| CI-02 | §7 table | Enforce the coverage target with `--cov-fail-under`. | P2 recommended | DONE | `[tool.coverage.report] fail_under = 90` in `pyproject.toml` applies to the CI step `pytest --cov=miniframe --cov-branch` and to local runs. A partial run below 90% failed with the gate. Not run remotely. | pending |
 
 ### Documentation and README
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| DOC-01 | §6, §14 | README names Python 3.12 and has a stale Status line. | P1 required | TODO | — | — |
-| DOC-02 | §6 | Mention the excluded `tests/benchmarks/` in the README. | P2 recommended | TODO | — | — |
-| DOC-03 | §3 | Name the Arrow Columnar Format version in design 7.3. | P2 recommended | TODO | — | — |
+| DOC-01 | §6, §14 | README names Python 3.12 and has a stale Status line. | P1 required | DONE | The README names Python 3.14. Its Status section states the implemented scope, both LOC results and points to this tracker. A Development section lists the CI commands, profiles, both opt-in benchmark modules and the `cloc --by-file miniframe` command for the core count. | pending |
+| DOC-02 | §6 | Mention the excluded `tests/benchmarks/` in the README. | P2 recommended | DONE | The README explains that `tests/benchmarks/` is excluded from the default run, gives the command to run it and names the deterministic `tests/test_complexity.py` checks. | pending |
+| DOC-03 | §3 | Name the Arrow Columnar Format version in design 7.3. | P2 recommended | DONE | Design 7.3 names Apache Arrow Columnar Format version 1.0, the validity bitmap and 32-bit Utf8 offsets, and pyarrow 26.0.1 from `uv.lock` as the oracle. It also states the import-time platform check correctly. | pending |
 | DOC-04 | §4 | Design 8.4 still says rolling Float64 sums are recomputed periodically. The code keeps an exact sum. | P2 recommended | DONE | Design 8.4 and 8.5 explain exact reversible totals and the linear sliding algorithms. | `f3350aa` |
-| DOC-05 | §4 | Redraw figure 1: IO beside the public API. | P2 recommended | TODO | — | — |
+| DOC-05 | §4 | Redraw figure 1: IO beside the public API. | P2 recommended | DONE | `docs/assets/miniframe-architecture.svg` replaces the PNG. IO stands beside the public API, returns DataFrame and builds Column, and no compute layer depends on it. The design section 6 text and caption say the same. The import claim was checked with grep. | pending |
 | DOC-06 | §1, §4 | Count `io/csv_io.py` in design 6.2 and drop the exclusion in 8.7. | P2 recommended | DONE | Design 3.4, 6.2, 8.7. | `a20e240` |
 | DOC-07 | §13 Bug 1, §14 | Record the grouped rule in design 8.3 before relying on it. See ARC-04. | P1 required | DONE | Design 4.5, 4.7, 8.3, 8.4. | `a20e240` |
 | DOC-08 | §14, §15.1 | Record the final scope and selected extensions in the design document. | P1 required | DONE | Design 3.5, 14. | `a20e240` |
-| DOC-09 | §6, §7 | Refresh `docs/testing-audit.md` and `docs/injected-bugs.md`, which still describe `c74832d`. | P1 required | PARTIAL | Patch 21 refreshed the mutation and fault-injection evidence in both files and corrected the stale fault 12 and exhaustive-sweep statements. The other Stage 1 sections still describe the older code. | `ff014ea` |
+| DOC-09 | §6, §7 | Refresh `docs/testing-audit.md` and `docs/injected-bugs.md`, which still describe `c74832d`. | P1 required | DONE | `docs/testing-audit.md` opens with a final audit of the final source: commands, coverage, mutation scope, fault replay, fuzzing, benchmarks, LOC and limitations. Every older section is labeled with its commit. `docs/injected-bugs.md` opens with the fault replay on the Patch 23 source, labeled as such. The Stage 1 claims that CSV and mutation runs were missing are corrected. | pending |
 
 ### CSV (remaining MVP)
 
@@ -800,16 +839,16 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | PARTIAL | Local Appendix A estimate 3,183 of 3,000, 3,147 without the delegation in `lazy/plan.execute`, or 3,100 when plan plumbing of Patch 15 is excluded too, up from 2,903 on Patch 14 (`21b7eef`), 2,798 on Patch 13 (`5f02d51`), 2,659 on Patch 12 (`a9ef6c2`), 2,652 on Patch 11 (`c6b7733`), 2,472 on Patch 10 (`90965ba`), 2,433 on Patch 09 (`bc6fd0c`), 2,418 on Patch 08 (`d94c561`), 2,403 on Patch 07 (`18ab6fe`), 2,391 on Patch 06 (`0e82e4d`), 2,323 on Patch 05 (`5df4722`) and 2,297 on Patch 04 (`abec4ac`). The instructor's historical baseline is 2,326. The formal classification audit is pending. | pending |
-| LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | TODO | Applied to the current estimate. Verify at the final audit. | — |
+| LOC-01 | §1, §2, §15.1 | Reach at least 3,000 genuine algorithmic lines under the appendix A classification. | P1 required | DONE | Counted with `cloc --quiet --by-file miniframe` (cloc 2.10) under the Appendix A file-level classification: 2,658 lines in core files, 3,218 with the instructor's judgment files `expr.py` and `frame.py`, and 3,557 with the new judgment files `lazy/plan.py`, `lazy/explain.py`, `io/_atomic.py` and `io/_path.py`. The requirement holds even without any new judgment file. The supplementary strict heuristic of Patch 23, which is not an instructor requirement, gives 2,142. No code was added to raise the count (design 6.2, testing-audit). | pending |
+| LOC-02 | §2, appendix A | Keep excluding the `Series` facade, sort-merge oracle, exports and error declarations from the count. | P1 required | DONE | The cloc classification excludes `series.py`, `lazy/frame.py`, the package exports, `errors.py` and the 49-line sort-merge oracle in `ops/join.py` (from `_sorted_valid_rows` up to `_names`, counted by piping that range to cloc). Testing-audit lists every file with its decision. | pending |
 
 ### Final validation and audit
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| FIN-01 | §11, design 10.7 | Full mutmut run on configured and other core modules, 100% survivors analysed. | P1 required | TODO | — | — |
-| FIN-02 | §7, design 10.7 | Final coverage with explained exclusions. | P1 required | TODO | — | — |
-| FIN-03 | §12, design 10.8 | Replay the injected-bug catalogue and the 18 instructor sabotages. | P1 required | TODO | — | — |
-| FIN-04 | §7, design 11 | Final benchmark and asymptotic report. | P1 required | TODO | — | — |
-| FIN-05 | §7, §15.3 | Verify design document, register, oracles and tests agree. | P1 required | TODO | — | — |
-| FIN-06 | §14 | Replay all H1 to H5 tests and PP1 to PP6 on the final commit. | P1 required | TODO | — | — |
+| FIN-01 | §11, design 10.7 | Full mutmut run on configured and other core modules, 100% survivors analysed. | P1 required | PARTIAL | Patch 21 ran all 4,635 mutants of Campaign A (9 configured modules) and B (8 further modules) on `ccc3d25` and analysed all 175 survivors: 33 genuine and killed by new tests, 114 equivalent, 4 non-contractual, 24 unreachable. Campaign A scored 88.54% strict and 95.57% instructor-comparable, against the 80% target. Not rerun after the Patch 22 refactoring. The fault catalogs were replayed on the Patch 23 source (FIN-03), and the sort module changed in Patch 23.1 had a targeted mutmut run (STY-11). The full rerun waits for the frozen source. | `ff014ea` |
+| FIN-02 | §7, design 10.7 | Final coverage with explained exclusions. | P1 required | DONE | Final ci-profile run: statements 3,243/3,256 (99.60%), branches 1,251/1,268 (98.66%), 99.34% combined, with no project exclusions. Two new tests cover the production `Column` branch and the lazy join schema error. Every remaining line and arc is explained in testing-audit as a platform guard, exhaustive match or defensive path. | pending |
+| FIN-03 | §12, design 10.8 | Replay the injected-bug catalogue and the 18 instructor sabotages. | P1 required | DONE | Replayed on the Patch 23 source (`8e9e347` plus the Patch 23 changes), before the Patch 23.1 sort-comparator change, with a passing control for each fault: instructor sabotages 18/18, design faults 12/12, historical gap faults 13/13 and survivor-derived faults 18/18 (injected-bugs, final replay). | pending |
+| FIN-04 | §7, design 11 | Final benchmark and asymptotic report. | P1 required | DONE | Patch 23.1 adds the opt-in `tests/benchmarks/test_scale_benchmarks.py` for every design 11.1 scenario at the documented sizes. These cover: sort at 10³ to 10⁶ rows with 1 and 3 keys and 0% and 30% nulls; hash against sort-merge join at 10⁵ and 10⁶ rows with 1%, 50% and 100% selectivity, all-equal skew and an end-to-end frame join; group by over 10⁶ rows with 10, 10³ and 10⁵ groups and 1 or 5 aggregates; rolling windows of 10 and 1,000 against a naive scan; filters at three selectivities and arithmetic over 10⁶ rows; MF1 and CSV round trips of 10⁶ rows; and Int64 and String column memory against lists. All 55 passed in 1,395 s on an i5-13500H. Each result is checked against a Python oracle. After the join and group-by oracles were strengthened to compare complete pair lists, joined rows and all five aggregates, those 19 cases were rerun and passed in 922.5 s. Times, traced peaks, file sizes and scaling are reported in testing-audit. Sort doubles by 1.9 to 2.3 from 5·10⁵ to 10⁶ rows, and rolling time does not depend on the window. The small-input module passed 23 tests, and the deterministic work-count bounds pass in every run. | pending |
+| FIN-05 | §7, §15.3 | Verify design document, register, oracles and tests agree. | P1 required | DONE | The 18 deviation-register cases and the design-ID consistency test pass. All 37 classes and functions listed in the design API sections exist in `miniframe`. The README examples run, and their printed plans match the documented text exactly. Patch 23 added contract docstrings to the 15 undocumented DataFrame and Expr operations. The remaining undocumented public members are the LazyFrame builders, which the class docstring describes as the DataFrame transformations, and simple shape and name properties. | pending |
+| FIN-06 | §14 | Replay all H1 to H5 tests and PP1 to PP6 on the final commit. | P1 required | DONE | H1 to H5 and PP1 to PP6 were selected and run under the ci profile on the Patch 23 source: 245 passed. They are part of the full suite, which passed under the ci profile on the final Patch 23.1 source (3,015 passed, Patch 23.1 validation). | pending |
