@@ -18,3 +18,15 @@ All twelve faults were experimentally detected, the twelfth after LazyFrame was 
 | 12 | Push a right-side predicate across a left join in a lazy plan | `test_lazy_pushdown.py::test_left_join_keeps_right_predicates_above` | Run later, in Patch 15, under the dev profile: six of the six selected tests failed, and the optimized result became (1, None), (2, 20), (3, None), expected (2, 20). |
 
 These targeted experiments use separate faults from the generated mutmut population. They contribute zero observations to the reported mutation score.
+
+
+## Patch 20 complexity fault checks
+
+Each fault ran in a separate disposable source copy. The combined control passed all eight selected test items. The counters printed below ran after the complete result assertions at both sizes.
+
+| Temporary change | Deterministic test and measured comparisons | Outcome in the isolated copy |
+|---|---|---|
+| Instructor sabotage 15. Precompute the normalized right keys once, compute each left key once, and scan the right keys in their original order for each matchable left key. Keep the existing pair-ordering routine. | `test_hash_join_key_comparison_growth` counted 1,000 and 2,000 on the control and 503,496 and 2,006,996 on the fault, for 1,000 × 504 and 2,000 × 1,004 input rows. Both runs returned the exact 1,005 and 2,005 expected pairs. | The work assertion failed. All four `test_exact_order_and_schema` cases passed. |
+| Read every rolling-extrema input once and rescan each eligible trailing window with the original strict `_Extreme.dominates` comparison. | `test_rolling_extrema_comparison_growth[min-repeated]` counted 348 and 697 on the control and 27,764 and 111,622 on the fault. All output values and zero signs agreed with the reference before the comparison bound ran. | The work assertion failed. Both text-extrema expiry cases passed. |
+
+The isolated copies were discarded. These checks are separate from the full sabotage and mutation campaigns.

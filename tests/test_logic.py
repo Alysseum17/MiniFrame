@@ -3,7 +3,7 @@ from collections.abc import Callable
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from miniframe.column import Column
@@ -119,7 +119,10 @@ def test_different_logical_lengths(kernel: BinaryKernel) -> None:
 
 
 @given(st.lists(st.tuples(nullable_bool, nullable_bool)))
-def test_agreement_with_scalar_and_arrow(rows: list[tuple[NullableBool, NullableBool]]) -> None:
+@example(rows=[])
+def test_agreement_with_scalar_and_arrow(
+    arrow_ready: None, rows: list[tuple[NullableBool, NullableBool]]
+) -> None:
     a, b = [x for x, _ in rows], [y for _, y in rows]
     left, right = Column(a, Boolean), Column(b, Boolean)
     arrow_left, arrow_right = pa.array(a, type=pa.bool_()), pa.array(b, type=pa.bool_())

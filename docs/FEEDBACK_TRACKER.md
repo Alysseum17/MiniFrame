@@ -31,9 +31,9 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 138 |
+| DONE | 143 |
 | PARTIAL | 15 |
-| Outstanding (TODO and IN PROGRESS) | 27 |
+| Outstanding (TODO and IN PROGRESS) | 22 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
 | Current algorithmic core, local estimate | 3,183 |
@@ -418,7 +418,7 @@ Patch 18 was committed as `e10c0ed` on top of `35c0a3d` and adds 25 pytest items
 
 ### Patch 19 validation
 
-Patch 19 builds on `e10c0ed`. The full suite collected 44 more test items than Patch 18 after adding matrix cases, decomposing examples and removing the synthetic exception table. No production defect surfaced. The algorithmic core estimates remain 3,183 lines and 3,100 under the stricter classification.
+Patch 19 was committed as `0f64342` on top of `e10c0ed`. The full suite collected 44 more test items than Patch 18 after adding matrix cases, decomposing examples and removing the synthetic exception table. No production defect surfaced. The algorithmic core estimates remain 3,183 lines and 3,100 under the stricter classification.
 
 | Command or check | Result |
 |---|---|
@@ -434,6 +434,22 @@ Patch 19 builds on `e10c0ed`. The full suite collected 44 more test items than P
 | `uv run mypy` with the Patch 18 targets and `tests/helpers.py` | passed, 47 files |
 | `uv run pytest -q` | 2,847 passed in 137.50 s under the default dev profile |
 | `git diff --check` | passed |
+
+### Patch 20 validation
+
+Patch 20 builds on `0f64342`. Ordinary pytest collects 16 additional deterministic complexity items, including the sort test moved from the opt-in benchmark module. The two faults ran in disposable copies and preserved all expected results before the work bounds failed. No production defect surfaced. The algorithmic core estimates are 3,183 lines and 3,100 under the stricter classification.
+
+| Command or check | Result |
+|---|---|
+| Focused complexity, join, partition, group-by, sort, window and logic tests | 370 passed in 11.19 s |
+| Isolated complexity controls | 8 passed in 0.45 s |
+| Isolated quadratic hash join | 1 complexity failure and 4 functional passes in 0.81 s |
+| Isolated rolling extrema rescan | 1 complexity failure and 2 functional passes in 0.41 s |
+| Standalone Arrow logic property | Before the fixture, the empty example took 262.09 ms and 0.29 ms on replay. After reusing `arrow_ready`, 1 passed in 0.82 s with the deadline active. |
+| `uv run ruff check .` and `uv run ruff format --check .` | passed, 77 files already formatted |
+| `uv run mypy` with the Patch 19 targets and `tests/test_complexity.py` | passed, 48 files |
+| `uv run pytest -q` | 2,863 passed in 97.68 s under the default dev profile |
+| `git diff --check` and `git diff --exit-code -- miniframe` | passed |
 
 ## Findings
 
@@ -652,7 +668,7 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| SAB-15 | §12 sabotage 15 | Undetected: quadratic hash join. See CPX-01. | P1 required | TODO | — | — |
+| SAB-15 | §12 sabotage 15 | Undetected: quadratic hash join. See CPX-01. | P1 required | DONE | An isolated nested scan precomputed the right keys and preserved all 1,005 and 2,005 ordered pairs. The complexity case failed with 503,496 and 2,006,996 comparisons. The control made 1,000 and 2,000 comparisons. All four ordinary join cases still passed on the fault. | pending |
 | SAB-16 | §12 sabotage 16 | Undetected: `sort` accepts a set. See NEG-07. | P1 required | DONE | The set-key case passed in control. Removing sort's sequence guard caused it to fail in the isolated copy because no TypeError was raised. | pending |
 | SAB-18 | §12 sabotage 18 | Undetected: rolling dtype guard narrowed. See NEG-22. | P1 required | DONE | The separate rolling-only guard was removed. An equivalent relaxed registry guard for sum and mean fails all four String/Categorical cases. See NEG-22. | `f3350aa` |
 | SAB-17 | §12 sabotage 17 | Partially detected: only through the string-subset row. See NEG-09. | P1 required | DONE | Under the missing-column variant, the new subset case failed on KeyError while the preserved string-subset case passed. Both passed in control. | pending |
@@ -663,10 +679,10 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| CPX-01 | §12, design 11.2 | Ratio or work-counting test for join. | P1 required | TODO | — | — |
-| CPX-02 | §12, design 11.2 | Ratio or work-counting test for group by. | P1 required | TODO | Local before-and-after timings exist for this patch, see the measurements above. They are not an automated check. | — |
-| CPX-03 | §12 | Replace the `Column.get` bound in `test_large_windows` with counts of queue comparisons and total updates. | P1 required | TODO | — | — |
-| CPX-04 | §12 | Provide the seams (key function or comparison parameter) that counting tests need. | P2 recommended | TODO | — | — |
+| CPX-01 | §12, design 11.2 | Ratio or work-counting test for join. | P1 required | DONE | The default-suite hash join regression counts actual normalized key equality calls for 1,000 × 504 and 2,000 × 1,004 inputs, checks exact pairs, and caps expected work at 4(n+m) and doubling growth at 3×. SAB-15 verifies detection with correct results. Runtime benchmarks remain opt-in. | pending |
+| CPX-02 | §12, design 11.2 | Ratio or work-counting test for group by. | P1 required | DONE | Earlier local timings remain in the measurement history. The default suite now counts normalized grouping component comparisons and row-local grouped sum updates separately. At 1,000 and 2,000 rows each counter measured 1,000 and 2,000 with independently checked partitions and sums. | pending |
+| CPX-03 | §12 | Replace the `Column.get` bound in `test_large_windows` with counts of queue comparisons and total updates. | P1 required | DONE | Default-suite tests bound deque comparisons at 2n and assert one update per valid incoming or outgoing cell for Int64 and Float64 rolling sums and means. An isolated rescan failed the comparison bound with correct values. The existing Column.get test remains an independent read-efficiency check. | pending |
+| CPX-04 | §12 | Provide the seams (key function or comparison parameter) that counting tests need. | P2 recommended | DONE | Test-only wrappers instrument the existing _hash_key, _distinct_key, _compare_rows, _Extreme.dominates and integer/float accumulator methods. No production instrumentation API was needed. | pending |
 
 ### MF1
 

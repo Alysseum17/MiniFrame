@@ -163,6 +163,25 @@ GroupBy and fixed-multiplicity hash join timings are broadly consistent with lin
 
 For 100,000 distinct integers above the small-int cache, resident object sizes were **829,497 bytes** for the Column and its value/validity storage and **3,600,056 bytes** for the list and its elements (4.34×). This is a resident-size comparison on the tested CPython build. It excludes allocator/process overhead and construction peaks. Reproduce timing and memory measurements with `uv run pytest tests/benchmarks/test_complexity.py -qs --benchmark-json=/tmp/miniframe-bench.json`.
 
+### Patch 20 deterministic work counts
+
+`tests/test_complexity.py` runs in ordinary pytest. The sort comparison test was moved from the opt-in benchmark module. Existing stable multikey sort tests remain in the standard suite, as does the rolling read-count test. Bounds count algorithm operations on deterministic inputs and use independent expected pairs, partitions, sums, permutations, or trailing-window results.
+
+| Operation | Input sizes | Observed work | Regression bound |
+|---|---|---|---|
+| Full hash join with duplicate right keys, null keys and unmatched keys | 1,000 × 504 and 2,000 × 1,004 | 1,000 and 2,000 key equality comparisons for 1,005 and 2,005 output pairs | Positive work, at most 4(n+m) comparisons and up to 3× growth |
+| Composite hash partition | 1,000 and 2,000 rows with 500 and 1,000 groups | 1,000 and 2,000 component equality comparisons | Positive work, at most 4n and up to 3× growth |
+| Row-local GroupBy sum | 1,000 and 2,000 rows | 1,000 and 2,000 accumulator updates | One update per input row |
+| Stable single-key argsort | 2,048 and 4,096 shuffled rows | 19,909 and 43,961 row-comparator calls | Positive work, at most n × ceil(log₂ n) calls |
+| Rolling min/max with monotonic, repeated and alternating data | 384 and 768 rows, widths 96 and 192 | 348–522 and 697–1,046 comparisons | Positive work, at most 2n and up to 3× growth |
+| Int64 and Float64 rolling sum/mean | 384 and 768 rows, widths 96 and 192 | 349 additions and 261 removals, then 698 additions and 523 removals, for each dtype and operation | One addition per valid incoming cell and one removal per valid outgoing cell |
+
+The key wrappers return the original normalized key hash and are distinct objects for each call. The join count represents expected work for non-adversarial keys with a bounded output. Pair generation is output-sensitive, O((n+m)·k+r). Group partitioning and the measured reduction use fixed key widths and a single row-local reducer. Nonlocal group expressions may have additional costs. The window counters observe actual deque comparisons and accumulator state changes at the current seams. Float64 removal delegates to a negative update and is counted once. Big-integer bit costs are outside these operation counts.
+
+The isolated quadratic join returned the exact expected pairs and increased comparisons to **503,496 and 2,006,996**. Its complexity test failed and all four join functional cases passed. The separate rolling rescan increased comparisons to **27,764 and 111,622** with the same outputs. Its complexity test failed while both text-window cases passed. See [the fault checks](injected-bugs.md). The existing opt-in benchmarks remain available for advisory runtime measurements. Patch 20 adds and runs no wall-clock growth assertion.
+
+The standalone Arrow logic property reproduced the cold deadline failure at 262.09 ms for empty input and 0.29 ms on replay. The test now uses the existing `arrow_ready` fixture and keeps an explicit empty example. It passed in a fresh process with the 200 ms deadline active.
+
 ## Remaining design requirements
 
 CSV reading, writing and the corresponding CSV oracle/fuzz coverage remain absent from the mandatory Section 3.1 API. Some public operations still lack individual contract docstrings. The full mutation population, larger scale and skew benchmarks from Section 11, and the strict algorithmic LOC target remain open. LazyFrame is optional and outside Stage 1. The eager engine and measured quality gates support the original approximately 2,000-line working-code milestone, with the stricter MVP gates tracked independently.
