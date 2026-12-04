@@ -55,8 +55,10 @@ def test_empty_and_all_null(dtype: DType, length: int) -> None:
             None,
         )
     else:
-        for kernel in NUMERIC:
-            with pytest.raises(SchemaError):
+        for op, kernel in zip(("sum", "mean", "var", "std"), NUMERIC, strict=True):
+            with pytest.raises(
+                SchemaError, match=f"^{op} requires a numeric operand, got {dtype.value}$"
+            ):
                 kernel(column)
     assert tuple(kernel(column) for kernel in EXTREMA) == (None, None)
 

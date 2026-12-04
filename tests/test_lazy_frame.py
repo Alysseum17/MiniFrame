@@ -1,9 +1,11 @@
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError, dataclass, field
+from functools import partial
 from math import inf, nan
 from typing import Any, cast
 
 import pytest
+from helpers import assert_fails
 from hypothesis import given
 from hypothesis import strategies as st
 from strategies import frame_inputs, make_frame, physical_snapshot, scalar_bits, values
@@ -217,91 +219,325 @@ def test_public_types_and_source_identity() -> None:
 
 
 DEFERRED_ERRORS: list[Any] = [
-    (lambda f: f.select("missing"), ColumnNotFoundError),
-    (lambda f: f.select("i", "i"), SchemaError),
-    (lambda f: f.select(lit(None).alias("n")), SchemaError),
-    (lambda f: f.with_columns(col("missing") + 1), ColumnNotFoundError),
-    (lambda f: f.with_columns(col("i") + INT64_MAX), ComputeError),
-    (lambda f: f.select(col("k").cast(Int64)), ComputeError),
-    (lambda f: f.select(col("k") + 1), SchemaError),
-    (lambda f: f.filter(col("i")), SchemaError),
-    (lambda f: f.filter(col("missing")), ColumnNotFoundError),
-    (lambda f: f.sort("missing"), ColumnNotFoundError),
-    (lambda f: f.sort([]), ValueError),
-    (lambda f: f.sort("i", descending=[True, False]), ShapeError),
-    (lambda f: f.sort("i", nulls_last=[1]), TypeError),
-    (lambda f: f.group_by("missing").agg(), ColumnNotFoundError),
-    (lambda f: f.group_by("k").agg(col("i")), ShapeError),
-    (lambda f: f.group_by("k").agg(col("i").sum().alias("k")), SchemaError),
-    (lambda f: f.group_by("k").agg(col("k").sum()), SchemaError),
-    (lambda f: f.join(SIDE, on="b"), ColumnNotFoundError),
-    (lambda f: f.join(SIDE, left_on="k", right_on="n"), SchemaError),
-    (lambda f: f.join(SIDE), SchemaError),
-    (lambda f: f.join(SIDE, on=[]), SchemaError),
-    (lambda f: f.join(SIDE, on=[1]), TypeError),
-    (lambda f: f.join(SIDE, on="k", how="cross"), ValueError),
-    (lambda f: f.join(SIDE, on="k", suffix=1), TypeError),
-    (lambda f: f.join(SIDE, on="k", suffix=""), SchemaError),
-    (lambda f: f.drop("missing"), ColumnNotFoundError),
-    (lambda f: f.drop("i", "i"), SchemaError),
-    (lambda f: f.drop(1), SchemaError),
-    (lambda f: f.rename({"missing": "x"}), ColumnNotFoundError),
-    (lambda f: f.rename({"i": "f"}), SchemaError),
-    (lambda f: f.rename({"i": 1}), SchemaError),
-    (lambda f: f.unique(["missing"]), ColumnNotFoundError),
-    (lambda f: f.drop_nulls([1]), SchemaError),
-    (lambda f: f.vstack(SIDE), SchemaError),
+    pytest.param(
+        lambda f: f.select("missing"),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        id="select-missing",
+    ),
+    pytest.param(
+        lambda f: f.select("i", "i"),
+        SchemaError,
+        "duplicate output name: 'i'",
+        id="select-duplicate",
+    ),
+    pytest.param(
+        lambda f: f.select(lit(None).alias("n")),
+        SchemaError,
+        "an untyped null needs a dtype to broadcast",
+        id="untyped-null-projection",
+    ),
+    pytest.param(
+        lambda f: f.with_columns(col("missing") + 1),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        id="with-columns-missing-reference",
+    ),
+    pytest.param(
+        lambda f: f.with_columns(col("i") + INT64_MAX),
+        ComputeError,
+        "Int64 overflow",
+        id="with-columns-overflow",
+    ),
+    pytest.param(
+        lambda f: f.select(col("k").cast(Int64)),
+        ComputeError,
+        "String to Int64 at position 0: expected a decimal integer",
+        id="invalid-text-cast",
+    ),
+    pytest.param(
+        lambda f: f.select(col("k") + 1),
+        SchemaError,
+        "expected numeric dtype, got String",
+        id="text-addition",
+    ),
+    pytest.param(
+        lambda f: f.filter(col("i")),
+        SchemaError,
+        "filter predicate must be Boolean",
+        id="nonboolean-filter",
+    ),
+    pytest.param(
+        lambda f: f.filter(col("missing")),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        id="missing-filter",
+    ),
+    pytest.param(
+        lambda f: f.sort("missing"),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        id="missing-sort",
+    ),
+    pytest.param(
+        lambda f: f.sort([]), ValueError, "at least one sort key is required", id="empty-sort-keys"
+    ),
+    pytest.param(
+        lambda f: f.sort("i", descending=[True, False]),
+        ShapeError,
+        "descending requires one flag per sort key",
+        id="sort-flag-count",
+    ),
+    pytest.param(
+        lambda f: f.sort("i", nulls_last=[1]),
+        TypeError,
+        "nulls_last flags must be bools",
+        id="sort-nonboolean-flag",
+    ),
+    pytest.param(
+        lambda f: f.group_by("missing").agg(),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        id="missing-grouping-key",
+    ),
+    pytest.param(
+        lambda f: f.group_by("k").agg(col("i")),
+        ShapeError,
+        "expected an aggregate at the root of the expression",
+        id="nonaggregate-root",
+    ),
+    pytest.param(
+        lambda f: f.group_by("k").agg(col("i").sum().alias("k")),
+        SchemaError,
+        "duplicate output name: 'k'",
+        id="aggregate-alias-shadows-key",
+    ),
+    pytest.param(
+        lambda f: f.group_by("k").agg(col("k").sum()),
+        SchemaError,
+        "duplicate output name: 'k'",
+        id="aggregate-name-shadows-key",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, on="b"),
+        ColumnNotFoundError,
+        "column not found: 'b'",
+        id="missing-shared-join-key",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, left_on="k", right_on="n"),
+        SchemaError,
+        "corresponding join keys must have identical dtypes",
+        id="join-dtype-mismatch",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE),
+        SchemaError,
+        "specify either on or both left_on and right_on",
+        id="missing-join-keys",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, on=[]),
+        SchemaError,
+        "join keys must be nonempty and unique on each side",
+        id="empty-join-keys",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, on=[1]),
+        TypeError,
+        "join key names must be strings",
+        id="nonstring-join-key",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, on="k", how="cross"),
+        ValueError,
+        "unsupported join mode: 'cross'",
+        id="unsupported-join-mode",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, on="k", suffix=1),
+        TypeError,
+        "suffix must be a string",
+        id="nonstring-suffix",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, on="k", suffix=""),
+        SchemaError,
+        "duplicate join output name: 'i'",
+        id="suffix-collision",
+    ),
+    pytest.param(
+        lambda f: f.drop("missing"),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        id="missing-drop-name",
+    ),
+    pytest.param(
+        lambda f: f.drop("i", "i"),
+        SchemaError,
+        "duplicate drop name: 'i'",
+        id="duplicate-drop-name",
+    ),
+    pytest.param(
+        lambda f: f.drop(1), SchemaError, "column name must be a string", id="nonstring-drop-name"
+    ),
+    pytest.param(
+        lambda f: f.rename({"missing": "x"}),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        id="missing-rename-source",
+    ),
+    pytest.param(
+        lambda f: f.rename({"i": "f"}),
+        SchemaError,
+        "renaming produces duplicate column names",
+        id="rename-collision",
+    ),
+    pytest.param(
+        lambda f: f.rename({"i": 1}),
+        SchemaError,
+        "column name must be a string",
+        id="nonstring-rename-target",
+    ),
+    pytest.param(
+        lambda f: f.unique(["missing"]),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        id="missing-unique-subset",
+    ),
+    pytest.param(
+        lambda f: f.drop_nulls([1]),
+        SchemaError,
+        "column name must be a string",
+        id="nonstring-drop-nulls-subset",
+    ),
+    pytest.param(
+        lambda f: f.vstack(SIDE),
+        SchemaError,
+        "vstack requires matching ordered schemas",
+        id="vstack-incompatible-schema",
+    ),
 ]
 
 
-@pytest.mark.parametrize(("build", "error"), DEFERRED_ERRORS)
-def test_errors_are_deferred_and_match_eager(build: Pipeline, error: type[Exception]) -> None:
+@pytest.mark.parametrize(("build", "error", "message"), DEFERRED_ERRORS)
+def test_errors_are_deferred_and_match_eager(
+    build: Pipeline, error: type[Exception], message: str
+) -> None:
     before = physical(DF)
-    with pytest.raises(error) as expected:
-        build(DF)
+    assert_fails(lambda: build(DF), error, message, DF, SIDE)
     query = build(DF.lazy())
     description = query.explain()
     for optimize in (False, True, False):
-        with pytest.raises(error) as caught:
-            query.collect(optimize=optimize)
-        assert type(caught.value) is type(expected.value)
-        assert str(caught.value) == str(expected.value)
+        assert_fails(partial(query.collect, optimize=optimize), error, message, DF, SIDE)
     assert query.explain() == description
     assert physical(DF) == before
 
 
 CONSTRUCTION_ERRORS: list[Any] = [
-    (lambda f: f.select(1), TypeError),
-    (lambda f: f.select(Expr()), TypeError),
-    (lambda f: f.select(Expr() + 1), TypeError),
-    (lambda f: f.with_columns(None), TypeError),
-    (lambda f: f.filter("i"), TypeError),
-    (lambda f: f.sort({"i"}), TypeError),
-    (lambda f: f.sort([1]), TypeError),
-    (lambda f: f.sort("i", descending=1), TypeError),
-    (lambda f: f.sort("i", nulls_last="yes"), TypeError),
-    (lambda f: f.group_by(), ValueError),
-    (lambda f: f.group_by(1), TypeError),
-    (lambda f: f.group_by("k").agg("i"), TypeError),
-    (lambda f: f.join(SIDE, on={"k"}), TypeError),
-    (lambda f: f.join(SIDE, left_on="k", right_on=b"k"), TypeError),
-    (lambda f: f.rename([("i", "j")]), TypeError),
-    (lambda f: f.head(-1), ValueError),
-    (lambda f: f.head(True), TypeError),
-    (lambda f: f.tail("1"), TypeError),
-    (lambda f: f.unique("i"), TypeError),
-    (lambda f: f.drop_nulls({"i"}), TypeError),
+    pytest.param(
+        lambda f: f.select(1),
+        TypeError,
+        "expected an expression built with col() or lit()",
+        id="integer-select",
+    ),
+    pytest.param(
+        lambda f: f.select(Expr()),
+        TypeError,
+        "expected an expression built with col() or lit()",
+        id="base-expr-select",
+    ),
+    pytest.param(
+        lambda f: f.select(Expr() + 1),
+        TypeError,
+        "expected an expression built with col() or lit()",
+        id="invalid-child-expr",
+    ),
+    pytest.param(
+        lambda f: f.with_columns(None),
+        TypeError,
+        "expected an expression built with col() or lit()",
+        id="none-with-columns",
+    ),
+    pytest.param(
+        lambda f: f.filter("i"),
+        TypeError,
+        "expected an expression built with col() or lit()",
+        id="string-filter",
+    ),
+    pytest.param(lambda f: f.sort({"i"}), TypeError, "expected a sequence", id="set-sort-keys"),
+    pytest.param(
+        lambda f: f.sort([1]),
+        TypeError,
+        "expected an expression built with col() or lit()",
+        id="integer-sort-key",
+    ),
+    pytest.param(
+        lambda f: f.sort("i", descending=1),
+        TypeError,
+        "descending must be a bool or a sequence of bools",
+        id="integer-sort-direction",
+    ),
+    pytest.param(
+        lambda f: f.sort("i", nulls_last="yes"),
+        TypeError,
+        "nulls_last must be a bool or a sequence of bools",
+        id="string-null-sort-direction",
+    ),
+    pytest.param(
+        lambda f: f.group_by(),
+        ValueError,
+        "at least one grouping key is required",
+        id="empty-grouping-keys",
+    ),
+    pytest.param(
+        lambda f: f.group_by(1),
+        TypeError,
+        "grouping keys must be strings or expressions",
+        id="integer-grouping-key",
+    ),
+    pytest.param(
+        lambda f: f.group_by("k").agg("i"),
+        TypeError,
+        "expected an aggregate expression",
+        id="string-aggregate",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, on={"k"}),
+        TypeError,
+        "join keys must be a name or sequence of names",
+        id="set-shared-join-key",
+    ),
+    pytest.param(
+        lambda f: f.join(SIDE, left_on="k", right_on=b"k"),
+        TypeError,
+        "join keys must be a name or sequence of names",
+        id="bytes-right-join-key",
+    ),
+    pytest.param(
+        lambda f: f.rename([("i", "j")]),
+        TypeError,
+        "rename requires a mapping",
+        id="rename-nonmapping",
+    ),
+    pytest.param(lambda f: f.head(-1), ValueError, "n must be nonnegative", id="negative-head"),
+    pytest.param(lambda f: f.head(True), TypeError, "n must be an int", id="boolean-head"),
+    pytest.param(lambda f: f.tail("1"), TypeError, "n must be an int", id="string-tail"),
+    pytest.param(
+        lambda f: f.unique("i"), TypeError, "expected a sequence", id="string-unique-subset"
+    ),
+    pytest.param(
+        lambda f: f.drop_nulls({"i"}), TypeError, "expected a sequence", id="set-drop-nulls-subset"
+    ),
 ]
 
 
-@pytest.mark.parametrize(("build", "error"), CONSTRUCTION_ERRORS)
-def test_invalid_arguments_fail_at_construction(build: Pipeline, error: type[Exception]) -> None:
-    with pytest.raises(error) as expected:
-        build(DF)
-    with pytest.raises(error) as caught:
-        build(DF.lazy())
-    assert type(caught.value) is type(expected.value)
-    assert str(caught.value) == str(expected.value)
+@pytest.mark.parametrize(("build", "error", "message"), CONSTRUCTION_ERRORS)
+def test_invalid_arguments_fail_at_construction(
+    build: Pipeline, error: type[Exception], message: str
+) -> None:
+    assert_fails(lambda: build(DF), error, message, DF, SIDE)
+    assert_fails(lambda: build(DF.lazy()), error, message, DF, SIDE)
 
 
 @pytest.mark.parametrize("operand", [None, DF["i"], {"k": [1]}])
@@ -342,9 +578,9 @@ def test_branches_are_independent_and_share_their_input() -> None:
 
 def test_failed_queries_can_be_extended_and_collected_again() -> None:
     failing = DF.lazy().with_columns((col("i") + INT64_MAX).alias("big"))
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
         failing.collect()
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
         failing.select("k").collect(optimize=False)
     assert contents(DF.lazy().select("k").collect()) == contents(DF.select("k"))
 

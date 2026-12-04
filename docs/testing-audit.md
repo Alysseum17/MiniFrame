@@ -57,6 +57,16 @@ The generated eager comparison covers pandas and Polars on nullable filters, sta
 
 Result comparisons distinguish the two zero signs while treating NaNs by classification. The compatible group comparison keeps its rounding tolerance for finite values. The independent arithmetic and grouped models, key equivalence, and existing external-oracle properties retain their own contracts. Registry probes and differential domains share these conventions, while each differential property still selects its own compatible operations and options.
 
+### Patch 19 negative scenarios and readability
+
+The public failure tests now cover frame assignment, filter overflow and invalid predicates, missing or unordered sort keys, missing unique subsets, invalid drop-null subsets, drop and rename failures, head and tail validation, vstack schema and operand validation, join key dtype mismatches, and unresolved input columns for each rolling and cumulative operation. Existing constructor, grouped and partitioned overflow, nonnumeric rolling, and dense Series access regressions remain in use.
+
+`tests/helpers.py` checks the exact exception class and message and compares logical and physical snapshots of every supplied frame in a `finally` block. Frame consistency checks use ordered schema and column lengths alongside storage invariants. MF1 comparisons reuse exact buffer snapshots and verify restored column independence. Deliberate MF1 null-slot corruption uses a named helper, and internal join comparisons construct typed Columns directly while the public join checks retain exact rows and schema.
+
+Callable parameter rows have descriptive IDs, including deferred and construction failures. Frame projection, replacement, no-op, and empty aggregation tests name their separate contracts. Series access and MF1 corruption examples were split where distinct behaviors had shared a test. Stateful sequences, round trips, and writer recovery remain intact. Synthetic exception raises were removed while the exception hierarchy and real public errors remain tested. Other multi-behavior examples and focused physical-storage inspections remain.
+
+Eight directly selected control cases passed. In isolated copies, removing the arithmetic and suffix guards each caused the exact-message regression to fail on the incidental Python error. Removing the sort sequence check caused the set-key regression to fail. An unchecked unique-column lookup failed with KeyError while the string-subset control passed. Skipping shared-key dtype validation failed the shared-on regression while both separate-key cases passed. These were focused checks, separate from any full mutation or sabotage campaign.
+
 ## Coverage and source audit
 
 Branch-only coverage is **860/862 (99.77%)**. All 2,260 executable statements ran. The only missing arcs are exits at lines 40 and 55 of dtype.py, where exhaustive matches over the five declared Enum members could fall through for a hypothetical additional member. The audit found no uncovered reachable branches in the eleven named critical modules. No coverage exclusions were added.

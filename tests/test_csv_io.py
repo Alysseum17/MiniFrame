@@ -123,8 +123,12 @@ def test_malformed_quoting(read: Read, text: str, message: str) -> None:
 def test_intentional_differences_from_standard_csv_module() -> None:
     assert list(csv.reader(StringIO('a"b\n\n"c"d\n', newline=""))) == [['a"b'], [], ["cd"]]
     assert fields("a\n\n") == [plain("a"), plain("")]
-    for text in ('a"b', '"c"d', '"e'):
-        with pytest.raises(ComputeError):
+    for text, reason in (
+        ('a"b', "quote inside an unquoted field"),
+        ('"c"d', "unexpected 'd' after a closing quote"),
+        ('"e', "unterminated quoted field"),
+    ):
+        with pytest.raises(ComputeError, match=f"^CSV record 1, field 1: {reason}$"):
             fields(text)
 
 

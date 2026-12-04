@@ -123,15 +123,15 @@ def test_null_scalar_and_validation(kernel: Kernel) -> None:
             with pytest.raises(SchemaError, match=f"^cannot compare {a.value} with {b.value}$"):
                 kernel(Column([], a), Column([], b))
     empty = Column([], Int64)
-    for bad in (True, "1"):
-        with pytest.raises(SchemaError):
+    for bad, name in ((True, "Boolean"), ("1", "String")):
+        with pytest.raises(SchemaError, match=f"^cannot compare {name} with Int64$"):
             kernel(bad, empty)
-        with pytest.raises(SchemaError):
+        with pytest.raises(SchemaError, match=f"^cannot compare Int64 with {name}$"):
             kernel(empty, bad)
     for bad_int in (INT64_MAX + 1, INT64_MIN - 1):
         with pytest.raises(ComputeError, match="^Int64 overflow$"):
             kernel(bad_int, empty)
-    with pytest.raises(ShapeError):
+    with pytest.raises(ShapeError, match="^bitmap lengths differ: 1 and 2$"):
         kernel(Column([1], Int64), Column([1, 2], Int64))
     with pytest.raises(TypeError, match="^unsupported comparison operand: object$"):
         kernel(empty, object())

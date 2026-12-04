@@ -762,10 +762,10 @@ SCALAR_FAILURES: list[Any] = [
 @pytest.mark.parametrize(
     "wrap",
     [
-        lambda e: e,
-        lambda e: ~e.alias("x"),
-        lambda e: e.is_null(),
-        lambda e: A.is_null() & e,
+        pytest.param(lambda e: e, id="identity"),
+        pytest.param(lambda e: ~e.alias("x"), id="negated-alias"),
+        pytest.param(lambda e: e.is_null(), id="is-null"),
+        pytest.param(lambda e: A.is_null() & e, id="boolean-conjunction"),
     ],
 )
 @pytest.mark.parametrize("method", ["select", "with_columns"])

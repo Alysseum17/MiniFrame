@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from strategies import physical_snapshot, result_value
+from strategies import frame_snapshot, result_value
 
 import miniframe.expr as syntax
 from miniframe import (
@@ -56,10 +56,6 @@ def observed(value: CellValue) -> object:
     return type(value), value
 
 
-def snapshot(df: DataFrame) -> list[tuple]:
-    return [(name, physical_snapshot(df[name]._column)) for name in df.columns]
-
-
 def reduced(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[CellValue]:
     result = df.group_by(*keys or ("k",)).agg(expr.alias("out"))["out"]
     return result.to_list()
@@ -94,10 +90,10 @@ def spread(df: DataFrame, expr: Expr, *keys: str | Expr) -> list[CellValue]:
 )
 def test_aggregates_see_only_their_group(expr: Expr, expected: list[CellValue]) -> None:
     df = sample()
-    before = snapshot(df)
+    before = frame_snapshot(df)
     assert reduced(df, expr) == expected
     assert spread(df, expr) == [expected[0]] * 2 + [expected[1]] * 2
-    assert snapshot(df) == before
+    assert frame_snapshot(df) == before
 
 
 def test_literal_reductions_span_their_context() -> None:
@@ -244,10 +240,10 @@ def test_failed_evaluation_leaves_the_input_unchanged(
     run: Callable[[DataFrame, Expr], object], expr: Expr
 ) -> None:
     df = DataFrame({"k": ["x", "y", "y"], "a": [1, INT64_MAX, 1]})
-    before = snapshot(df)
+    before = frame_snapshot(df)
     with pytest.raises(ComputeError, match="^Int64 overflow$"):
         run(df, expr)
-    assert snapshot(df) == before
+    assert frame_snapshot(df) == before
     assert reduced(df, A.len()) == [1, 2]
 
 
@@ -354,10 +350,10 @@ def test_invalid_operands_fail_with_and_without_rows(
         {"k": [1] * rows, "a": range(rows), "b": [True] * rows},
         schema={"k": Int64, "a": Int64, "b": Boolean},
     )
-    before = snapshot(df)
+    before = frame_snapshot(df)
     with pytest.raises(error, match=f"^{message}$"):
         run(df, expr)
-    assert snapshot(df) == before
+    assert frame_snapshot(df) == before
 
 
 @pytest.mark.parametrize("rows", [0, 3], ids=["empty", "filled"])
@@ -674,7 +670,7 @@ def reference_groups(case: Case) -> list[list[int]]:
 def test_evaluation_contexts_agree(local: bool, data: st.DataObject) -> None:
     case = data.draw(cases(local=local))
     df = frame_of(case.rows)
-    before = snapshot(df)
+    before = frame_snapshot(df)
     expr = case.expr.alias("out")
     groups = reference_groups(case)
     contexts = [frame_of([case.rows[i] for i in rows]).select(expr) for rows in groups]
@@ -696,7 +692,7 @@ def test_evaluation_contexts_agree(local: bool, data: st.DataObject) -> None:
     assert [observed(value) for value in windowed["out"].to_list()] == [
         by_row[i] for i in range(df.height)
     ]
-    assert snapshot(df) == before
+    assert frame_snapshot(df) == before
 
 
 @settings(deadline=None)

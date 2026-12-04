@@ -60,24 +60,25 @@ def test_literal(value: CellValue, dtype: DType | None) -> None:
 
 @pytest.mark.parametrize("value", [[], b"bytes", 1j, object()])
 def test_reject_unsupported_scalars(value: object) -> None:
-    with pytest.raises(TypeError):
+    message = f"^unsupported scalar type: {type(value).__name__}$"
+    with pytest.raises(TypeError, match=message):
         lit(value)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match=message):
         col("a").fill_null(value)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match=message):
         col("a") + value
 
 
 def test_expression_is_not_a_literal_replacement() -> None:
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^unsupported scalar type: _ColumnRef$"):
         lit(col("x"))
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^unsupported scalar type: _ColumnRef$"):
         col("a").fill_null(col("x"))
 
 
 @pytest.mark.parametrize("value", [INT64_MIN - 1, INT64_MAX + 1])
 def test_validate_literal_bounds(value: int) -> None:
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
         lit(value)
 
 
@@ -85,13 +86,13 @@ def test_names_and_dtypes() -> None:
     assert isinstance(col(""), _ColumnRef)
     assert col("price").name == "price"
     for name in (None, b"price", 42):
-        with pytest.raises(SchemaError):
+        with pytest.raises(SchemaError, match="^column name must be a string$"):
             col(name)
-        with pytest.raises(SchemaError):
+        with pytest.raises(SchemaError, match="^column name must be a string$"):
             col("price").alias(name)
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^unsupported cast dtype: 'Float64'$"):
         col("price").cast("Float64")
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match=r"^expected an expression built with col\(\) or lit\(\)$"):
         output_name("price")
 
 
@@ -198,9 +199,9 @@ def test_reduction_metadata(op: str) -> None:
 def test_immutable_nodes_and_ambiguous_truth() -> None:
     expr = col("a") == col("a")
     assert isinstance(expr, Expr)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
         bool(expr)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
         _ = 0 < col("a") < 10
     with pytest.raises(FrozenInstanceError):
         expr.left = lit(9)

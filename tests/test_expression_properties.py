@@ -6,6 +6,7 @@ from math import copysign, inf, isfinite, nan
 from typing import cast
 
 import pytest
+from helpers import assert_fails
 from hypothesis import given
 from hypothesis import strategies as st
 from strategies import (
@@ -236,7 +237,27 @@ def apply_signature(
             cells if child.columnar else repeat(cells[0], length)
             for cells, child in zip(inputs, children, strict=True)
         ]
-        return [model(*cells) for cells in zip(*aligned, strict=True)]
+        result = []
+        for position, cells in enumerate(zip(*aligned, strict=True)):
+            try:
+                result.append(model(*cells))
+            except ReferenceError as failure:
+                if op != "cast":
+                    raise ReferenceError("Int64 overflow") from failure
+                source = signature.inputs[0]
+                assert source is not None
+                reason = {
+                    "Int64 range": "outside Int64 range",
+                    "Float64 range": "outside Float64 range",
+                    "decimal integer": "expected a decimal integer",
+                    "decimal float": "expected a decimal number",
+                    "finite integer": "expected a finite integral value",
+                    "Float64 precision": "integer loses precision in Float64",
+                }[str(failure)]
+                raise ReferenceError(
+                    f"{source.value} to {dtype.value} at position {position}: {reason}"
+                ) from failure
+        return result
 
     return RowTree(expr, columnar, read)
 
@@ -308,11 +329,9 @@ def assert_matches_rows(
     try:
         try:
             expected = tree.read(rows)
-        except ReferenceError:
-            with pytest.raises(mf.ComputeError):
-                evaluate()
-            with pytest.raises(mf.ComputeError):
-                select()
+        except ReferenceError as expected_failure:
+            assert_fails(evaluate, mf.ComputeError, str(expected_failure))
+            assert_fails(select, mf.ComputeError, str(expected_failure))
             return
 
         actual = evaluate()

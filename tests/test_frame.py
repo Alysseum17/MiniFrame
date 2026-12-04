@@ -1,11 +1,14 @@
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Set
 from math import copysign, isnan, nan
+from typing import cast
 
 import polars as pl
 import pytest
+from helpers import assert_fails
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from strategies import frame_snapshot
 
 from miniframe import (
     Boolean,
@@ -14,6 +17,7 @@ from miniframe import (
     ComputeError,
     DataFrame,
     DType,
+    Expr,
     Float64,
     Int64,
     SchemaError,
@@ -70,107 +74,381 @@ def test_from_series() -> None:
 
 
 @pytest.mark.parametrize(
-    ("construct", "error"),
+    ("construct", "error", "message"),
     [
-        (lambda: DataFrame({"a": [1], "b": []}, schema={"b": String}), ShapeError),
-        (lambda: DataFrame({"a": [None]}), SchemaError),
-        (lambda: DataFrame({"a": []}), SchemaError),
-        (lambda: DataFrame({"a": [1, True]}), SchemaError),
-        (lambda: DataFrame({"a": [1]}, schema={"a": Float64}), SchemaError),
-        (lambda: DataFrame({1: [1]}), SchemaError),
-        (lambda: DataFrame({"a": [1]}, schema={"z": Int64}), SchemaError),
-        (lambda: DataFrame(schema={"a": None}), SchemaError),
-        (lambda: DataFrame(schema={1: Int64}), SchemaError),
-        (lambda: DataFrame(schema=[]), SchemaError),
-        (lambda: DataFrame([1]), TypeError),
-        (lambda: DataFrame.from_series([1]), TypeError),
-        (lambda: DataFrame.from_series([Series("x", [1])] * 2), SchemaError),
-        (lambda: DataFrame.from_series([Series("x", [1]), Series("y", [1, 2])]), ShapeError),
+        pytest.param(
+            lambda: DataFrame({"a": [1], "b": []}, schema={"b": String}),
+            ShapeError,
+            "columns must have equal lengths",
+            id="unequal-column-lengths",
+        ),
+        pytest.param(
+            lambda: DataFrame({"a": [None]}),
+            SchemaError,
+            "empty or all-null Series requires an explicit dtype",
+            id="all-null-inference",
+        ),
+        pytest.param(
+            lambda: DataFrame({"a": []}),
+            SchemaError,
+            "empty or all-null Series requires an explicit dtype",
+            id="empty-inference",
+        ),
+        pytest.param(
+            lambda: DataFrame({"a": [1, True]}),
+            SchemaError,
+            "Int64 cannot store bool at position 1",
+            id="mixed-int-bool",
+        ),
+        pytest.param(
+            lambda: DataFrame({"a": [1]}, schema={"a": Float64}),
+            SchemaError,
+            "Float64 cannot store int at position 0",
+            id="explicit-float-with-int",
+        ),
+        pytest.param(
+            lambda: DataFrame({1: [1]}),
+            SchemaError,
+            "column name must be a string",
+            id="nonstring-data-key",
+        ),
+        pytest.param(
+            lambda: DataFrame({"a": [1]}, schema={"z": Int64}),
+            SchemaError,
+            "schema column missing from data: 'z'",
+            id="schema-key-absent-from-data",
+        ),
+        pytest.param(
+            lambda: DataFrame(schema={"a": None}),
+            SchemaError,
+            "invalid dtype for 'a'",
+            id="unsupported-schema-dtype",
+        ),
+        pytest.param(
+            lambda: DataFrame(schema={1: Int64}),
+            SchemaError,
+            "column name must be a string",
+            id="nonstring-schema-key",
+        ),
+        pytest.param(
+            lambda: DataFrame(schema=[]),
+            SchemaError,
+            "schema must be a mapping",
+            id="schema-is-list",
+        ),
+        pytest.param(
+            lambda: DataFrame([1]), TypeError, "data must be a mapping", id="data-is-list"
+        ),
+        pytest.param(
+            lambda: DataFrame.from_series([1]), TypeError, "expected a Series", id="nonseries-input"
+        ),
+        pytest.param(
+            lambda: DataFrame.from_series([Series("x", [1])] * 2),
+            SchemaError,
+            "duplicate column name: 'x'",
+            id="duplicate-series-name",
+        ),
+        pytest.param(
+            lambda: DataFrame.from_series([Series("x", [1]), Series("y", [1, 2])]),
+            ShapeError,
+            "columns must have equal lengths",
+            id="unequal-series-lengths",
+        ),
     ],
 )
-def test_invalid_construction(construct: Callable[[], DataFrame], error: type[Exception]) -> None:
-    with pytest.raises(error):
-        construct()
+def test_invalid_construction(
+    construct: Callable[[], DataFrame], error: type[Exception], message: str
+) -> None:
+    assert_fails(construct, error, message)
 
 
-def test_project_and_replace() -> None:
-    df = DataFrame({"a": [1, None, 3], "b": [2, 3, 4]})
+def sample_projection_frame() -> DataFrame:
+    return DataFrame({"a": [1, None, 3], "b": [2, 3, 4]})
+
+
+def test_select_computes_expressions_and_broadcasts_scalars() -> None:
+    df = sample_projection_frame()
+    before = frame_snapshot(df)
     selected = df.select(
         "b", col("a") * col("b"), col("a").mean().alias("avg"), lit(None).cast(String).alias("null")
     )
     assert selected.columns == ["b", "a", "avg", "null"]
     assert selected.schema == {"b": Int64, "a": Int64, "avg": Float64, "null": String}
     assert selected.rows() == [(2, 2, 2.0, None), (3, None, 2.0, None), (4, 12, 2.0, None)]
+    assert frame_snapshot(df) == before
+
+
+def test_with_columns_reads_original_column_even_when_replaced() -> None:
+    df = sample_projection_frame()
+    before = frame_snapshot(df)
     result = df.with_columns(
         lit(False).alias("new"), (col("a") + 1).alias("a"), (col("a") * 2).alias("twice")
     )
     assert result.columns == ["a", "b", "new", "twice"]
     assert result.rows() == [(2, 2, False, 2), (None, 3, False, None), (4, 4, False, 6)]
     assert df.rows() == [(1, 2), (None, 3), (3, 4)]
-    assert df.with_columns() is not df
-    assert df.with_columns().equals(df)
-    assert df.head(0).select(col("b").mean()).schema == {"b": Float64}
-    assert df.head(0).select(col("b").mean()).shape == (0, 1)
+    assert frame_snapshot(df) == before
+
+
+def test_empty_with_columns_returns_equal_distinct_frame() -> None:
+    df = sample_projection_frame()
+    result = df.with_columns()
+    assert result is not df
+    assert result.equals(df)
+
+
+def test_aggregate_projection_on_empty_frame_keeps_output_dtype() -> None:
+    result = sample_projection_frame().head(0).select(col("b").mean())
+    assert result.schema == {"b": Float64}
+    assert result.shape == (0, 1)
 
 
 @pytest.mark.parametrize(
-    ("operation", "error"),
+    ("operation", "error", "message"),
     [
-        (lambda d: d["z"], ColumnNotFoundError),
-        (lambda d: d.select("z"), ColumnNotFoundError),
-        (lambda d: d.select("a", col("a").mean()), SchemaError),
-        (lambda d: d.with_columns("a", lit(3).alias("a")), SchemaError),
-        (lambda d: d.with_columns(lit(1).alias("x"), col("x").alias("y")), ColumnNotFoundError),
-        (lambda d: d.select(lit(None)), SchemaError),
-        (lambda d: d.select(1), TypeError),
-        (lambda d: d.filter("a"), TypeError),
-        (lambda d: d.filter(col("a")), SchemaError),
-        (lambda d: d.filter(lit("text")), SchemaError),
-        (lambda d: d.drop("z"), ColumnNotFoundError),
-        (lambda d: d.drop(2), SchemaError),
-        (lambda d: d.drop("a", "a"), SchemaError),
-        (lambda d: d.rename({"z": "k"}), ColumnNotFoundError),
-        (lambda d: d.rename({"a": 1}), SchemaError),
-        (lambda d: d.rename({"a": "b"}), SchemaError),
-        (lambda d: d.rename([]), TypeError),
-        (lambda d: d.unique("ab"), TypeError),
-        (lambda d: d.drop_nulls(["z"]), ColumnNotFoundError),
-        (lambda d: d.sort([]), ValueError),
-        (lambda d: d.sort(["a", "b"], descending=[False]), ShapeError),
-        (lambda d: d.sort("a", nulls_last=[1]), TypeError),
-        (lambda d: d.vstack(None), TypeError),
-        (lambda d: d.equals(None), TypeError),
-        (lambda d: d.equals(d, null_equal=1), TypeError),
+        pytest.param(
+            lambda d: d["z"], ColumnNotFoundError, "column not found: 'z'", id="lookup-missing"
+        ),
+        pytest.param(
+            lambda d: d.select("z"),
+            ColumnNotFoundError,
+            "column not found: 'z'",
+            id="select-missing",
+        ),
+        pytest.param(
+            lambda d: d.select("a", col("a").mean()),
+            SchemaError,
+            "duplicate output name: 'a'",
+            id="select-duplicate-output",
+        ),
+        pytest.param(
+            lambda d: d.with_columns("a", lit(3).alias("a")),
+            SchemaError,
+            "duplicate output name: 'a'",
+            id="with-columns-duplicate-output",
+        ),
+        pytest.param(
+            lambda d: d.with_columns(lit(1).alias("x"), col("x").alias("y")),
+            ColumnNotFoundError,
+            "column not found: 'x'",
+            id="with-columns-new-name-reference",
+        ),
+        pytest.param(
+            lambda d: d.select(lit(None)),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="select-untyped-null",
+        ),
+        pytest.param(
+            lambda d: d.select(1),
+            TypeError,
+            "expected an expression built with col() or lit()",
+            id="select-non-expression",
+        ),
+        pytest.param(
+            lambda d: d.drop("z"), ColumnNotFoundError, "column not found: 'z'", id="drop-missing"
+        ),
+        pytest.param(
+            lambda d: d.drop(2), SchemaError, "column name must be a string", id="drop-nonstring"
+        ),
+        pytest.param(
+            lambda d: d.drop("a", "a"), SchemaError, "duplicate drop name: 'a'", id="drop-duplicate"
+        ),
+        pytest.param(
+            lambda d: d.rename({"z": "k"}),
+            ColumnNotFoundError,
+            "column not found: 'z'",
+            id="rename-missing",
+        ),
+        pytest.param(
+            lambda d: d.rename({"a": 1}),
+            SchemaError,
+            "column name must be a string",
+            id="rename-nonstring-target",
+        ),
+        pytest.param(
+            lambda d: d.rename({"a": "b"}),
+            SchemaError,
+            "renaming produces duplicate column names",
+            id="rename-duplicate-result",
+        ),
+        pytest.param(
+            lambda d: d.rename([]), TypeError, "rename requires a mapping", id="rename-nonmapping"
+        ),
+        pytest.param(
+            lambda d: d.equals(None), TypeError, "other must be a DataFrame", id="equals-nonframe"
+        ),
+        pytest.param(
+            lambda d: d.equals(d, null_equal=1),
+            TypeError,
+            "null_equal must be a bool",
+            id="equals-nonboolean-flag",
+        ),
     ],
 )
 def test_invalid_operations(
-    operation: Callable[[DataFrame], object], error: type[Exception]
+    operation: Callable[[DataFrame], object], error: type[Exception], message: str
 ) -> None:
-    with pytest.raises(error):
-        operation(DataFrame({"a": [1], "b": [2]}))
+    frame = DataFrame({"a": [1], "b": [2]})
+    assert_fails(lambda: operation(frame), error, message, frame)
+
+
+@pytest.mark.parametrize("name", ["a", "new"], ids=["existing", "new"])
+def test_assignment_is_rejected(name: str) -> None:
+    frame = sample_projection_frame()
+
+    def assign() -> None:
+        frame[name] = Series(name, [10, 20, 30])
+
+    assert_fails(assign, TypeError, "'DataFrame' object does not support item assignment", frame)
+
+
+@pytest.mark.parametrize(
+    ("predicate", "error", "message"),
+    [
+        pytest.param(
+            col("missing").is_null(),
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+            id="missing-column",
+        ),
+        pytest.param(
+            "a", TypeError, "expected an expression built with col() or lit()", id="string"
+        ),
+        pytest.param(col("a"), SchemaError, "filter predicate must be Boolean", id="int-column"),
+        pytest.param(
+            lit("text"), SchemaError, "filter predicate must be Boolean", id="string-literal"
+        ),
+    ],
+)
+def test_filter_rejects_invalid_predicate(
+    predicate: object, error: type[Exception], message: str
+) -> None:
+    frame = sample_projection_frame()
+    assert_fails(lambda: frame.filter(cast(Expr, predicate)), error, message, frame)
+
+
+def test_filter_checks_overflow_in_boolean_expression() -> None:
+    frame = DataFrame({"a": [INT64_MAX, None]})
+    assert_fails(lambda: frame.filter(col("a") + 1 > 0), ComputeError, "Int64 overflow", frame)
+
+
+@pytest.mark.parametrize(
+    ("by", "options", "error", "message"),
+    [
+        pytest.param(
+            "missing", {}, ColumnNotFoundError, "column not found: 'missing'", id="missing-name"
+        ),
+        pytest.param(
+            col("missing") + 1,
+            {},
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+            id="missing-expression-dependency",
+        ),
+        pytest.param({"a", "b"}, {}, TypeError, "expected a sequence", id="unordered-key-set"),
+        pytest.param([], {}, ValueError, "at least one sort key is required", id="empty-keys"),
+        pytest.param(
+            ["a", "b"],
+            {"descending": [False]},
+            ShapeError,
+            "descending requires one flag per sort key",
+            id="flag-count",
+        ),
+        pytest.param(
+            "a",
+            {"nulls_last": [1]},
+            TypeError,
+            "nulls_last flags must be bools",
+            id="nonboolean-flag",
+        ),
+    ],
+)
+def test_sort_rejects_invalid_keys_or_flags(
+    by: object, options: dict, error: type[Exception], message: str
+) -> None:
+    frame = sample_projection_frame()
+    assert_fails(lambda: frame.sort(by, **options), error, message, frame)
+
+
+@pytest.mark.parametrize(
+    ("subset", "error", "message"),
+    [
+        pytest.param(
+            ["missing"], ColumnNotFoundError, "column not found: 'missing'", id="missing-subset"
+        ),
+        pytest.param("ab", TypeError, "expected a sequence", id="string-subset"),
+    ],
+)
+def test_unique_rejects_invalid_subset(
+    subset: object, error: type[Exception], message: str
+) -> None:
+    frame = sample_projection_frame()
+    assert_fails(lambda: frame.unique(subset), error, message, frame)
+
+
+@pytest.mark.parametrize(
+    ("subset", "error", "message"),
+    [
+        pytest.param(
+            ["missing"], ColumnNotFoundError, "column not found: 'missing'", id="missing-subset"
+        ),
+        pytest.param("a", TypeError, "expected a sequence", id="string-subset"),
+        pytest.param({"a", "b"}, TypeError, "expected a sequence", id="unordered-subset"),
+    ],
+)
+def test_drop_nulls_rejects_invalid_subset(
+    subset: object, error: type[Exception], message: str
+) -> None:
+    frame = sample_projection_frame()
+    assert_fails(lambda: frame.drop_nulls(subset), error, message, frame)
 
 
 def test_result_height_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("miniframe.frame.evaluate_expr", lambda *args, **kwargs: Column([], Int64))
-    with pytest.raises(ShapeError):
-        DataFrame({"a": [1]}).select("a")
+    frame = DataFrame({"a": [1]})
+    assert_fails(
+        lambda: frame.select("a"),
+        ShapeError,
+        "expression result height differs from frame height",
+        frame,
+    )
 
 
-def test_rename_drop_and_slice() -> None:
+def test_rename_allows_swapping_column_names() -> None:
     df = DataFrame({"a": range(7), "b": range(10, 17)})
     swapped = df.rename({"a": "b", "b": "a"})
     assert swapped.columns == ["b", "a"]
     assert swapped.rows() == df.rows()
-    assert swapped.drop("b").equals(df.select(col("b").alias("a")))
-    assert df.head().rows() == df.rows()[:5]
-    assert df.tail().rows() == df.rows()[-5:]
-    for method in (df.head, df.tail):
-        with pytest.raises(TypeError):
-            method(True)
-        with pytest.raises(ValueError):
-            method(-1)
-        assert method(0).schema == df.schema
-        assert method(9).equals(df)
+
+
+def test_drop_removes_named_column() -> None:
+    df = DataFrame({"a": range(7), "b": range(10, 17)})
+    assert df.drop("a").equals(df.select("b"))
+
+
+@pytest.mark.parametrize(("method", "rows"), [("head", slice(0, 5)), ("tail", slice(-5, None))])
+def test_head_and_tail_return_bounded_rows(method: str, rows: slice) -> None:
+    df = DataFrame({"a": range(7), "b": range(10, 17)})
+    select_end = getattr(df, method)
+    assert select_end().rows() == df.rows()[rows]
+    assert select_end(0).schema == df.schema
+    assert select_end(9).equals(df)
+
+
+@pytest.mark.parametrize("method", ["head", "tail"])
+@pytest.mark.parametrize(
+    ("n", "error", "message"),
+    [
+        pytest.param(True, TypeError, "n must be an int", id="boolean-length"),
+        pytest.param(-1, ValueError, "n must be nonnegative", id="negative-length"),
+    ],
+)
+def test_head_and_tail_reject_invalid_lengths(
+    method: str, n: int, error: type[Exception], message: str
+) -> None:
+    frame = sample_projection_frame()
+    assert_fails(lambda: getattr(frame, method)(n), error, message, frame)
 
 
 def test_zero_columns() -> None:
@@ -213,7 +491,7 @@ def test_float_and_categorical_keys() -> None:
     assert not df.equals(df, null_equal=False)
 
 
-def test_vstack_and_equality() -> None:
+def test_vstack_preserves_order_values_and_schema() -> None:
     schema = {"c": Categorical, "s": String, "f": Float64, "b": Boolean, "i": Int64}
     left = DataFrame(
         {"c": ["b", "猫"], "s": [None, ""], "f": [nan, -0.0], "b": [True, None], "i": [0, None]},
@@ -238,15 +516,38 @@ def test_vstack_and_equality() -> None:
     assert both.head(0).vstack(left).vstack(right.head(0)).equals(left)
     assert list(both.to_dicts()[0]) == list(schema)
     assert both.to_dicts()[2] == {"c": "猫", "s": "猫", "f": 0.0, "b": None, "i": 1}
-    for incompatible in (
-        left.select(*reversed(left.columns)),
-        left.drop("f"),
-        left.with_columns(col("c").cast(String)),
-        left.rename({"b": "flag"}),
-    ):
-        with pytest.raises(SchemaError):
-            left.vstack(incompatible)
-        assert not left.equals(incompatible)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(lambda d: d.select(*reversed(d.columns)), id="different-column-order"),
+        pytest.param(lambda d: d.drop("a"), id="missing-column"),
+        pytest.param(lambda d: d.with_columns(col("a").cast(Float64)), id="different-dtype"),
+        pytest.param(lambda d: d.rename({"a": "other"}), id="different-name"),
+    ],
+)
+def test_vstack_requires_identical_ordered_schema(other: Callable[[DataFrame], DataFrame]) -> None:
+    left = sample_projection_frame()
+    right = other(left)
+    assert_fails(
+        lambda: left.vstack(right),
+        SchemaError,
+        "vstack requires matching ordered schemas",
+        left,
+        right,
+    )
+    assert not left.equals(right)
+
+
+def test_vstack_requires_frame_operand() -> None:
+    frame = sample_projection_frame()
+    assert_fails(
+        lambda: frame.vstack(cast(DataFrame, None)), TypeError, "other must be a DataFrame", frame
+    )
+
+
+def test_frame_equality_normalizes_nan_and_signed_zero() -> None:
     assert DataFrame({"f": [-0.0, nan]}).equals(DataFrame({"f": [0.0, float("nan")]}))
 
 

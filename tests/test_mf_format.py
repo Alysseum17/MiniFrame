@@ -12,6 +12,7 @@ from typing import BinaryIO, Literal, cast
 from zlib import crc32
 
 import pytest
+from helpers import assert_fails, assert_frame_storage_matches, corrupt_int64_null_placeholder
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import frames
@@ -66,10 +67,6 @@ def wire(rows: int, columns: list[WireColumn]) -> bytes:
     return bytes(header) + pack("<I", crc32(header)) + payload + b"MF1\0"
 
 
-def corrupt_null_placeholder(column: Column) -> None:
-    column.int64_storage()[1] = 2
-
-
 def rejected(data: bytes | bytearray, message: str | None = None) -> None:
     with pytest.raises(mf.CorruptedFileError) as error:
         mf_format._decode_mf(BytesIO(data), len(data))
@@ -77,39 +74,11 @@ def rejected(data: bytes | bytearray, message: str | None = None) -> None:
         assert str(error.value) == message
 
 
-def assert_same(restored: mf.DataFrame, original: mf.DataFrame) -> None:
-    assert restored.equals(original)
-    assert restored.shape == original.shape
-    assert list(restored.schema.items()) == list(original.schema.items())
-    assert restored.columns == original.columns
-    for name in original.columns:
-        actual, expected = restored[name], original[name]
-        assert actual._column is not expected._column
-        assert actual.null_count == expected.null_count
-        if actual.dtype is mf.Float64:
-            for left, right in zip(actual.to_list(), expected.to_list(), strict=True):
-                if right is None:
-                    assert left is None
-                else:
-                    assert pack("<d", left) == pack("<d", right)
-        else:
-            assert actual.to_list() == expected.to_list()
-        if actual.dtype is mf.Categorical:
-            assert (
-                actual._column.categorical_storage().codes
-                == expected._column.categorical_storage().codes
-            )
-            assert (
-                actual._column.categorical_storage().dictionary
-                == expected._column.categorical_storage().dictionary
-            )
-
-
 def test_golden_nullable_boolean(tmp_path: Path) -> None:
     df = mf.DataFrame({"b": [True, None, False]})
     path = tmp_path / "golden.mf"
     path.write_bytes(GOLDEN)
-    assert_same(mf.read_mf(str(path)), df)
+    assert_frame_storage_matches(mf.read_mf(str(path)), df)
     mf.write_mf(df, str(path))
     assert path.read_bytes() == GOLDEN
 
@@ -126,8 +95,8 @@ def test_mf1_roundtrips_empty_column_names(tmp_path: Path, height: int, alongsid
     raw = path.read_bytes()
     (name_length,) = unpack_from("<H", raw, PREFIX_SIZE)
     assert name_length == 0
-    assert_same(mf.read_mf(path), original)
-    assert_same(mf_format._decode_mf(BytesIO(raw), len(raw)), original)
+    assert_frame_storage_matches(mf.read_mf(path), original)
+    assert_frame_storage_matches(mf_format._decode_mf(BytesIO(raw), len(raw)), original)
 
 
 def test_schema_descriptors_and_physical_bytes(tmp_path: Path) -> None:
@@ -169,7 +138,7 @@ def test_schema_descriptors_and_physical_bytes(tmp_path: Path) -> None:
         if buffer == b"123456789":
             assert checksum == 0xCBF43926
     assert cursor.read() == b"MF1\0"
-    assert_same(mf.read_mf(path), df)
+    assert_frame_storage_matches(mf.read_mf(path), df)
 
 
 @pytest.mark.parametrize("shape", [(0, 0), (0, 3), (0, 5), (5, 0), (9, 5)])
@@ -184,7 +153,7 @@ def test_empty_shapes_and_all_null_columns(tmp_path: Path, shape: tuple[int, int
     path = tmp_path / "empty"
     mf.write_mf(df, path)
     assert df.shape == shape
-    assert_same(mf.read_mf(path), df)
+    assert_frame_storage_matches(mf.read_mf(path), df)
 
 
 def test_long_strings_bitmaps_and_float_bits(tmp_path: Path) -> None:
@@ -207,7 +176,7 @@ def test_long_strings_bitmaps_and_float_bits(tmp_path: Path) -> None:
     )
     path = tmp_path / "long"
     mf.write_mf(df, path)
-    assert_same(mf.read_mf(path), df)
+    assert_frame_storage_matches(mf.read_mf(path), df)
 
 
 def test_sliced_category_dictionaries_stay_independent(tmp_path: Path) -> None:
@@ -219,7 +188,7 @@ def test_sliced_category_dictionaries_stay_independent(tmp_path: Path) -> None:
     for original in [df, df.head(0)]:
         mf.write_mf(original, path)
         restored = mf.read_mf(path)
-        assert_same(restored, original)
+        assert_frame_storage_matches(restored, original)
         assert restored["left"]._column.categorical_storage().dictionary == ("unused", "x", "y")
         assert restored["right"]._column.categorical_storage().dictionary == ("y", "x")
 
@@ -284,18 +253,33 @@ def test_header_structure(offset: int, replacement: bytes, message: str) -> None
     rejected(changed_header(offset, replacement), message)
 
 
-def test_checksums_footer_and_extra_bytes() -> None:
-    for offset, message in [
-        (GOLDEN_HEADER_CRC, "Header CRC mismatch"),
-        (GOLDEN_VALUES, "Column 'b': buffer CRC mismatch"),
-        (GOLDEN_VALIDITY, "Column 'b': buffer CRC mismatch"),
-        (GOLDEN_FOOTER + 1, "Invalid MF1 trailing magic"),
-    ]:
-        sample = bytearray(GOLDEN)
-        sample[offset] ^= 1
-        rejected(sample, message)
-    for extended in [GOLDEN + b"!", GOLDEN[:-MAGIC_SIZE] + b"!" + GOLDEN[-MAGIC_SIZE:]]:
-        rejected(extended, "Unexpected MF1 payload size")
+@pytest.mark.parametrize(
+    ("offset", "message"),
+    [
+        pytest.param(GOLDEN_HEADER_CRC, "Header CRC mismatch", id="header-crc"),
+        pytest.param(GOLDEN_VALUES, "Column 'b': buffer CRC mismatch", id="values-crc"),
+        pytest.param(GOLDEN_VALIDITY, "Column 'b': buffer CRC mismatch", id="validity-crc"),
+        pytest.param(GOLDEN_FOOTER + 1, "Invalid MF1 trailing magic", id="trailing-magic"),
+    ],
+)
+def test_corrupted_golden_file_checks(offset: int, message: str) -> None:
+    sample = bytearray(GOLDEN)
+    sample[offset] ^= 1
+    rejected(sample, message)
+
+
+@pytest.mark.parametrize(
+    "extended",
+    [
+        pytest.param(GOLDEN + b"!", id="past-footer"),
+        pytest.param(GOLDEN[:-MAGIC_SIZE] + b"!" + GOLDEN[-MAGIC_SIZE:], id="before-footer"),
+    ],
+)
+def test_extra_bytes_outside_declared_buffers(extended: bytes) -> None:
+    rejected(extended, "Unexpected MF1 payload size")
+
+
+def test_empty_buffer_still_requires_valid_crc() -> None:
     empty = bytearray(wire(0, [(b"i", 1, 0, [b""])]))
     descriptor = NAME_OFFSET + len(b"i") + 2
     buffer_crc = descriptor + 2 * U64_SIZE
@@ -420,17 +404,27 @@ def test_name_and_dimension_boundaries(tmp_path: Path) -> None:
         mf.DataFrame._from_columns({}, 8_388_608),
     ]:
         mf.write_mf(original, path)
-        assert_same(mf.read_mf(path), original)
-    for invalid in [
-        mf.DataFrame(schema={limit_name + "x": mf.Boolean}),
-        mf.DataFrame(schema={"\ud800": mf.Int64}),
-        mf.DataFrame({"cat": ["\ud800"]}, schema={"cat": mf.Categorical}),
-        mf.DataFrame._from_columns({}, 8_388_609),
-        mf.DataFrame(schema={str(i): mf.Boolean for i in range(4097)}),
+        assert_frame_storage_matches(mf.read_mf(path), original)
+    for invalid, message in [
+        (
+            mf.DataFrame(schema={limit_name + "x": mf.Boolean}),
+            "MF1 column name must occupy 0 to 65535 UTF-8 bytes",
+        ),
+        (mf.DataFrame(schema={"\ud800": mf.Int64}), "Column name: invalid UTF-8 text"),
+        (
+            mf.DataFrame({"cat": ["\ud800"]}, schema={"cat": mf.Categorical}),
+            "Column 'cat' dictionary: invalid UTF-8 text",
+        ),
+        (mf.DataFrame._from_columns({}, 8_388_609), "DataFrame exceeds MF1 dimension limits"),
+        (
+            mf.DataFrame(schema={str(i): mf.Boolean for i in range(4097)}),
+            "DataFrame exceeds MF1 dimension limits",
+        ),
     ]:
         path.write_bytes(GOLDEN)
-        with pytest.raises(mf.SchemaError):
+        with pytest.raises(mf.SchemaError) as caught:
             mf.write_mf(invalid, path)
+        assert str(caught.value) == message
         assert path.read_bytes() == GOLDEN
 
 
@@ -484,8 +478,9 @@ def test_dictionary_budget_spans_columns(tmp_path: Path, monkeypatch: pytest.Mon
     with pytest.raises(mf.CorruptedFileError) as exc:
         mf.read_mf(path)
     assert str(exc.value) == "Column 'b' dictionary: invalid entry count"
-    with pytest.raises(mf.SchemaError):
-        mf.write_mf(df, path)
+    assert_fails(
+        lambda: mf.write_mf(df, path), mf.SchemaError, "MF1 dictionary entry limit exceeded", df
+    )
 
 
 def assert_limit_boundary(
@@ -505,7 +500,7 @@ def assert_limit_boundary(
     monkeypatch.setattr(mf_format, limit, maximum)
     mf.write_mf(accepted, path)
     canonical = path.read_bytes()
-    assert_same(mf_format._decode_mf(BytesIO(canonical), len(canonical)), accepted)
+    assert_frame_storage_matches(mf_format._decode_mf(BytesIO(canonical), len(canonical)), accepted)
     with pytest.raises(mf.SchemaError) as error:
         mf.write_mf(over_limit, path)
     assert str(error.value) == writer_message
@@ -625,12 +620,12 @@ def test_failed_writes_preserve_destination(
     path = tmp_path / "dest"
     path.write_bytes(GOLDEN)
     invalid = mf.DataFrame({"x": [1, None]})
-    corrupt_null_placeholder(invalid["x"]._column)
+    corrupt_int64_null_placeholder(invalid, "x", 1)
     with pytest.raises(mf.SchemaError) as exc:
         mf.write_mf(invalid, path)
     assert isinstance(exc.value.__cause__, InvariantViolation)
     assert str(exc.value) == "Column 'x': nonzero value at a null position"
-    with pytest.raises(mf.SchemaError):
+    with pytest.raises(mf.SchemaError, match="^Column 'x': length differs from frame height$"):
         mf.write_mf(mf.DataFrame._from_columns(invalid._columns, 3), path)
     with pytest.raises(TypeError, match="^df must be a DataFrame$"):
         mf.write_mf(cast(mf.DataFrame, None), path)
@@ -853,7 +848,7 @@ def test_generated_roundtrips_and_corruption(tmp_path: Path) -> None:
         mf.write_mf(original, path)
         raw = path.read_bytes()
         restored = mf.read_mf(path)
-        assert_same(restored, original)
+        assert_frame_storage_matches(restored, original)
         for source in (original, restored):
             mf.write_mf(source, second)
             assert second.read_bytes() == raw
@@ -877,7 +872,7 @@ def test_generated_roundtrips_and_corruption(tmp_path: Path) -> None:
                 rejected(sample)
         mf.write_mf(original, second)
         assert second.read_bytes() == raw
-        assert_same(restored, original)
+        assert_frame_storage_matches(restored, original)
 
     exercise()
 
@@ -979,7 +974,7 @@ def test_new_file_follows_the_umask(tmp_path: Path, umask: int, expected: str) -
     path = tmp_path / "frame.mf"
     write_in_subprocess(path, umask)
     assert permissions(path) == expected
-    assert_same(mf.read_mf(path), NEW)
+    assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert list(tmp_path.iterdir()) == [path]
 
 
@@ -1004,7 +999,7 @@ def test_replacement_keeps_permissions_under_any_umask(
     write_in_subprocess(path, umask)
     assert permissions(path) == oct(mode)
     path.chmod(0o600)
-    assert_same(mf.read_mf(path), NEW)
+    assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert list(tmp_path.iterdir()) == [path]
 
 
@@ -1014,7 +1009,7 @@ def test_new_file_matches_an_ordinary_file(tmp_path: Path) -> None:
     ordinary.write_bytes(b"")
     mf.write_mf(NEW, path)
     assert permissions(path) == permissions(ordinary)
-    assert_same(mf.read_mf(path), NEW)
+    assert_frame_storage_matches(mf.read_mf(path), NEW)
 
 
 @POSIX
@@ -1030,8 +1025,8 @@ def test_replacement_is_private_until_its_permissions_are_set(
     def observe(descriptor: int, mode: int) -> None:
         temporary = next(item for item in tmp_path.iterdir() if item != path)
         seen.append((oct(S_IMODE(os.fstat(descriptor).st_mode)), oct(mode)))
-        assert_same(mf.read_mf(temporary), NEW)
-        assert_same(mf.read_mf(path), OLD)
+        assert_frame_storage_matches(mf.read_mf(temporary), NEW)
+        assert_frame_storage_matches(mf.read_mf(path), OLD)
         change(descriptor, mode)
 
     monkeypatch.setattr(mf_format.os, "fchmod", observe)
@@ -1083,7 +1078,7 @@ def test_failed_replacement_is_undone_and_can_be_retried(
     assert permissions(path) == "0o640"
     assert list(tmp_path.iterdir()) == [path]
     mf.write_mf(NEW, path)
-    assert_same(mf.read_mf(path), NEW)
+    assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert permissions(path) == "0o640"
     assert list(tmp_path.iterdir()) == [path]
 
@@ -1102,7 +1097,7 @@ def test_failed_first_write_leaves_nothing_and_can_be_retried(
             mf.write_mf(NEW, path)
     assert list(tmp_path.iterdir()) == []
     mf.write_mf(NEW, path)
-    assert_same(mf.read_mf(path), NEW)
+    assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert list(tmp_path.iterdir()) == [path]
 
 
@@ -1429,7 +1424,7 @@ def test_temporary_name_collisions_are_skipped(
     names = iter(["taken", "taken", "free"])
     monkeypatch.setattr(_atomic, "token_hex", lambda size: next(names))
     mf.write_mf(NEW, path)
-    assert_same(mf.read_mf(path), NEW)
+    assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert sorted(tmp_path.iterdir()) == sorted([path, taken])
     assert taken.is_symlink() or taken.read_bytes() == b"occupied"
     assert not victim.exists()
@@ -1461,7 +1456,7 @@ def test_platform_without_posix_permissions_skips_them(
     monkeypatch.setattr(_atomic, "_POSIX", False)
     monkeypatch.setattr(mf_format.os, "fchmod", unsupported, raising=False)
     mf.write_mf(NEW, path)
-    assert_same(mf.read_mf(path), NEW)
+    assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert list(tmp_path.iterdir()) == [path]
 
 

@@ -408,12 +408,12 @@ def test_combined_literals_fold_and_stay_stable() -> None:
 
 
 SCHEMA_PRESERVING: list[Any] = [
-    lambda f: f.sort("a"),
-    lambda f: f.head(6).tail(5),
-    lambda f: f.unique(["s"]),
-    lambda f: f.drop_nulls(["a"]),
-    lambda f: f.vstack(DF),
-    lambda f: f.filter(A.cum_max() > 0),
+    pytest.param(lambda f: f.sort("a"), id="sort"),
+    pytest.param(lambda f: f.head(6).tail(5), id="head-and-tail"),
+    pytest.param(lambda f: f.unique(["s"]), id="unique"),
+    pytest.param(lambda f: f.drop_nulls(["a"]), id="drop-nulls"),
+    pytest.param(lambda f: f.vstack(DF), id="vstack"),
+    pytest.param(lambda f: f.filter(A.cum_max() > 0), id="window-filter"),
 ]
 
 
@@ -462,11 +462,13 @@ def test_merging_unsafe_filters_would_fail() -> None:
     text = DataFrame({"a": ["1", "invalid"]})
     casts = text.lazy().filter(col("a") != "invalid").filter(col("a").cast(Int64) > 0)
     assert casts.collect().rows() == [("1",)]
-    with pytest.raises(ComputeError):
+    with pytest.raises(
+        ComputeError, match="^String to Int64 at position 1: expected a decimal integer$"
+    ):
         text.filter((col("a") != "invalid") & (col("a").cast(Int64) > 0))
     sums = DF.lazy().filter(A < 10).filter((A + 1) > 0)
     assert sums.collect()["a"].to_list() == [5, 8, 0, 2]
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
         DF.filter((A < 10) & ((A + 1) > 0))
 
 
@@ -481,12 +483,12 @@ def test_unsafe_predicate_splits_a_chain() -> None:
 @pytest.mark.parametrize(
     ("prepare", "predicates"),
     [
-        (lambda f: f.select("b", "a"), (B, A > 0)),
-        (lambda f: f.with_columns((A > 0).alias("new")), (B, A > 0)),
-        (lambda f: f.group_by("a").agg(B.first()), (B, A > 0)),
-        (lambda f: f.join(DF.select("a"), on="a"), (B, A > 0)),
-        (lambda f: f.rename({"b": "x", "c": "b"}), (B, A > 0)),
-        (lambda f: f.drop("s"), (B, A > 0)),
+        pytest.param(lambda f: f.select("b", "a"), (B, A > 0), id="projection"),
+        pytest.param(lambda f: f.with_columns((A > 0).alias("new")), (B, A > 0), id="added-column"),
+        pytest.param(lambda f: f.group_by("a").agg(B.first()), (B, A > 0), id="aggregate"),
+        pytest.param(lambda f: f.join(DF.select("a"), on="a"), (B, A > 0), id="joined-key"),
+        pytest.param(lambda f: f.rename({"b": "x", "c": "b"}), (B, A > 0), id="renamed-column"),
+        pytest.param(lambda f: f.drop("s"), (B, A > 0), id="dropped-column"),
     ],
 )
 def test_derived_schemas_allow_combination(
@@ -502,9 +504,15 @@ def test_derived_schemas_allow_combination(
 @pytest.mark.parametrize(
     "prepare",
     [
-        lambda f: f.with_columns(A.cum_max().alias("new")),
-        lambda f: f.with_columns(A.sum().over("s").cast(Int64).rank().alias("new")),
-        lambda f: f.group_by("a", "b").agg(A.cum_sum().max().alias("new")),
+        pytest.param(lambda f: f.with_columns(A.cum_max().alias("new")), id="cumulative-output"),
+        pytest.param(
+            lambda f: f.with_columns(A.sum().over("s").cast(Int64).rank().alias("new")),
+            id="ranked-group-aggregate",
+        ),
+        pytest.param(
+            lambda f: f.group_by("a", "b").agg(A.cum_sum().max().alias("new")),
+            id="aggregate-of-cumulative",
+        ),
     ],
 )
 def test_unknown_dtypes_prevent_combination(prepare: Pipeline) -> None:
@@ -520,15 +528,17 @@ def test_unknown_dtypes_prevent_combination(prepare: Pipeline) -> None:
 @pytest.mark.parametrize(
     "prepare",
     [
-        lambda f: f.select("b", "a", A),
-        lambda f: f.with_columns(A, A * 2),
-        lambda f: f.drop("s", "s"),
-        lambda f: f.drop("missing"),
-        lambda f: f.rename({"c": "b"}),
-        lambda f: f.rename({"missing": "x"}),
-        lambda f: f.join(DF.select("b"), on="a"),
-        lambda f: f.join(DF.select("b"), left_on="a", right_on="b"),
-        lambda f: f.group_by("a").agg(A.sum()),
+        pytest.param(lambda f: f.select("b", "a", A), id="duplicate-projection"),
+        pytest.param(lambda f: f.with_columns(A, A * 2), id="duplicate-addition"),
+        pytest.param(lambda f: f.drop("s", "s"), id="duplicate-drop"),
+        pytest.param(lambda f: f.drop("missing"), id="missing-drop"),
+        pytest.param(lambda f: f.rename({"c": "b"}), id="rename-collision"),
+        pytest.param(lambda f: f.rename({"missing": "x"}), id="missing-rename-source"),
+        pytest.param(lambda f: f.join(DF.select("b"), on="a"), id="missing-join-key"),
+        pytest.param(
+            lambda f: f.join(DF.select("b"), left_on="a", right_on="b"), id="join-dtype-mismatch"
+        ),
+        pytest.param(lambda f: f.group_by("a").agg(A.sum()), id="aggregate-shadows-key"),
     ],
 )
 def test_invalid_schemas_prevent_combination(prepare: Pipeline) -> None:
@@ -540,32 +550,96 @@ def test_invalid_schemas_prevent_combination(prepare: Pipeline) -> None:
 
 
 FAILING_QUERIES: list[Any] = [
-    (lambda f: f.filter(col("missing")).filter(B), ColumnNotFoundError),
-    (lambda f: f.filter(B).filter(col("missing") > 0), ColumnNotFoundError),
-    (lambda f: f.filter(B & col("missing")).filter(B), ColumnNotFoundError),
-    (lambda f: f.filter(col("missing")).filter(col("absent")), ColumnNotFoundError),
-    (lambda f: f.filter(A).filter(B), SchemaError),
-    (lambda f: f.filter(B).filter(A), SchemaError),
-    (lambda f: f.filter(B).filter(A & B), SchemaError),
-    (lambda f: f.filter(B).filter(~A), SchemaError),
-    (lambda f: f.filter(A > "x").filter(B), SchemaError),
-    (lambda f: f.filter(B).filter(B > A), SchemaError),
-    (lambda f: f.filter(B).filter(UNTYPED), SchemaError),
-    (lambda f: f.filter(UNTYPED).filter(B), SchemaError),
-    (lambda f: f.filter(B).filter(A > OVERFLOW), ComputeError),
-    (lambda f: f.filter(lit(False)).filter(col("s").cast(Int64) > "x"), SchemaError),
-    (lambda f: f.filter(col("s").cast(Int64) > 0).filter(col("missing")), ComputeError),
-    (lambda f: f.filter(lit(False)).filter(lit("x").cast(Int64) > 0), ComputeError),
-    (lambda f: f.with_columns(OVERFLOW.alias("x")).filter(col("missing")), ComputeError),
-    (lambda f: f.select(A + 1, lit("x").cast(Int64)), ComputeError),
-    (lambda f: f.select(lit("x").cast(Int64).alias("n"), col("missing")), ComputeError),
-    (lambda f: f.select((lit(1) + 1).alias("a"), "a"), SchemaError),
-    (lambda f: f.group_by("s").agg(lit(1) + 1), ShapeError),
-    (lambda f: f.group_by("s").agg((lit(1) + 1).sum().over("a").sum()), ShapeError),
-    (lambda f: f.select(A.sum().over(A.sum() > (lit(1) + 1))), ShapeError),
-    (lambda f: f.sort(OVERFLOW).filter(B).filter(A > 0), ComputeError),
-    (lambda f: f.join(f.select("s", OVERFLOW), on="s").filter(col("missing")), ComputeError),
-    (lambda f: f.drop("s").filter(B).filter(col("s") == "x"), ColumnNotFoundError),
+    pytest.param(
+        lambda f: f.filter(col("missing")).filter(B),
+        ColumnNotFoundError,
+        id="missing-first-predicate",
+    ),
+    pytest.param(
+        lambda f: f.filter(B).filter(col("missing") > 0),
+        ColumnNotFoundError,
+        id="missing-second-predicate",
+    ),
+    pytest.param(
+        lambda f: f.filter(B & col("missing")).filter(B),
+        ColumnNotFoundError,
+        id="missing-conjunction-operand",
+    ),
+    pytest.param(
+        lambda f: f.filter(col("missing")).filter(col("absent")),
+        ColumnNotFoundError,
+        id="two-missing-predicates",
+    ),
+    pytest.param(lambda f: f.filter(A).filter(B), SchemaError, id="nonboolean-first-predicate"),
+    pytest.param(lambda f: f.filter(B).filter(A), SchemaError, id="nonboolean-second-predicate"),
+    pytest.param(lambda f: f.filter(B).filter(A & B), SchemaError, id="nonboolean-conjunction"),
+    pytest.param(lambda f: f.filter(B).filter(~A), SchemaError, id="nonboolean-negation"),
+    pytest.param(lambda f: f.filter(A > "x").filter(B), SchemaError, id="incompatible-ordering"),
+    pytest.param(
+        lambda f: f.filter(B).filter(B > A), SchemaError, id="mixed-boolean-numeric-ordering"
+    ),
+    pytest.param(lambda f: f.filter(B).filter(UNTYPED), SchemaError, id="untyped-null-second"),
+    pytest.param(lambda f: f.filter(UNTYPED).filter(B), SchemaError, id="untyped-null-first"),
+    pytest.param(
+        lambda f: f.filter(B).filter(A > OVERFLOW), ComputeError, id="overflowing-predicate"
+    ),
+    pytest.param(
+        lambda f: f.filter(lit(False)).filter(col("s").cast(Int64) > "x"),
+        SchemaError,
+        id="empty-filter-incompatible-comparison",
+    ),
+    pytest.param(
+        lambda f: f.filter(col("s").cast(Int64) > 0).filter(col("missing")),
+        ComputeError,
+        id="cast-before-missing-column",
+    ),
+    pytest.param(
+        lambda f: f.filter(lit(False)).filter(lit("x").cast(Int64) > 0),
+        ComputeError,
+        id="empty-filter-invalid-literal-cast",
+    ),
+    pytest.param(
+        lambda f: f.with_columns(OVERFLOW.alias("x")).filter(col("missing")),
+        ComputeError,
+        id="overflow-before-missing-column",
+    ),
+    pytest.param(
+        lambda f: f.select(A + 1, lit("x").cast(Int64)), ComputeError, id="two-failing-projections"
+    ),
+    pytest.param(
+        lambda f: f.select(lit("x").cast(Int64).alias("n"), col("missing")),
+        ComputeError,
+        id="cast-before-missing-projection",
+    ),
+    pytest.param(
+        lambda f: f.select((lit(1) + 1).alias("a"), "a"), SchemaError, id="folded-duplicate-output"
+    ),
+    pytest.param(
+        lambda f: f.group_by("s").agg(lit(1) + 1), ShapeError, id="folded-invalid-agg-root"
+    ),
+    pytest.param(
+        lambda f: f.group_by("s").agg((lit(1) + 1).sum().over("a").sum()),
+        ShapeError,
+        id="nested-over",
+    ),
+    pytest.param(
+        lambda f: f.select(A.sum().over(A.sum() > (lit(1) + 1))),
+        ShapeError,
+        id="aggregation-in-folded-over-key",
+    ),
+    pytest.param(
+        lambda f: f.sort(OVERFLOW).filter(B).filter(A > 0), ComputeError, id="overflowing-sort-key"
+    ),
+    pytest.param(
+        lambda f: f.join(f.select("s", OVERFLOW), on="s").filter(col("missing")),
+        ComputeError,
+        id="overflowing-join-input",
+    ),
+    pytest.param(
+        lambda f: f.drop("s").filter(B).filter(col("s") == "x"),
+        ColumnNotFoundError,
+        id="missing-dropped-column",
+    ),
 ]
 
 

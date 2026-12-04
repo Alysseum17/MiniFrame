@@ -87,21 +87,26 @@ def test_key_validation() -> None:
     with pytest.raises(ValueError, match="^at least one sort key is required$"):
         argsort([])
     empty = Column([], Int64)
-    for keys in (empty, "x", [empty, True]):
-        with pytest.raises(TypeError):
+    for keys in (empty, "x"):
+        with pytest.raises(TypeError, match="^sort keys must be a sequence of Columns$"):
             argsort(keys)
-    with pytest.raises(ShapeError):
+    with pytest.raises(TypeError, match="^sort keys must be Columns$"):
+        argsort([empty, True])
+    with pytest.raises(ShapeError, match="^sort keys must have equal lengths$"):
         argsort([empty, Column([None], Boolean)])
 
 
 @pytest.mark.parametrize("flag", ["descending", "nulls_last"])
 def test_flag_validation(flag: str) -> None:
     keys = [Column([], Int64), Column([], Boolean)]
-    for invalid in (0, 1, None, "ff", b"ff", [True, 0], [False, None]):
-        with pytest.raises(TypeError):
+    for invalid in (0, 1, None, "ff", b"ff"):
+        with pytest.raises(TypeError, match=f"^{flag} must be a bool or a sequence of bools$"):
+            argsort(keys, **{flag: invalid})
+    for invalid in ([True, 0], [False, None]):
+        with pytest.raises(TypeError, match=f"^{flag} flags must be bools$"):
             argsort(keys, **{flag: invalid})
     for invalid in ([], [False], [True] * 3):
-        with pytest.raises(ShapeError):
+        with pytest.raises(ShapeError, match=f"^{flag} requires one flag per sort key$"):
             argsort(keys, **{flag: invalid})
 
 

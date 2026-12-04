@@ -140,33 +140,37 @@ def test_int64_limits() -> None:
 @pytest.mark.parametrize("kernel", binary_kernels)
 def test_binary_validation(kernel: Kernel) -> None:
     empty = Column([], Float64)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^at least one operand must be a Column$"):
         kernel(1, 2.0)
-    with pytest.raises(ShapeError):
+    with pytest.raises(ShapeError, match="^bitmap lengths differ: 1 and 2$"):
         kernel(Column([1], Int64), Column([2, 3], Int64))
-    for invalid, error in ((True, SchemaError), ("4", SchemaError), (object(), TypeError)):
+    for invalid, error, message in (
+        (True, SchemaError, "expected a numeric operand, got bool"),
+        ("4", SchemaError, "expected a numeric operand, got str"),
+        (object(), TypeError, "expected a numeric Column, int, float or None, got object"),
+    ):
         for left, right in ((invalid, empty), (empty, invalid)):
-            with pytest.raises(error):
+            with pytest.raises(error, match=f"^{message}$"):
                 kernel(left, right)
     for oversized in (INT64_MIN - 1, INT64_MAX + 1):
         for left, right in ((oversized, empty), (empty, oversized)):
-            with pytest.raises(ComputeError):
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
                 kernel(left, right)
 
 
 @pytest.mark.parametrize("dtype", [Boolean, String, Categorical])
 def test_unsupported_dtype(dtype: DType) -> None:
     bad, good = Column([], dtype), Column([], Int64)
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match=f"^expected numeric dtype, got {dtype.value}$"):
         negate(bad)
     for kernel in binary_kernels:
         for left, right in ((bad, good), (good, bad)):
-            with pytest.raises(SchemaError):
+            with pytest.raises(SchemaError, match=f"^expected numeric dtype, got {dtype.value}$"):
                 kernel(left, right)
 
 
 def test_negate_requires_column() -> None:
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^expected a Column$"):
         negate(1)
 
 
@@ -201,7 +205,7 @@ def test_binary_kernels_against_scalar_reference(data: st.DataObject) -> None:
         dtype = Float64 if kernel is divide or Float64 in (left_dtype, right_dtype) else Int64
         expected = [scalar_result(kernel, x, y) for x, y in rows]
         if dtype is Int64 and any(v is not None and not -(2**63) <= v < 2**63 for v in expected):
-            with pytest.raises(ComputeError):
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
                 kernel(left, right)
         else:
             result = kernel(left, right)
@@ -219,7 +223,7 @@ def test_negation_and_double_negation(data: st.DataObject) -> None:
     column = Column(values, dtype)
     before = snapshot(column)
     if dtype is Int64 and INT64_MIN in values:
-        with pytest.raises(ComputeError):
+        with pytest.raises(ComputeError, match="^Int64 overflow$"):
             negate(column)
     else:
         result = negate(column)

@@ -114,7 +114,7 @@ def test_non_column_operand(operand: object) -> None:
 
 @pytest.mark.parametrize("kernel", [and_kleene, or_kleene])
 def test_different_logical_lengths(kernel: BinaryKernel) -> None:
-    with pytest.raises(ShapeError):
+    with pytest.raises(ShapeError, match="^bitmap lengths differ: 7 and 8$"):
         kernel(Column([False] * 7, Boolean), Column([False] * 8, Boolean))
 
 

@@ -73,19 +73,28 @@ def test_inference_from_one_pass_input(dtype: DType, value: Scalar) -> None:
 
 
 @pytest.mark.parametrize(
-    "values", [[], [None, None], [object()], [1, True], [False, 0], [1.0, 1], ["1", 1]]
+    ("values", "message"),
+    [
+        ([], "empty or all-null Series requires an explicit dtype"),
+        ([None, None], "empty or all-null Series requires an explicit dtype"),
+        ([object()], "cannot infer dtype from object"),
+        ([1, True], "Int64 cannot store bool at position 1"),
+        ([False, 0], "Boolean cannot store int at position 1"),
+        ([1.0, 1], "Float64 cannot store int at position 1"),
+        (["1", 1], "String cannot store int at position 1"),
+    ],
 )
-def test_inference_requires_one_builtin_type(values: list[object]) -> None:
-    with pytest.raises(SchemaError):
+def test_inference_requires_one_builtin_type(values: list[object], message: str) -> None:
+    with pytest.raises(SchemaError, match=f"^{message}$"):
         Series("x", iter(values))
 
 
 def test_constructor_validation_and_int64_bounds() -> None:
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^Series name must be a string$"):
         Series(1, [])
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^Unsupported column dtype: 'Int64'$"):
         Series("x", [], "Int64")
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^Boolean cannot store int at position 0$"):
         Series("x", [1], Boolean)
     assert_series(Series("x", [INT64_MIN, INT64_MAX]), Int64, [INT64_MIN, INT64_MAX])
     for overflow in (INT64_MIN - 1, INT64_MAX + 1):
@@ -93,26 +102,42 @@ def test_constructor_validation_and_int64_bounds() -> None:
             Series("x", [None, overflow])
 
 
-def test_public_access_and_immutability() -> None:
+def test_series_owns_input_and_materialized_values() -> None:
     values = [0, None, 12]
     source = Series("x", values)
     values.clear()
     source.to_list().clear()
     assert [source[i] for i in range(len(source))] == [0, None, 12]
+
+
+def test_invalid_positions_on_nullable_series() -> None:
+    source = Series("x", [0, None, 12])
     for index in (-1, 3):
-        with pytest.raises(IndexError):
+        with pytest.raises(IndexError, match=f"^row {index} out of range for length 3$"):
             source[index]
-    for index in (True, 0.0, "0", slice(1, 2)):
-        with pytest.raises(TypeError):
-            source[index]
-    for field in ("name", "dtype", "null_count"):
-        with pytest.raises(AttributeError):
-            setattr(source, field, None)
-    with pytest.raises(TypeError):
+    for invalid in (True, 0.0, "0", slice(1, 2)):
+        with pytest.raises(TypeError, match="^column index must be an int$"):
+            source[invalid]
+
+
+@pytest.mark.parametrize("field", ["name", "dtype", "null_count"])
+def test_series_metadata_is_read_only(field: str) -> None:
+    with pytest.raises(AttributeError):
+        setattr(Series("x", [0, None, 12]), field, None)
+
+
+def test_series_item_assignment_is_rejected() -> None:
+    source = Series("x", [0, None, 12])
+    with pytest.raises(TypeError, match="^'Series' object does not support item assignment$"):
         source[1] = 0
-    with pytest.raises(IndexError):
+    assert source.to_list() == [0, None, 12]
+
+
+def test_invalid_slices_on_nullable_series() -> None:
+    source = Series("x", [0, None, 12])
+    with pytest.raises(IndexError, match=r"^slice \[1, 4\) out of range for length 3$"):
         source.slice(1, 3)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^slice offset and length must be ints$"):
         source.slice(False, 1)
 
 
@@ -138,13 +163,13 @@ def test_arithmetic_operands(op: Callable) -> None:
 def test_numeric_edge_cases() -> None:
     assert_series(-Series("x", [3, None, -1]), Int64, [-3, None, 1])
     assert_series(Series("x", [-3, 0, 2, None]) / -0.0, Float64, [inf, nan, -inf, None])
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
         -Series("x", [INT64_MIN])
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
         Series("x", [INT64_MAX]) + 1
     with pytest.raises(SchemaError, match="^expected a numeric operand, got bool$"):
         Series("x", [1]) * False
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^expected numeric dtype, got String$"):
         Series("x", ["2"]) / 2
 
 
@@ -181,7 +206,7 @@ def test_categorical_comparisons_use_logical_text() -> None:
         assert_series(left > right, Boolean, [True, False, None])
         assert_series(left == right, Boolean, [False, False, None])
     assert_series("я" == left, Boolean, [True, False, None])
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^cannot compare Categorical with Int64$"):
         operator.eq(left, 0)
 
 
@@ -189,7 +214,7 @@ def test_categorical_comparisons_use_logical_text() -> None:
     ("dtype", "op"), [(Int64, operator.sub), (String, operator.eq), (Boolean, operator.or_)]
 )
 def test_mismatched_lengths(dtype: DType, op: Callable) -> None:
-    with pytest.raises(ShapeError):
+    with pytest.raises(ShapeError, match="^bitmap lengths differ: 1 and 0$"):
         op(Series("x", [None], dtype), Series("y", [], dtype))
 
 
@@ -223,7 +248,7 @@ def test_boolean_empty_and_all_null(values: list[Scalar]) -> None:
     for invalid in (0, 1):
         with pytest.raises(SchemaError, match="^expected Boolean dtype, got Int64$"):
             operator.and_(source, invalid)
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^expected Boolean dtype, got Int64$"):
         operator.or_(source, Series("y", values, Int64))
 
 
@@ -231,11 +256,13 @@ def test_cast_and_packed_null_masks() -> None:
     source = Series("x", [None, "5", None, "", "🙂", None, None, "", None, "9"])
     assert_series(source.cast(Categorical), Categorical, source.to_list())
     assert_series(source.slice(0, 2).cast(Int64) + 2, Int64, [None, 7])
-    with pytest.raises(ComputeError):
+    with pytest.raises(
+        ComputeError, match="^String to Int64 at position 3: expected a decimal integer$"
+    ):
         source.cast(Int64)
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^cannot cast String to Boolean$"):
         source.cast(Boolean)
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^Unsupported column dtype: 'String'$"):
         source.cast("String")
     for mask, packed in ((source.is_null(), b"\x65\x01"), (source.is_not_null(), b"\x9a\x02")):
         assert mask._column.boolean_storage().to_bytes() == packed
@@ -249,14 +276,16 @@ def test_cast_and_packed_null_masks() -> None:
 )
 def test_invalid_fill_even_without_nulls(dtype: DType, bad: object) -> None:
     for values in ([], [None]):
-        with pytest.raises(SchemaError):
+        with pytest.raises(
+            SchemaError, match=f"^{dtype.value} cannot store {type(bad).__name__} at position 0$"
+        ):
             Series("x", values, dtype).fill_null(bad)
 
 
 def test_fill_validates_unused_replacement() -> None:
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow at position 0$"):
         Series("x", [1]).fill_null(2**63)
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^String cannot store invalid UTF-8 text at position 0$"):
         Series("x", ["valid"]).fill_null("\ud800")
 
 
@@ -279,13 +308,13 @@ def test_equals_contract() -> None:
     ):
         assert left.equals(other) is False
         assert other.equals(left) is False
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^other must be a Series$"):
         left.equals([nan, None, 0.0])
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^null_equal must be a bool$"):
         left.equals(right, null_equal=1)
     with pytest.raises(TypeError, match="^the truth value of a Series is ambiguous$"):
         bool(left == right)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^unhashable type: 'Series'$"):
         hash(left)
 
 
@@ -377,9 +406,9 @@ def test_series_aggregate_types_and_errors() -> None:
             method()
     text = Series("text", ["last", "first"], Categorical)
     assert (text.min(), text.max()) == ("first", "last")
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^mean requires a numeric operand, got Categorical$"):
         text.mean()
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
         Series("x", [INT64_MAX, 1]).sum()
 
 
@@ -411,7 +440,7 @@ def test_series_sort_owns_result(dtype: DType, low: Scalar, high: Scalar) -> Non
     [{"descending": [True]}, {"nulls_last": (False,)}, {"descending": 1}, {"nulls_last": None}],
 )
 def test_series_sort_requires_boolean_flags(options: dict[str, object]) -> None:
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^descending and nulls_last must be bools$"):
         Series("key", [], Int64).sort(**options)
 
 
@@ -454,13 +483,21 @@ def test_operand_schema_errors_match_eager_and_expression(
 
 
 @pytest.mark.parametrize(
-    "operation", [operator.add, operator.lt, operator.and_], ids=["add", "lt", "and"]
+    ("operation", "message"),
+    [
+        pytest.param(
+            operator.add, "expected a numeric Column, int, float or None, got object", id="add"
+        ),
+        pytest.param(operator.lt, "unsupported comparison operand: object", id="lt"),
+        pytest.param(operator.and_, "expected a Boolean Series, bool or None", id="and"),
+    ],
 )
 def test_arbitrary_objects_are_invalid_operand_arguments(
     operation: Callable[[Series | Expr, object], Series | Expr],
+    message: str,
 ) -> None:
     series = Series("x", [True]) if operation is operator.and_ else Series("x", [1])
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match=f"^{message}$"):
         operation(series, object())
     with pytest.raises(TypeError, match="^unsupported scalar type: object$"):
         operation(col("x"), object())

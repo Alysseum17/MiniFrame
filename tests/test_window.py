@@ -8,6 +8,7 @@ from sys import float_info
 
 import polars as pl
 import pytest
+from helpers import assert_fails
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import (
@@ -233,7 +234,7 @@ def test_expr_composition_and_scalar_broadcast() -> None:
     check(df, lit(4).rank(), Float64, [2.5] * 4)
     for node in (expr, x.cum_sum(), x.rank(), x.shift(1), x.sum().over("y")):
         assert root_aggregation(node) is None
-        with pytest.raises(TypeError):
+        with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
             bool(node)
         with pytest.raises(FrozenInstanceError):
             node.operand = x
@@ -242,42 +243,130 @@ def test_expr_composition_and_scalar_broadcast() -> None:
 
 
 @pytest.mark.parametrize(
-    ("build", "error"),
+    ("build", "error", "message"),
     [
-        (lambda: col("x").rolling_sum(True), TypeError),
-        (lambda: col("x").rolling_min(3, False), TypeError),
-        (lambda: col("x").rolling_max(0), ValueError),
-        (lambda: col("x").rolling_mean(-1), ValueError),
-        (lambda: col("x").rolling_sum(2, -1), ValueError),
-        (lambda: col("x").rolling_sum(2, 3), ValueError),
-        (lambda: col("x").rank("random"), ValueError),
-        (lambda: col("x").rank(descending=1), TypeError),
-        (lambda: col("x").shift(False), TypeError),
-        (lambda: col("x").over("k"), ShapeError),
-        (lambda: col("x").sum().over(), ValueError),
-        (lambda: col("x").sum().over(2), TypeError),
+        pytest.param(
+            lambda: col("x").rolling_sum(True),
+            TypeError,
+            "window_size and min_periods must be built-in integers",
+            id="boolean-window-size",
+        ),
+        pytest.param(
+            lambda: col("x").rolling_min(3, False),
+            TypeError,
+            "window_size and min_periods must be built-in integers",
+            id="boolean-min-periods",
+        ),
+        pytest.param(
+            lambda: col("x").rolling_max(0),
+            ValueError,
+            "window_size must be positive",
+            id="zero-window-size",
+        ),
+        pytest.param(
+            lambda: col("x").rolling_mean(-1),
+            ValueError,
+            "window_size must be positive",
+            id="negative-window-size",
+        ),
+        pytest.param(
+            lambda: col("x").rolling_sum(2, -1),
+            ValueError,
+            "min_periods must be between zero and window_size",
+            id="negative-min-periods",
+        ),
+        pytest.param(
+            lambda: col("x").rolling_sum(2, 3),
+            ValueError,
+            "min_periods must be between zero and window_size",
+            id="min-periods-above-window",
+        ),
+        pytest.param(
+            lambda: col("x").rank("random"),
+            ValueError,
+            "unsupported ranking method: 'random'",
+            id="unknown-rank-method",
+        ),
+        pytest.param(
+            lambda: col("x").rank(descending=1),
+            TypeError,
+            "descending must be a bool",
+            id="nonboolean-rank-direction",
+        ),
+        pytest.param(
+            lambda: col("x").shift(False),
+            TypeError,
+            "shift offset must be a built-in integer",
+            id="boolean-shift-offset",
+        ),
+        pytest.param(
+            lambda: col("x").over("k"),
+            ShapeError,
+            "over requires a root aggregation or window operation",
+            id="row-local-over-root",
+        ),
+        pytest.param(
+            lambda: col("x").sum().over(),
+            ValueError,
+            "over requires at least one grouping key",
+            id="over-without-keys",
+        ),
+        pytest.param(
+            lambda: col("x").sum().over(2),
+            TypeError,
+            "grouping keys must be strings or expressions",
+            id="nonexpression-over-key",
+        ),
     ],
 )
-def test_invalid_parameters(build: Callable[[], Expr], error: type[Exception]) -> None:
-    with pytest.raises(error):
-        build()
+def test_invalid_parameters(
+    build: Callable[[], Expr], error: type[Exception], message: str
+) -> None:
+    assert_fails(build, error, message)
 
 
 def test_context_errors_and_types() -> None:
     x = col("x")
     df = DataFrame(schema={"x": Boolean})
-    for expr in (
-        x.rolling_sum(1),
-        x.rolling_mean(1),
-        x.cum_sum(),
-        lit(None).shift(0),
+    for expr, message in (
+        (x.rolling_sum(1), "sum requires a numeric operand, got Boolean"),
+        (x.rolling_mean(1), "mean requires a numeric operand, got Boolean"),
+        (x.cum_sum(), "sum requires a numeric operand, got Boolean"),
+        (lit(None).shift(0), "an untyped null needs a dtype to broadcast"),
     ):
-        with pytest.raises(SchemaError):
+        with pytest.raises(SchemaError) as caught:
             df.select(expr)
-    with pytest.raises(ColumnNotFoundError):
-        df.select(x.len().over("missing"))
-    with pytest.raises(ShapeError):
-        df.group_by("x").agg(x.rank().alias("rank"))
+        assert str(caught.value) == message
+    assert_fails(
+        lambda: df.select(x.len().over("missing")),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        df,
+    )
+    assert_fails(
+        lambda: df.group_by("x").agg(x.rank().alias("rank")),
+        ShapeError,
+        "expected an aggregate at the root of the expression",
+        df,
+    )
+
+
+@pytest.mark.parametrize("op", ["rolling_sum", "rolling_mean", "rolling_min", "rolling_max"])
+def test_rolling_rejects_missing_operand(op: str) -> None:
+    frame = DataFrame({"x": [1, None, 2]})
+    expr = getattr(col("missing"), op)(2)
+    assert_fails(
+        lambda: frame.select(expr), ColumnNotFoundError, "column not found: 'missing'", frame
+    )
+
+
+@pytest.mark.parametrize("op", ["cum_sum", "cum_min", "cum_max"])
+def test_cumulative_rejects_missing_operand(op: str) -> None:
+    frame = DataFrame({"x": [1, None, 2]})
+    expr = getattr(col("missing"), op)()
+    assert_fails(
+        lambda: frame.select(expr), ColumnNotFoundError, "column not found: 'missing'", frame
+    )
 
 
 @pytest.mark.parametrize(

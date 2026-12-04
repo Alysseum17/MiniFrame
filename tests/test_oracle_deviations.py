@@ -492,8 +492,17 @@ def expression_names(_: duckdb.DuckDBPyConnection) -> None:
 
 
 def strict_casts(db: duckdb.DuckDBPyConnection) -> None:
-    for source, target, oracle, sql, sql_type, polars_value, sql_value in (
-        (1.5, mf.Int64, pl.Int64, "1.5::DOUBLE::BIGINT", "BIGINT", 1, 2),
+    for source, target, oracle, sql, sql_type, polars_value, sql_value, message in (
+        (
+            1.5,
+            mf.Int64,
+            pl.Int64,
+            "1.5::DOUBLE::BIGINT",
+            "BIGINT",
+            1,
+            2,
+            "Float64 to Int64 at position 0: expected a finite integral value",
+        ),
         (
             2**53 + 1,
             mf.Float64,
@@ -502,21 +511,61 @@ def strict_casts(db: duckdb.DuckDBPyConnection) -> None:
             "DOUBLE",
             float(2**53),
             float(2**53),
+            "Int64 to Float64 at position 0: integer loses precision in Float64",
         ),
-        ("nan", mf.Float64, pl.Float64, "'nan'::DOUBLE", "DOUBLE", nan, nan),
-        ("inf", mf.Float64, pl.Float64, "'inf'::DOUBLE", "DOUBLE", inf, inf),
-        ("1e400", mf.Float64, pl.Float64, "'1e400'::DOUBLE", "DOUBLE", inf, inf),
-        ("1e-400", mf.Float64, pl.Float64, "'1e-400'::DOUBLE", "DOUBLE", 0.0, 0.0),
+        (
+            "nan",
+            mf.Float64,
+            pl.Float64,
+            "'nan'::DOUBLE",
+            "DOUBLE",
+            nan,
+            nan,
+            "String to Float64 at position 0: expected a decimal number",
+        ),
+        (
+            "inf",
+            mf.Float64,
+            pl.Float64,
+            "'inf'::DOUBLE",
+            "DOUBLE",
+            inf,
+            inf,
+            "String to Float64 at position 0: expected a decimal number",
+        ),
+        (
+            "1e400",
+            mf.Float64,
+            pl.Float64,
+            "'1e400'::DOUBLE",
+            "DOUBLE",
+            inf,
+            inf,
+            "String to Float64 at position 0: outside Float64 range",
+        ),
+        (
+            "1e-400",
+            mf.Float64,
+            pl.Float64,
+            "'1e-400'::DOUBLE",
+            "DOUBLE",
+            0.0,
+            0.0,
+            "String to Float64 at position 0: outside Float64 range",
+        ),
     ):
-        with pytest.raises(mf.ComputeError):
+        with pytest.raises(mf.ComputeError, match=f"^{message}$"):
             mf.Series("a", [source]).cast(target)
         result = pl.Series([source]).cast(oracle)
         assert result.dtype == oracle
         assert result_value(result.item()) == result_value(polars_value)
         expect_sql(db, f"select {sql}", [(sql_value,)], types=[sql_type])
 
-    for token in ("invalid", str(INT64_MAX + 1)):
-        with pytest.raises(mf.ComputeError):
+    for token, reason in (
+        ("invalid", "expected a decimal integer"),
+        (str(INT64_MAX + 1), "outside Int64 range"),
+    ):
+        with pytest.raises(mf.ComputeError, match=f"^String to Int64 at position 0: {reason}$"):
             mf.Series("a", [token]).cast(mf.Int64)
         with pytest.raises(pl.exceptions.InvalidOperationError, match="conversion from"):
             pl.Series([token]).cast(pl.Int64)

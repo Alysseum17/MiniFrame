@@ -2,7 +2,7 @@ from math import inf, isnan, nan
 
 import duckdb
 import polars as pl
-import pytest
+from helpers import assert_fails
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from strategies import TreeCase, frames, join_tables, physical_snapshot, tree_cases
@@ -136,14 +136,30 @@ def test_composite_outer_join_then_grouped_window() -> None:
 @given(frames())
 def test_failed_operations_preserve_reusable_input(source: mf.DataFrame) -> None:
     df = source.with_columns(mf.lit(True).alias("flag"))
-    before = [physical_snapshot(df[n]._column) for n in df.columns]
-    with pytest.raises(mf.SchemaError):
-        df.join(mf.DataFrame({"flag": [1]}), on="flag")
-    with pytest.raises(mf.ShapeError):
-        df.group_by("flag").agg(mf.col("flag").alias("result"))
-    with pytest.raises(mf.ColumnNotFoundError):
-        df.select(mf.col("absent").shift(1))
-    with pytest.raises(mf.ComputeError):
-        df.select(mf.col("flag").cast(mf.Float64))
-    assert before == [physical_snapshot(df[n]._column) for n in df.columns]
+    other = mf.DataFrame({"flag": [1]})
+    assert_fails(
+        lambda: df.join(other, on="flag"),
+        mf.SchemaError,
+        "corresponding join keys must have identical dtypes",
+        df,
+        other,
+    )
+    assert_fails(
+        lambda: df.group_by("flag").agg(mf.col("flag").alias("result")),
+        mf.ShapeError,
+        "expected an aggregate at the root of the expression",
+        df,
+    )
+    assert_fails(
+        lambda: df.select(mf.col("absent").shift(1)),
+        mf.ColumnNotFoundError,
+        "column not found: 'absent'",
+        df,
+    )
+    assert_fails(
+        lambda: df.select(mf.col("flag").cast(mf.Float64)),
+        mf.ComputeError,
+        "cannot cast Boolean to Float64",
+        df,
+    )
     assert df.drop("flag").equals(source)

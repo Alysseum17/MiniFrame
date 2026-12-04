@@ -31,9 +31,9 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 113 |
+| DONE | 138 |
 | PARTIAL | 15 |
-| Outstanding (TODO and IN PROGRESS) | 52 |
+| Outstanding (TODO and IN PROGRESS) | 27 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
 | Current algorithmic core, local estimate | 3,183 |
@@ -406,7 +406,7 @@ Patch 17 was committed as `35c0a3d` on top of `1a14537` and adds 11 pytest items
 
 ### Patch 18 validation
 
-Patch 18 builds on `35c0a3d` and adds 25 pytest items, including 18 registry cases and the design-ID consistency check. The installed and locked versions agree on Polars 2.1.0, DuckDB 2.0.0, pandas 3.1.1, and PyArrow 26.0.1. No production defect surfaced. The algorithmic core estimates remain 3,183 lines and 3,100 under the stricter classification.
+Patch 18 was committed as `e10c0ed` on top of `35c0a3d` and adds 25 pytest items, including 18 registry cases and the design-ID consistency check. The installed and locked versions agree on Polars 2.1.0, DuckDB 2.0.0, pandas 3.1.1, and PyArrow 26.0.1. No production defect surfaced. The algorithmic core estimates remain 3,183 lines and 3,100 under the stricter classification.
 
 | Command or check | Result |
 |---|---|
@@ -414,6 +414,25 @@ Patch 18 builds on `35c0a3d` and adds 25 pytest items, including 18 registry cas
 | `uv run ruff check .` and `uv run ruff format --check .` | passed, 75 files already formatted |
 | `uv run mypy` with the Patch 17 targets and both new oracle modules | passed, 46 files |
 | `uv run pytest -q` | 2,803 passed in 135.30 s under the default dev profile |
+| `git diff --check` | passed |
+
+### Patch 19 validation
+
+Patch 19 builds on `e10c0ed`. The full suite collected 44 more test items than Patch 18 after adding matrix cases, decomposing examples and removing the synthetic exception table. No production defect surfaced. The algorithmic core estimates remain 3,183 lines and 3,100 under the stricter classification.
+
+| Command or check | Result |
+|---|---|
+| Focused frame tests | 257 passed in 1.35 s |
+| Focused join, GroupBy and hierarchy tests | 105 passed in 4.35 s |
+| Focused window, metamorphic, sort, comparison and arithmetic tests | 272 passed in 14.95 s |
+| Focused Series, expression and evaluator tests | 320 passed in 4.70 s |
+| Focused Series, grouped-context, MF1, logic, aggregate, CSV, dtype and bitmap tests | 759 passed and 1 failed in 22.95 s. The existing Arrow logic property missed the deadline on its first call and passed on Hypothesis replay. |
+| Focused cast, deviation-registry and lazy tests | 578 passed in 10.00 s |
+| Focused PP4 cast and overflow checks | 27 passed, 28 deselected in 1.88 s |
+| Isolated guards, directly selected tests | 8 controls passed. Arithmetic, suffix and set-sort faults each produced 1 failure. Unchecked unique lookup produced 1 failure and 1 pass. Skipped shared-on dtype validation produced 1 failure and 2 passes. |
+| `uv run ruff check .` and `uv run ruff format --check .` | passed, 76 files already formatted |
+| `uv run mypy` with the Patch 18 targets and `tests/helpers.py` | passed, 47 files |
+| `uv run pytest -q` | 2,847 passed in 137.50 s under the default dev profile |
 | `git diff --check` | passed |
 
 ## Findings
@@ -565,13 +584,13 @@ Each item needs the same answer in the design document, code, tests and register
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| RDB-01 | §9 | Split act-assert-act-assert tests (81 of 239), starting with `test_frame.py::test_project_and_replace`. | P2 recommended | TODO | Existing tests are unchanged, apart from one nested-sum assertion split out of `test_key_and_operand_evaluation`. | — |
-| RDB-02 | §9, §10 | Add `match=` with the library message to ambiguous `pytest.raises` (132 of 173 check only the type), always for `TypeError` and `ValueError`. | P1 required | PARTIAL | Touched reduction negatives check exact exception text, with named context and boundary cases (`f3350aa`). MF1 path rejection and representative decoder failures also check exact text. The general assertion and error-message audit remains. | `18ab6fe` |
-| RDB-03 | §9 | Give every lambda table row a `pytest.param` id. | P2 recommended | TODO | New tables use ids. The existing tables are unchanged. | — |
+| RDB-01 | §9 | Split act-assert-act-assert tests (81 of 239), starting with `test_frame.py::test_project_and_replace`. | P2 recommended | PARTIAL | The projection example is split into four behaviors; rename, drop, slicing, Series access and MF1 corruption examples also have focused names. Other multi-behavior examples remain. Stateful, round-trip and recovery sequences retain their ordering. | pending |
+| RDB-02 | §9, §10 | Add `match=` with the library message to ambiguous `pytest.raises` (132 of 173 check only the type), always for `TypeError` and `ValueError`. | P1 required | DONE | Exact reduction negatives (`f3350aa`) and MF1 diagnostics (`18ab6fe`) are retained. Public tables and ambiguous arithmetic, cast, comparison, expression and other failures assert contract messages. A static audit found no remaining bare TypeError or ValueError assertions. Arithmetic and suffix guard removal each failed its exact regression in isolation. | pending |
+| RDB-03 | §9 | Give every lambda table row a `pytest.param` id. | P2 recommended | DONE | Callable parameter rows use descriptive IDs, including the constructor, frame, GroupBy, window and lazy error tables. Join argument rows name the invalid argument or validation order. | pending |
 | RDB-04 | §9 | Name MF1 offsets or build files from named fields. | P2 recommended | DONE | Golden header and descriptor edits use independently derived layout offsets. Malformed payloads use the structured wire builder. | `18ab6fe` |
-| RDB-05 | §9 | Replace or delete `test_errors.py:28-46`, which tests Python itself. | P2 recommended | TODO | — | — |
-| RDB-06 | §9 | Shared helpers: `assert_frame_consistent`, frame snapshot, named corruption helpers. Stop reaching into private fields. | P2 recommended | PARTIAL | Storage snapshots use checked accessors. MF1 corruption has a named helper. Broader frame helpers and private-field cleanup remain. | `0e82e4d` |
-| RDB-07 | §9 | Build join test inputs with `Column.from_list`. | P2 recommended | TODO | — | — |
+| RDB-05 | §9 | Replace or delete `test_errors.py:28-46`, which tests Python itself. | P2 recommended | DONE | The synthetic raise-and-catch table was removed. Public exception hierarchy coverage and concrete library-operation regressions remain. | pending |
+| RDB-06 | §9 | Shared helpers: `assert_frame_consistent`, frame snapshot, named corruption helpers. Stop reaching into private fields. | P2 recommended | PARTIAL | Patch 06 (`0e82e4d`) introduced checked storage access and a named MF1 corruption helper. Patch 19 adds shared frame consistency and exact storage comparison, centralizes deliberate null-slot corruption, and removes Series storage extraction from internal join cases. Focused Series ownership, MF1 wire-format and evaluator internals still use private storage, and broader cleanup remains. | pending |
+| RDB-07 | §9 | Build join test inputs with `Column.from_list`. | P2 recommended | DONE | Internal hash and sort-merge cases build keys with Column.from_list and explicit dtypes, including generated composite keys. Public joins still verify original rows, order, multiplicity and schema. | pending |
 
 ### Negative-scenario matrix
 
@@ -580,32 +599,32 @@ One item per missing or partly covered operation in the section 10 matrix. All g
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | NEG-01 | §10 constructors | `DataFrame(...)`: Int64 overflow. The wrong-type cell is BUG-05. | P1 required | DONE | `test_frame_rejects_int64_overflow` checks both bounds, inferred and explicit dtype, the exact ComputeError and an unchanged input list. `test_constructors_reject_unsupported_cell_types` covers cell types. The wrong-type cell is BUG-05. | `abec4ac` |
-| NEG-02 | §10 | `df[name] = ...` raises `TypeError` on `DataFrame`. | P1 required | TODO | — | — |
-| NEG-03 | §10 filter | Unknown column. | P1 required | TODO | — | — |
-| NEG-04 | §10 filter | Int64 overflow. | P1 required | TODO | — | — |
-| NEG-05 | §10 filter | Input unchanged after failure. | P1 required | TODO | — | — |
-| NEG-06 | §10 sort | Unknown column. | P1 required | TODO | — | — |
-| NEG-07 | §10 sort, sabotage 16 | A set of keys raises `TypeError`. See SAB-16. | P1 required | TODO | — | — |
-| NEG-08 | §10 sort | Input unchanged after failure. | P1 required | TODO | — | — |
-| NEG-09 | §10 unique, sabotage 17 | Unknown column raises `ColumnNotFoundError`. | P1 required | TODO | — | — |
-| NEG-10 | §10 unique | Input unchanged after failure. | P1 required | TODO | — | — |
-| NEG-11 | §10 drop_nulls | Wrong argument type. | P1 required | TODO | — | — |
-| NEG-12 | §10 drop_nulls | Input unchanged after failure. | P1 required | TODO | — | — |
-| NEG-13 | §10 drop, rename | Input unchanged after failure. | P1 required | TODO | — | — |
-| NEG-14 | §10 head, tail | Input unchanged after failure. | P1 required | TODO | — | — |
-| NEG-15 | §10 vstack | Input unchanged after failure. | P1 required | TODO | — | — |
-| NEG-16 | §10 join, §12 sabotage 6 | Key dtype mismatch is checked by a single table row. Add independent cases for `on` and `left_on`/`right_on`. | P2 recommended | TODO | — | — |
+| NEG-02 | §10 | `df[name] = ...` raises `TypeError` on `DataFrame`. | P1 required | DONE | Existing and new DataFrame item targets raise the exact TypeError and preserve the input frame. | pending |
+| NEG-03 | §10 filter | Unknown column. | P1 required | DONE | A missing column in a Boolean null-check predicate raises the exact ColumnNotFoundError through filter. | pending |
+| NEG-04 | §10 filter | Int64 overflow. | P1 required | DONE | A Boolean predicate containing Int64 addition overflows before the comparison, raising ComputeError with exact text. | pending |
+| NEG-05 | §10 filter | Input unchanged after failure. | P1 required | DONE | The filter tests verify logical and physical immutability on missing-column, overflow, wrong-dtype and wrong-argument failures. | pending |
+| NEG-06 | §10 sort | Unknown column. | P1 required | DONE | Named sort tests cover missing named keys and column references inside expression keys with exact errors. | pending |
+| NEG-07 | §10 sort, sabotage 16 | A set of keys raises `TypeError`. See SAB-16. | P1 required | DONE | The set-key public sort case checks the sequence guard message. Removing the guard caused the isolated case to fail. | pending |
+| NEG-08 | §10 sort | Input unchanged after failure. | P1 required | DONE | Sort failures assert an unchanged input snapshot for missing keys, unordered keys and invalid flags. | pending |
+| NEG-09 | §10 unique, sabotage 17 | Unknown column raises `ColumnNotFoundError`. | P1 required | DONE | The explicit missing unique subset checks the exact ColumnNotFoundError. Unchecked lookup failed with KeyError in isolation. | pending |
+| NEG-10 | §10 unique | Input unchanged after failure. | P1 required | DONE | Both missing and string unique subsets preserve the input frame. | pending |
+| NEG-11 | §10 drop_nulls | Wrong argument type. | P1 required | DONE | Bare-string and set drop_nulls subsets raise the exact sequence error. The missing-column case remains covered. | pending |
+| NEG-12 | §10 drop_nulls | Input unchanged after failure. | P1 required | DONE | Each drop_nulls argument or lookup failure preserves the input frame. | pending |
+| NEG-13 | §10 drop, rename | Input unchanged after failure. | P1 required | DONE | Named drop and rename cases check missing columns, duplicate drop requests, invalid rename arguments and output collisions with unchanged input. | pending |
+| NEG-14 | §10 head, tail | Input unchanged after failure. | P1 required | DONE | Both head and tail reject a Boolean length and a negative length with precise messages and unchanged inputs. | pending |
+| NEG-15 | §10 vstack | Input unchanged after failure. | P1 required | DONE | Vstack rejects a non-frame operand and different column order, membership, names and dtypes. Snapshots cover both frames. | pending |
+| NEG-16 | §10 join, §12 sabotage 6 | Key dtype mismatch is checked by a single table row. Add independent cases for `on` and `left_on`/`right_on`. | P2 recommended | DONE | Shared on, separate keys and the second column of separate composite keys check the precise SchemaError and unchanged inputs. The shared-key guard removal failed the shared case and kept both separate cases passing. | pending |
 | NEG-17 | §10 group_by.agg | Boolean `mean`, `var`, `std`. See MUT-02. | P1 required | DONE | `test_grouped_boolean_numeric_rejection[group-by]` cases verify Boolean mean, var and std with empty and nonempty inputs and exact SchemaError text. See MUT-02. | `f3350aa` |
 | NEG-18 | §10 over | Boolean `mean`, `var`, `std`. See MUT-02. | P1 required | DONE | Same regression as NEG-17, through aggregated over. | `f3350aa` |
 | NEG-19 | §10 over | Int64 overflow. | P1 required | DONE | Patch 01 covered the final-overflow over case at `a20e240`. Patch 02 adds both signed boundaries, representable cancellation and final overflow on row-local and nested operands, with unchanged inputs. | `f3350aa` |
 | NEG-20 | §10 over | Input unchanged after failure. | P1 required | DONE | Same test and `test_invalid_operands_fail_with_and_without_rows`, physical snapshots. | `a20e240` |
-| NEG-21 | §10 rolling | Unknown column. | P1 required | TODO | — | — |
+| NEG-21 | §10 rolling | Unknown column. | P1 required | DONE | All four rolling expression methods reject a missing source column through public select with exact text and unchanged input. | pending |
 | NEG-22 | §10 rolling, sabotage 18 | String and Categorical operands. See SAB-18. | P1 required | DONE | `test_rolling_rejects_nonnumeric_text` checks the canonical SchemaError for String and Categorical in rolling_sum and rolling_mean. The narrowed guard injection fails all 4 cases. | `f3350aa` |
 | NEG-23 | §10 rolling | Input unchanged after failure. | P1 required | DONE | Text dtype rejection and emitted-window overflow tests assert that the input frame is unchanged. | `f3350aa` |
-| NEG-24 | §10 cum | Unknown column. | P1 required | TODO | — | — |
+| NEG-24 | §10 cum | Unknown column. | P1 required | DONE | All three cumulative expression methods reject a missing source column through public select with exact text and unchanged input. | pending |
 | NEG-25 | §10 cum | Input unchanged after failure. | P1 required | DONE | `test_emitted_sum_overflow_leaves_input_unchanged[cumulative]` checks the exact error and unchanged frame. | `f3350aa` |
 | NEG-26 | §10 positional access | `Series[i]` and `slice` out of range on columns without nulls. See API-03. | P1 required | DONE | Dense Series tests cover both sides of the index boundary and strict slices for every dtype. Column tests also cover nullable and zero-length inputs and take. | `bc6fd0c` |
-| NEG-27 | §10 what to do | One helper that checks error type, exact message and unchanged input. | P2 recommended | TODO | — | — |
+| NEG-27 | §10 what to do | One helper that checks error type, exact message and unchanged input. | P2 recommended | DONE | `tests/helpers.py::assert_fails` checks exact class and text and compares logical and physical snapshots of one or both input frames. The generated failure sequence also checks continued reuse. | pending |
 
 ### Mutation-testing gaps
 
@@ -634,10 +653,10 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | SAB-15 | §12 sabotage 15 | Undetected: quadratic hash join. See CPX-01. | P1 required | TODO | — | — |
-| SAB-16 | §12 sabotage 16 | Undetected: `sort` accepts a set. See NEG-07. | P1 required | TODO | — | — |
+| SAB-16 | §12 sabotage 16 | Undetected: `sort` accepts a set. See NEG-07. | P1 required | DONE | The set-key case passed in control. Removing sort's sequence guard caused it to fail in the isolated copy because no TypeError was raised. | pending |
 | SAB-18 | §12 sabotage 18 | Undetected: rolling dtype guard narrowed. See NEG-22. | P1 required | DONE | The separate rolling-only guard was removed. An equivalent relaxed registry guard for sum and mean fails all four String/Categorical cases. See NEG-22. | `f3350aa` |
-| SAB-17 | §12 sabotage 17 | Partially detected: only through the string-subset row. See NEG-09. | P1 required | TODO | — | — |
-| SAB-06 | §12 sabotage 6 | Detected by one table row. See NEG-16. | P2 recommended | TODO | — | — |
+| SAB-17 | §12 sabotage 17 | Partially detected: only through the string-subset row. See NEG-09. | P1 required | DONE | Under the missing-column variant, the new subset case failed on KeyError while the preserved string-subset case passed. Both passed in control. | pending |
+| SAB-06 | §12 sabotage 6 | Detected by one table row. See NEG-16. | P2 recommended | DONE | Skipping dtype validation for shared on failed its dedicated isolated regression. Both separate-key regressions passed under that fault; all three passed in control. | pending |
 | SAB-11 | §12 sabotage 11, §4.B | Detected by one test. See ARC-13, ARC-14. | P2 recommended | DONE | A naive Float64 sum-of-squares injection in the shared state fails 30 tests among the focused Series, global, grouped, over and group-local precision cases and existing Welford regressions. | `f3350aa` |
 
 ### Algorithmic complexity

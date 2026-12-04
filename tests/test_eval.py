@@ -6,6 +6,7 @@ from typing import get_type_hints
 
 import polars as pl
 import pytest
+from helpers import assert_fails
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import tree_cases
@@ -124,16 +125,17 @@ def test_broadcast_scalar(height: int, scalar: Scalar, dtype: DType) -> None:
 
 
 def test_broadcast_errors() -> None:
-    with pytest.raises(SchemaError):
-        broadcast_scalar(Scalar(None), height=0)
-    with pytest.raises(ShapeError):
-        broadcast_scalar(Scalar(2), height=-1)
-    with pytest.raises(SchemaError):
-        Scalar(None, "Int64")
-    with pytest.raises(SchemaError):
-        Scalar(True, Int64)
-    with pytest.raises(ComputeError):
-        Scalar(2**63, Int64)
+    assert_fails(
+        lambda: broadcast_scalar(Scalar(None), height=0),
+        SchemaError,
+        "an untyped null needs a dtype to broadcast",
+    )
+    assert_fails(
+        lambda: broadcast_scalar(Scalar(2), height=-1), ShapeError, "height must be nonnegative"
+    )
+    assert_fails(lambda: Scalar(None, "Int64"), SchemaError, "unsupported scalar dtype: 'Int64'")
+    assert_fails(lambda: Scalar(True, Int64), SchemaError, "Int64 cannot store bool")
+    assert_fails(lambda: Scalar(2**63, Int64), ComputeError, "Int64 overflow")
 
 
 @pytest.mark.parametrize(
@@ -192,7 +194,7 @@ def test_typed_null_operands(height: int) -> None:
     assert evaluate_expr(null + 1, columns, height=height) == Scalar(None, Float64)
     assert evaluate_expr(null.cast(Int64).fill_null(7), columns, height=height) == Scalar(7)
     assert evaluate_expr(1 + null, columns, height=height) == Scalar(None, Float64)
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^cannot compare Int64 with Boolean$"):
         evaluate_expr(col("ints") == lit(None).cast(Boolean), columns, height=height)
 
 
@@ -278,51 +280,127 @@ def test_reuse_and_context_validation() -> None:
 
 
 @pytest.mark.parametrize(
-    ("columns", "height", "error"),
+    ("columns", "height", "error", "message"),
     [
-        ({}, -1, ShapeError),
-        ({}, True, TypeError),
-        ({}, 1.5, TypeError),
-        ([], 1, TypeError),
-        ({"unused": []}, 0, TypeError),
-        ({7: Column([], Int64)}, 0, SchemaError),
-        ({"right": Column([], Int64), "wrong": Column([1], Int64)}, 0, ShapeError),
+        pytest.param({}, -1, ShapeError, "height must be nonnegative", id="negative-height"),
+        pytest.param({}, True, TypeError, "height must be an int", id="boolean-height"),
+        pytest.param({}, 1.5, TypeError, "height must be an int", id="float-height"),
+        pytest.param([], 1, TypeError, "expected a mapping of names to Columns", id="nonmapping"),
+        pytest.param(
+            {"unused": []}, 0, TypeError, "expected a Column for 'unused'", id="noncolumn"
+        ),
+        pytest.param(
+            {7: Column([], Int64)},
+            0,
+            SchemaError,
+            "column name must be a string",
+            id="nonstring-column-name",
+        ),
+        pytest.param(
+            {"right": Column([], Int64), "wrong": Column([1], Int64)},
+            0,
+            ShapeError,
+            "column 'wrong' has length 1, expected 0",
+            id="mismatched-column-length",
+        ),
     ],
 )
 def test_reject_invalid_context_even_for_literal(
-    columns: Mapping[str, Column], height: int, error: type[Exception]
+    columns: Mapping[str, Column], height: int, error: type[Exception], message: str
 ) -> None:
-    with pytest.raises(error):
-        evaluate_expr(lit(10), columns, height=height)
+    assert_fails(lambda: evaluate_expr(lit(10), columns, height=height), error, message)
 
 
 @pytest.mark.parametrize(
-    ("expr", "error"),
+    ("expr", "error", "message"),
     [
-        (lit(INT64_MAX) + 1, ComputeError),
-        (-lit(INT64_MIN), ComputeError),
-        (col("a") + INT64_MAX, ComputeError),
-        (lit("oops").cast(Int64), ComputeError),
-        (lit(None).cast(Boolean).cast(String), ComputeError),
-        (col("a") + "text", SchemaError),
-        (True - col("a"), SchemaError),
-        (col("a") | False, SchemaError),
-        (~col("a"), SchemaError),
-        (col("a") == lit(False), SchemaError),
-        (lit("x").mean(), SchemaError),
-        (lit(None) - None, SchemaError),
-        (-lit(None), SchemaError),
-        (lit(None).sum(), SchemaError),
-        (col("a").fill_null(0.0), SchemaError),
-        (lit(True).fill_null(1), SchemaError),
-        (lit(0).cast(Boolean), ComputeError),
-        (None, TypeError),
+        pytest.param(lit(INT64_MAX) + 1, ComputeError, "Int64 overflow", id="scalar-overflow"),
+        pytest.param(-lit(INT64_MIN), ComputeError, "Int64 overflow", id="negation-overflow"),
+        pytest.param(col("a") + INT64_MAX, ComputeError, "Int64 overflow", id="column-overflow"),
+        pytest.param(
+            lit("oops").cast(Int64),
+            ComputeError,
+            "String to Int64 at position 0: expected a decimal integer",
+            id="invalid-decimal",
+        ),
+        pytest.param(
+            lit(None).cast(Boolean).cast(String),
+            ComputeError,
+            "cannot cast Boolean to String",
+            id="unsupported-null-cast",
+        ),
+        pytest.param(
+            col("a") + "text",
+            SchemaError,
+            "expected a numeric operand, got str",
+            id="text-addition",
+        ),
+        pytest.param(
+            True - col("a"),
+            SchemaError,
+            "expected a numeric operand, got bool",
+            id="boolean-subtraction",
+        ),
+        pytest.param(
+            col("a") | False, SchemaError, "expected Boolean dtype, got Int64", id="integer-or"
+        ),
+        pytest.param(~col("a"), SchemaError, "expected Boolean dtype, got Int64", id="integer-not"),
+        pytest.param(
+            col("a") == lit(False),
+            SchemaError,
+            "cannot compare Int64 with Boolean",
+            id="mixed-comparison",
+        ),
+        pytest.param(
+            lit("x").mean(),
+            SchemaError,
+            "mean requires a numeric operand, got String",
+            id="text-mean",
+        ),
+        pytest.param(
+            lit(None) - None,
+            SchemaError,
+            "arithmetic on two untyped nulls requires a numeric dtype",
+            id="null-subtraction",
+        ),
+        pytest.param(
+            -lit(None),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="null-negation",
+        ),
+        pytest.param(
+            lit(None).sum(),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="null-sum",
+        ),
+        pytest.param(
+            col("a").fill_null(0.0),
+            SchemaError,
+            "Int64 cannot store float at position 0",
+            id="integer-fill-with-float",
+        ),
+        pytest.param(
+            lit(True).fill_null(1),
+            SchemaError,
+            "Boolean cannot store int at position 0",
+            id="boolean-fill-with-int",
+        ),
+        pytest.param(
+            lit(0).cast(Boolean),
+            ComputeError,
+            "cannot cast Int64 to Boolean",
+            id="integer-to-boolean-cast",
+        ),
+        pytest.param(
+            None, TypeError, "expected an expression built with col() or lit()", id="nonexpression"
+        ),
     ],
 )
-def test_invalid_computations(expr: Expr, error: type[Exception]) -> None:
+def test_invalid_computations(expr: Expr, error: type[Exception], message: str) -> None:
     columns = {"a": Column([1], Int64)}
-    with pytest.raises(error):
-        evaluate_expr(expr, columns, height=1)
+    assert_fails(lambda: evaluate_expr(expr, columns, height=1), error, message)
     assert_column(columns["a"], Int64, [1])
 
 

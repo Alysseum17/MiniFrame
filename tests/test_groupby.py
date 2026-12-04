@@ -6,6 +6,7 @@ from sys import float_info
 import duckdb
 import polars as pl
 import pytest
+from helpers import assert_fails, assert_frame_consistent
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from strategies import FLOAT_SAMPLES, INT_SAMPLES, frame_snapshot, logical_value, sized_lists
@@ -172,28 +173,93 @@ def test_empty_and_scalar_inputs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("call", "error"),
+    ("call", "error", "message"),
     [
-        (lambda d: d.group_by(), ValueError),
-        (lambda d: d.group_by(1), TypeError),
-        (lambda d: d.group_by("missing").agg(), ColumnNotFoundError),
-        (lambda d: d.group_by("k", "k").agg(), SchemaError),
-        (lambda d: d.group_by("k").agg(col("k").first()), SchemaError),
-        (lambda d: d.group_by("k").agg(col("b").count(), col("b").len()), SchemaError),
-        (lambda d: d.group_by("k").agg("b"), TypeError),
-        (lambda d: d.group_by("k").agg((col("k") * 2).alias("x")), ShapeError),
-        (lambda d: d.group_by("k").agg(col("k").sum() + 1), ShapeError),
-        (lambda d: d.group_by("k").agg(col("missing").mean()), ColumnNotFoundError),
-        (lambda d: d.group_by("k").agg(col("b").sum()), SchemaError),
-        (lambda d: d.group_by(lit(None)).agg(), SchemaError),
-        (lambda d: d.group_by("k").agg(lit(None).first()), SchemaError),
+        pytest.param(
+            lambda d: d.group_by(),
+            ValueError,
+            "at least one grouping key is required",
+            id="missing-grouping-keys",
+        ),
+        pytest.param(
+            lambda d: d.group_by(1),
+            TypeError,
+            "grouping keys must be strings or expressions",
+            id="integer-grouping-key",
+        ),
+        pytest.param(
+            lambda d: d.group_by("missing").agg(),
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+            id="missing-column-key",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k", "k").agg(),
+            SchemaError,
+            "duplicate output name: 'k'",
+            id="duplicate-keys",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("k").first()),
+            SchemaError,
+            "duplicate output name: 'k'",
+            id="aggregation-shadows-key",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("b").count(), col("b").len()),
+            SchemaError,
+            "duplicate output name: 'b'",
+            id="duplicate-aggregate-name",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg("b"),
+            TypeError,
+            "expected an aggregate expression",
+            id="string-aggregate",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg((col("k") * 2).alias("x")),
+            ShapeError,
+            "expected an aggregate at the root of the expression",
+            id="row-local-root",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("k").sum() + 1),
+            ShapeError,
+            "expected an aggregate at the root of the expression",
+            id="nested-aggregate-root",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("missing").mean()),
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+            id="missing-aggregate-column",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("b").sum()),
+            SchemaError,
+            "sum requires a numeric operand, got Boolean",
+            id="boolean-sum",
+        ),
+        pytest.param(
+            lambda d: d.group_by(lit(None)).agg(),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="untyped-null-key",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(lit(None).first()),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="untyped-null-aggregate",
+        ),
     ],
 )
 def test_errors_even_without_rows(
-    call: Callable[[DataFrame], object], error: type[Exception]
+    call: Callable[[DataFrame], object], error: type[Exception], message: str
 ) -> None:
-    with pytest.raises(error):
-        call(DataFrame(schema={"k": Int64, "b": Boolean}))
+    frame = DataFrame(schema={"k": Int64, "b": Boolean})
+    assert_fails(lambda: call(frame), error, message, frame)
 
 
 @pytest.mark.parametrize(("limit", "step"), [(INT64_MAX, 1), (INT64_MIN, -1)])
@@ -365,6 +431,7 @@ def test_partition_properties(case: PartitionCase) -> None:
             *zip(operations, result_types, strict=True),
         ]
         assert result.shape == (len(groups), width + len(operations))
+        assert_frame_consistent(result)
         assert result["len"].sum() == df.height
         summary = {}
         inputs: list[list[CellValue]] = []

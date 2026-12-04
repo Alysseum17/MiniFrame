@@ -1,6 +1,6 @@
 from array import array
 from itertools import product
-from math import copysign, inf, isnan, nan, nextafter
+from math import copysign, inf, isfinite, isnan, nan, nextafter
 
 import pyarrow as pa
 import pytest
@@ -75,7 +75,9 @@ def test_conversion_matrix_and_ownership(source: DType, target: DType) -> None:
             assert result is not column
             assert all(buf is not original for buf in buffers(result) for original in storage)
         else:
-            with pytest.raises(ComputeError):
+            with pytest.raises(
+                ComputeError, match=f"^cannot cast {source.value} to {target.value}$"
+            ):
                 cast_column(column, target)
         assert tuple(bytes(buf) for buf in buffers(column)) == before
         assert_result(column, source, values)
@@ -106,7 +108,12 @@ def test_integer_precision_loss(value: int) -> None:
     "value", [0.5, 1.5, -1.5, nan, inf, -inf, float(2**63), nextafter(float(INT64_MIN), -inf)]
 )
 def test_invalid_float_to_int(value: float) -> None:
-    with pytest.raises(ComputeError):
+    reason = (
+        "outside Int64 range"
+        if isfinite(value) and value.is_integer()
+        else "expected a finite integral value"
+    )
+    with pytest.raises(ComputeError, match=f"^Float64 to Int64 at position 1: {reason}$"):
         cast_column(Column([None, value], Float64), Int64)
 
 
@@ -142,14 +149,23 @@ def test_invalid_numeric_text(target: DType) -> None:
         "🍋",
     ]
     if target is Int64:
-        invalid += [str(INT64_MAX + 1), str(INT64_MIN - 1), "1.0", "2e3", "9" * 5000]
+        grammar_reason = "expected a decimal integer"
+        invalid += ["1.0", "2e3"]
+        out_of_range = [str(INT64_MAX + 1), str(INT64_MIN - 1), "9" * 5000]
     else:
-        invalid += ["1e309", "-1e-9999", "1e-400"]
-    for value in invalid:
-        column = Column(["1", None, value], String)
-        with pytest.raises(ComputeError):
-            cast_column(column, target)
-        assert_result(column, String, ["1", None, value])
+        grammar_reason = "expected a decimal number"
+        out_of_range = ["1e309", "-1e-9999", "1e-400"]
+    for reason, examples in (
+        (grammar_reason, invalid),
+        (f"outside {target.value} range", out_of_range),
+    ):
+        for value in examples:
+            column = Column(["1", None, value], String)
+            with pytest.raises(
+                ComputeError, match=f"^String to {target.value} at position 2: {reason}$"
+            ):
+                cast_column(column, target)
+            assert_result(column, String, ["1", None, value])
 
 
 def test_text_dictionary_order_and_utf8() -> None:
@@ -159,14 +175,16 @@ def test_text_dictionary_order_and_utf8() -> None:
     assert encoded.categorical_storage().dictionary == ("🍋", "", "Київ")
     assert list(encoded.categorical_storage().codes) == [0, 0, 1, 2, 0, 1, 0]
     assert_result(cast_column(encoded, String), String, values)
-    with pytest.raises(ComputeError):
+    with pytest.raises(
+        ComputeError, match="^String cannot store invalid UTF-8 text at position 0$"
+    ):
         cast_column(Column(["\ud800"], Categorical), String)
 
 
 def test_bad_cast_arguments() -> None:
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^Unsupported column dtype: 'Float64'$"):
         cast_column(Column([], Int64), "Float64")
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^expected a Column$"):
         cast_column(None, Int64)
 
 
@@ -176,8 +194,14 @@ def test_int_text_and_exact_float_roundtrip(arrow_ready: None, values: list[int 
     text = Column((None if v is None else str(v) for v in values), String)
     integers = cast_column(text, Int64)
     assert_result(integers, Int64, values)
-    if any(v is not None and int(float(v)) != v for v in values):
-        with pytest.raises(ComputeError):
+    first_inexact = next(
+        (i for i, v in enumerate(values) if v is not None and int(float(v)) != v), None
+    )
+    if first_inexact is not None:
+        message = (
+            f"^Int64 to Float64 at position {first_inexact}: integer loses precision in Float64$"
+        )
+        with pytest.raises(ComputeError, match=message):
             cast_column(integers, Float64)
     else:
         floats = cast_column(integers, Float64)
@@ -201,11 +225,20 @@ def test_float_text_roundtrip_and_integer_cast(values: list[float | None]) -> No
     floats = cast_column(strings, Float64)
     assert_result(floats, Float64, values)
     expected = [None if v is None else int(v) for v in values]
-    if any(
-        v is not None and (v != i or not INT64_MIN <= v <= INT64_MAX)
-        for v, i in zip(values, expected, strict=True)
-    ):
-        with pytest.raises(ComputeError):
+    first_invalid = next(
+        (
+            (position, v, i)
+            for position, (v, i) in enumerate(zip(values, expected, strict=True))
+            if v is not None and i is not None and (v != i or not INT64_MIN <= i <= INT64_MAX)
+        ),
+        None,
+    )
+    if first_invalid is not None:
+        position, value, integer = first_invalid
+        reason = "outside Int64 range" if value == integer else "expected a finite integral value"
+        with pytest.raises(
+            ComputeError, match=f"^Float64 to Int64 at position {position}: {reason}$"
+        ):
             cast_column(floats, Int64)
     else:
         assert_result(cast_column(floats, Int64), Int64, expected)
