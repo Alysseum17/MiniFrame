@@ -1,7 +1,7 @@
 import operator
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import inf, isnan, nan, ulp
+from math import copysign, inf, isnan, nan, ulp
 from struct import pack
 from sys import float_info
 
@@ -196,6 +196,16 @@ def expression_height() -> st.SearchStrategy[int]:
 
 def logical_value(value: CellValue) -> object:
     return "NaN" if type(value) is float and isnan(value) else (type(value), scalar_bits(value))
+
+
+def result_value(value: object) -> tuple[object, ...]:
+    """Compare result values exactly, with one NaN class and signed zero."""
+    if isinstance(value, float):
+        if isnan(value):
+            return ("NaN",)
+        if value == 0.0:
+            return value, copysign(1.0, value)
+    return value, 1.0
 
 
 def frame_snapshot(frame: mf.DataFrame) -> tuple:

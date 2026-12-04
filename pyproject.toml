@@ -71,5 +71,5 @@ files = ["miniframe", "tests"]
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["pyarrow", "pyarrow.*"]
+module = ["pandas", "pandas.*", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true

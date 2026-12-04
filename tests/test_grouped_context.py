@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from strategies import physical_snapshot
+from strategies import physical_snapshot, result_value
 
 import miniframe.expr as syntax
 from miniframe import (
@@ -775,8 +775,11 @@ def matches_polars(actual: DataFrame, expected: pl.DataFrame) -> None:
             assert [a for a, _ in values] == [b for _, b in values]
             continue
         for a, b in values:
-            assert (a is None) == (b is None)
-            assert a is None or isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+            if a == b == 0:
+                assert result_value(a) == result_value(b)
+            elif result_value(a) != result_value(b):
+                assert isinstance(a, float) and isinstance(b, float)
+                assert isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
 
 
 @pytest.mark.parametrize("pair", [pytest.param(pair, id=name) for name, pair in PAIRS.items()])

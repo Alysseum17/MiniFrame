@@ -10,7 +10,15 @@ import polars as pl
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from strategies import FLOAT_SAMPLES, INT_SAMPLES, boundary_size, frame_snapshot, logical_value
+from strategies import (
+    FLOAT_SAMPLES,
+    INT_SAMPLES,
+    boundary_size,
+    frame_snapshot,
+    logical_value,
+    result_value,
+)
+from test_join import canonical
 
 from miniframe import (
     Boolean,
@@ -44,10 +52,15 @@ def order(value: CellValue) -> tuple[bool, CellValue]:
 
 
 def same(values: list[CellValue], expected: list[CellValue]) -> None:
-    assert list(map(order, values)) == list(map(order, expected))
-    for actual, wanted in zip(values, expected, strict=True):
-        if wanted == 0 and (type(wanted) is float or type(actual) is float):
-            assert copysign(1.0, actual) == copysign(1.0, wanted)
+    assert list(map(result_value, values)) == list(map(result_value, expected))
+
+
+def test_result_comparison_and_join_key_equivalence() -> None:
+    same([0.0, nan, 2.0], [0, -nan, 2])
+    for actual, expected in ((0.0, -0.0), (-0.0, 0.0)):
+        with pytest.raises(AssertionError):
+            same([actual], [expected])
+        assert canonical((actual,)) == canonical((expected,))
 
 
 def check(df: DataFrame, expr: Expr, dtype: DType, expected: list[CellValue]) -> None:

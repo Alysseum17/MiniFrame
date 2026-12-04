@@ -31,9 +31,9 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 109 |
-| PARTIAL | 17 |
-| Outstanding (TODO and IN PROGRESS) | 54 |
+| DONE | 113 |
+| PARTIAL | 15 |
+| Outstanding (TODO and IN PROGRESS) | 52 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
 | Current algorithmic core, local estimate | 3,183 |
@@ -391,7 +391,7 @@ Patch 16 was committed as `1a14537` on top of `06c3411`. PP4 and PP6 add 107 pyt
 
 ### Patch 17 validation
 
-Patch 17 builds on `1a14537` and adds 11 pytest items plus new explicit examples. Both cold PyArrow deadline failures reproduced on empty inputs before the fixture change. Each passed alone in a fresh process with the fixture and its existing deadline. No production defect surfaced. The core estimate remains 3,183 lines, or 3,100 under the stricter classification.
+Patch 17 was committed as `35c0a3d` on top of `1a14537` and adds 11 pytest items plus new explicit examples. Both cold PyArrow deadline failures reproduced on empty inputs before the fixture change. Each passed alone in a fresh process with the fixture and its existing deadline. No production defect surfaced. The core estimate remains 3,183 lines, or 3,100 under the stricter classification.
 
 | Command or check | Result |
 |---|---|
@@ -402,6 +402,18 @@ Patch 17 builds on `1a14537` and adds 11 pytest items plus new explicit examples
 | `uv run ruff check .` and `uv run ruff format --check .` | passed, 73 files already formatted |
 | `uv run mypy` with the Patch 16 targets and both stateful modules | passed, 44 files |
 | `uv run pytest -q` | 2,778 passed in 163.04 s under the default dev profile |
+| `git diff --check` | passed |
+
+### Patch 18 validation
+
+Patch 18 builds on `35c0a3d` and adds 25 pytest items, including 18 registry cases and the design-ID consistency check. The installed and locked versions agree on Polars 2.1.0, DuckDB 2.0.0, pandas 3.1.1, and PyArrow 26.0.1. No production defect surfaced. The algorithmic core estimates remain 3,183 lines and 3,100 under the stricter classification.
+
+| Command or check | Result |
+|---|---|
+| Focused registry, dataframe oracle, window, grouped-context, join, metamorphic and reduction-contract tests | 591 passed in 54.38 s |
+| `uv run ruff check .` and `uv run ruff format --check .` | passed, 75 files already formatted |
+| `uv run mypy` with the Patch 17 targets and both new oracle modules | passed, 46 files |
+| `uv run pytest -q` | 2,803 passed in 135.30 s under the default dev profile |
 | `git diff --check` | passed |
 
 ## Findings
@@ -503,12 +515,12 @@ Each item needs the same answer in the design document, code, tests and register
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | ORC-01 | §7 oracles | Rewrite the overflow oracles in `test_aggregate.py` and `test_groupby.py::test_checked_sums` from the design rule, not the code's prefix loop. Depends on BUG-03. | P1 required | DONE | `test_nullable_numeric_reductions` and `test_checked_sums` now use Python's exact sum and final bounds. Cumulative overflow checks remain. H2 and PP-2 distinguish prefix and result checking. | `f3350aa` |
-| ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | PARTIAL | Patch 01 covered row 9 against Polars and probed row 10. Patch 02 (`f3350aa`) added Polars tests for rows 11 and 12 and probed DuckDB cancellation. Patch 09 locally probes naming, NaN, casts, mixed numeric comparisons and right joins. A full executable registry remains (`bc6fd0c`). Row 17 now has a Polars regression for literal broadcasting and generated rank dtype checks. | `90965ba` |
-| ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | PARTIAL | Patch 01 added rows 9 and 10. Patch 02 (`f3350aa`) clarified row 3 and added rows 11 and 12. Patch 09 corrects rows 6 and 7 and adds rows 13–16. Registry completion remains open (`bc6fd0c`). Patch 10 adds row 17 for the partitioned scalar and rank differences. | `90965ba` |
-| ORC-04 | §7 register | Optional: keep register rows as data that differential tests import. | P3 optional | TODO | — | — |
-| ORC-05 | §7 comparison layer | Make `same` in `test_window.py` compare the sign of zero. Keep `canonical` in `test_join.py` as it is. | P2 recommended | DONE | `test_window.py::same` and PP-3 compare zero signs while normalizing NaN. The join key oracle is unchanged. The tied-extrema injection fails all 4 explicit cases. | `f3350aa` |
-| ORC-06 | §7 table | Add the pandas comparison where semantics agree. | P2 recommended | TODO | — | — |
-| ORC-07 | §7 table, §8 | More randomized differential tests. External oracles run mostly on fixed examples. | P2 recommended | PARTIAL | Added `test_grouped_expressions_match_polars`: 11 expression pairs, generated rows, `agg` and `over`. Other areas remain (`a20e240`). Patch 10 adds a generated Polars comparison for every direct window operation. See WIN-02. | `90965ba` |
+| ORC-02 | §7 register, §15.3 | One parametrised test per register row, run on MiniFrame, Polars and DuckDB. | P1 required | DONE | Patch 01 probed broadcast and nested contexts. Patch 02 (`f3350aa`) added Polars extrema and precision tests and verified DuckDB cancellation. Patch 09 (`bc6fd0c`) probed naming, NaN, casts, mixed comparisons and right joins. Patch 10 (`90965ba`) covered literal window broadcasting and rank dtypes. Patch 18 executes all 18 rows against applicable engines with explicit expected results and a design-ID consistency check. | pending |
+| ORC-03 | §7 register, §4 | Add the roughly ten unlisted deviations to the register and correct row 7. | P1 required | DONE | Patch 01 added rows 9–10 (`a20e240`), Patch 02 clarified row 3 and added rows 11–12 (`f3350aa`), Patch 09 corrected rows 6–7 and added rows 13–16 (`bc6fd0c`), and Patch 10 added row 17 (`90965ba`). Patch 18 adds positional access, verifies all known rows against installed and locked versions, and records SQL non-equivalents and the CSV cross-reference. | pending |
+| ORC-04 | §7 register | Optional: keep register rows as data that differential tests import. | P3 optional | PARTIAL | The executable cases are named data and the design-ID list is checked. Differential properties still choose and document their own compatible domains and options. They do not import per-deviation allowance data. | pending |
+| ORC-05 | §7 comparison layer | Make `same` in `test_window.py` compare the sign of zero. Keep `canonical` in `test_join.py` as it is. | P2 recommended | DONE | Patch 02 (`f3350aa`) checked zero signs in window and PP3 results. The tied-extrema injection failed all 4 cases. The shared result token now also serves the grouped comparison and registry. A direct regression rejects either swapped zero sign and verifies unchanged join-key canonicalization. | pending |
+| ORC-06 | §7 table | Add the pandas comparison where semantics agree. | P2 recommended | DONE | `tests/test_dataframe_oracles.py` uses pandas nullable dtypes for generated filtering, stable multikey ordering, duplicate and null removal, and grouped reductions. Ordered inner and left joins use non-null keys and preserve duplicate multiplicities and Int64 extremes. | pending |
+| ORC-07 | §7 table, §8 | More randomized differential tests. External oracles run mostly on fixed examples. | P2 recommended | DONE | Patch 01 (`a20e240`) added generated comparisons for 11 grouped expression pairs in agg and over. Patch 10 (`90965ba`) added generated comparisons for every direct partitioned window. Patch 18 adds generated eager pipelines and group reductions against pandas and Polars, and ordinary cumulative and rolling windows against Polars. | pending |
 | ORC-08 | §8, design 10.2 | Test `sum of a group equals the sum after filtering on the key` for expressions, not only plain columns. See PP-1. | P1 required | DONE | `test_evaluation_contexts_agree`. | `a20e240` |
 
 ### Proposed properties

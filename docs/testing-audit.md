@@ -49,6 +49,14 @@ The 12-step FrameMachine now uses typed predicates, simultaneous column updates,
 - The local `.hypothesis/examples` database is ignored by Git. CI database caching was considered and left out of the workflow. Committed regressions replay on fresh runners and remain available after any cache expiry.
 - The two Arrow deadline flakes reproduced on empty inputs in fresh processes. The first `pa.array` loaded pandas and took 369.97 ms in a standalone measurement. The next took 0.03 ms. A fixture initializes the adapter before the two affected properties run and leaves their per-example deadlines in effect. Explicit empty inputs preserve the observed cases.
 
+### Patch 18 oracle verification
+
+The installed and locked versions were Polars 2.1.0, DuckDB 2.0.0, pandas 3.1.1, and PyArrow 26.0.1 on Python 3.14.10. The 18 named cases in `tests/test_oracle_deviations.py` assert the engines' expected results and exceptions separately. A consistency test checks their IDs against design section 12. In particular, DuckDB widens Int64 sums to HUGEINT, Polars wraps Int64 overflow, and both return infinity on the large sample standard deviation for which MiniFrame returns a finite value. DuckDB SQL has no direct equivalent of MiniFrame's expression naming or a nested Expr in `GroupBy.agg`. The registry uses SQL windows, bind errors, ordered queries and list access where their contracts apply.
+
+The generated eager comparison covers pandas and Polars on nullable filters, stable multikey sorting with independent null placement, duplicate removal, and subset null removal. The grouped comparison uses small integer operands to make ordinary sums exact, with explicitly nullable Int64 keys around 2^53 and both Int64 limits. pandas joins use non-null Int64 keys and nullable payloads with an exact row-order comparison. A separate generated Polars property compares ordinary cumulative sums and rolling sums and minima.
+
+Result comparisons distinguish the two zero signs while treating NaNs by classification. The compatible group comparison keeps its rounding tolerance for finite values. The independent arithmetic and grouped models, key equivalence, and existing external-oracle properties retain their own contracts. Registry probes and differential domains share these conventions, while each differential property still selects its own compatible operations and options.
+
 ## Coverage and source audit
 
 Branch-only coverage is **860/862 (99.77%)**. All 2,260 executable statements ran. The only missing arcs are exits at lines 40 and 55 of dtype.py, where exhaustive matches over the five declared Enum members could fall through for a hypothetical additional member. The audit found no uncovered reachable branches in the eleven named critical modules. No coverage exclusions were added.
