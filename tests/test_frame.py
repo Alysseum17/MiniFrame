@@ -254,7 +254,7 @@ def canonical(value: object) -> object:
     return "NaN" if isinstance(value, float) and isnan(value) else value
 
 
-@settings(derandomize=True, deadline=None)
+@settings(deadline=None)
 @given(
     st.lists(
         st.tuples(

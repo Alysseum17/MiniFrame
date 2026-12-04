@@ -8,7 +8,7 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from miniframe import Boolean, Categorical, ComputeError, DType, Float64, Int64, SchemaError, String
@@ -185,7 +185,6 @@ def test_nan_max_deviates_from_polars() -> None:
     ],
 )
 @given(data=st.data())
-@settings(derandomize=True)
 def test_nullable_numeric_reductions(
     dtype: DType, scalars: st.SearchStrategy, data: st.DataObject
 ) -> None:
@@ -221,7 +220,6 @@ def test_nullable_numeric_reductions(
 
 
 @given(st.lists(st.none() | st.floats() | st.just(float("nan"))))
-@settings(derandomize=True)
 def test_float_distinct_count(values: list[float | None]) -> None:
     ordinary = {v for v in values if v is not None and not isnan(v)}
     expected = len(ordinary) + (None in values) + any(v is not None and isnan(v) for v in values)

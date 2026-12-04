@@ -5,7 +5,7 @@ from struct import pack
 
 import pyarrow as pa
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from miniframe import Boolean, Categorical, ComputeError, DType, Float64, Int64, SchemaError, String
@@ -452,7 +452,6 @@ def assert_arrow_layout(column: Column, values: list[Scalar]) -> None:
 
 
 @pytest.mark.parametrize("dtype", tuple(DType))
-@settings(derandomize=True)
 @given(data=st.data())
 def test_roundtrip_and_transformations_against_list_and_arrow(
     dtype: DType, data: st.DataObject

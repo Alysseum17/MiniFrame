@@ -1,12 +1,13 @@
 from itertools import accumulate
 from math import isfinite
+from typing import cast
 
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
-from strategies import SCALARS, physical_snapshot, scalar_bits, values
+from strategies import SCALARS, boundary_size, physical_snapshot, scalar_bits, values
 
-from miniframe import Boolean, Categorical, DType, Float64, Int64, String
+from miniframe import Boolean, Categorical, CellValue, DType, Float64, Int64, String
 from miniframe.column import Column
 from miniframe.kernels.cast import cast_column
 
@@ -14,12 +15,12 @@ from miniframe.kernels.cast import cast_column
 class ColumnMachine(RuleBasedStateMachine):
     @initialize(
         dtype=st.sampled_from(list(DType)),
-        size=st.sampled_from([0, 1, 7, 8, 9, 16, 17]),
+        size=boundary_size(17),
         data=st.data(),
     )
     def start(self, dtype: DType, size: int, data: st.DataObject) -> None:
         self.dtype = dtype
-        self.model = data.draw(values(dtype, size))
+        self.model: list[CellValue] = data.draw(values(dtype, size))
         self.column = Column(self.model, dtype)
         self.previous: tuple[Column, tuple] | None = None
 
@@ -63,16 +64,20 @@ class ColumnMachine(RuleBasedStateMachine):
             target = String if target is Categorical else Categorical
         elif target is Boolean:
             target = Int64
-        elif target is Int64 and all(float(v) == v for v in present):
+        elif target is Int64 and all(float(v) == v for v in cast(list[int], present)):
             target = Float64
         elif target is Float64 and all(
-            isfinite(v) and v.is_integer() and -(2**63) <= v < 2**63 for v in present
+            isfinite(v) and v.is_integer() and -(2**63) <= v < 2**63
+            for v in cast(list[float], present)
         ):
             target = Int64
         self.column = cast_column(self.column, target)
         if self.dtype is not target and target in (Int64, Float64):
             convert = int if target is Int64 else float
-            self.model = [None if v is None else convert(v) for v in self.model]
+            self.model = [
+                None if v is None else convert(v)
+                for v in cast(list[int | float | None], self.model)
+            ]
         self.dtype = target
 
     @invariant()
@@ -88,7 +93,7 @@ class ColumnMachine(RuleBasedStateMachine):
         mask = sum(1 << i for i, v in enumerate(self.model) if v is not None)
         assert col.validity.to_bytes() == mask.to_bytes((len(col) + 7) // 8, "little")
         if self.dtype is String:
-            chunks = [(v or "").encode() for v in self.model]
+            chunks = [(v or "").encode() for v in cast(list[str | None], self.model)]
             assert col.string_storage().data == b"".join(chunks)
             assert col.string_storage().offsets.tolist() == list(
                 accumulate(map(len, chunks), initial=0)
@@ -96,10 +101,10 @@ class ColumnMachine(RuleBasedStateMachine):
         if self.dtype is Categorical:
             dictionary = col.categorical_storage().dictionary
             assert col.categorical_storage().codes.tolist() == [
-                0 if v is None else dictionary.index(v) for v in self.model
+                0 if v is None else dictionary.index(v) for v in cast(list[str | None], self.model)
             ]
         self.previous = (col, physical_snapshot(col))
 
 
 TestColumnMachine = ColumnMachine.TestCase
-TestColumnMachine.settings = settings(stateful_step_count=12, derandomize=True, deadline=None)
+TestColumnMachine.settings = settings(stateful_step_count=12, deadline=None)

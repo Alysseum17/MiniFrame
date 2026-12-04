@@ -1,8 +1,9 @@
 import operator
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import isnan
+from math import inf, isnan, nan, ulp
 from struct import pack
+from sys import float_info
 
 import polars as pl
 from hypothesis import strategies as st
@@ -10,6 +11,7 @@ from hypothesis import strategies as st
 import miniframe as mf
 from miniframe import Boolean, CellValue, DType, Expr, Float64, Int64, col, lit
 from miniframe.column import Column
+from miniframe.dtype import INT64_MAX, INT64_MIN
 
 TEXT = st.text(max_size=16) | st.sampled_from(["", "é", "猫", 'q,u"o\nte'])
 SCALARS: dict[DType, st.SearchStrategy[CellValue]] = {
@@ -20,6 +22,36 @@ SCALARS: dict[DType, st.SearchStrategy[CellValue]] = {
     mf.String: TEXT,
     mf.Categorical: st.sampled_from(["", "a", "猫"]) | TEXT,
 }
+
+INT_EDGES = (INT64_MIN, INT64_MAX, -(2**53) - 1, 2**53, 2**53 + 1, 2**62, -(2**62))
+FLOAT_EDGES = (
+    -0.0,
+    0.0,
+    nan,
+    -inf,
+    inf,
+    -float_info.max,
+    float_info.max,
+    -float_info.min,
+    float_info.min,
+    -ulp(0.0),
+    ulp(0.0),
+    -1.5,
+    2.5,
+)
+INT_SAMPLES = st.integers(-20, 20) | st.sampled_from(INT_EDGES)
+FLOAT_SAMPLES = st.sampled_from(FLOAT_EDGES) | st.floats(width=64)
+
+
+def boundary_size(maximum: int, *, minimum: int = 0) -> st.SearchStrategy[int]:
+    edges = [n for n in (0, 1, 7, 8, 9, 15, 16, 17) if minimum <= n < maximum]
+    return st.integers(minimum, maximum) | st.sampled_from([*edges, maximum])
+
+
+@st.composite
+def sized_lists[T](draw: st.DrawFn, items: st.SearchStrategy[T], maximum: int) -> list[T]:
+    size = draw(boundary_size(maximum))
+    return draw(st.lists(items, min_size=size, max_size=size))
 
 
 type Row = dict[str, CellValue]
@@ -92,9 +124,11 @@ def values(draw: st.DrawFn, dtype: DType, size: int) -> list[CellValue]:
 
 
 @st.composite
-def frame_inputs(draw: st.DrawFn) -> tuple[int, dict[str, DType], dict[str, list[CellValue]]]:
-    height = draw(st.integers(0, 17))
-    types = draw(st.lists(st.sampled_from(list(DType)), max_size=7))
+def frame_inputs(
+    draw: st.DrawFn, *, min_height: int = 0, min_width: int = 0
+) -> tuple[int, dict[str, DType], dict[str, list[CellValue]]]:
+    height = draw(st.integers(min_height, 17))
+    types = draw(st.lists(st.sampled_from(list(DType)), min_size=min_width, max_size=7))
     schema = {f"{i}_{dtype.value}": dtype for i, dtype in enumerate(types)}
     return height, schema, {n: draw(values(t, height)) for n, t in schema.items()}
 
@@ -115,11 +149,11 @@ def frames() -> st.SearchStrategy[mf.DataFrame]:
 def join_tables(
     draw: st.DrawFn,
 ) -> tuple[list[tuple[float | None, str]], list[tuple[float | None, str]]]:
-    shared = draw(st.sampled_from([0.0, -0.0, float("nan"), float("inf")]))
+    keys = st.sampled_from([None, *FLOAT_EDGES])
 
     def side(label: str) -> list[tuple[float | None, str]]:
-        key = st.sampled_from([(shared, "both"), (shared, label), (None, "both")])
-        return draw(st.lists(key, max_size=12))
+        labels = st.sampled_from(["both", label, "猫"])
+        return draw(sized_lists(st.tuples(keys, labels), 12))
 
     return side("left"), side("right")
 

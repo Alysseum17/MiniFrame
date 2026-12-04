@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterator
 from math import inf, nan
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from miniframe import (
@@ -300,7 +300,6 @@ def test_equals_contract() -> None:
     ],
 )
 @given(data=st.data())
-@settings(derandomize=True)
 def test_nullable_transformations(
     dtype: DType, scalars: st.SearchStrategy, data: st.DataObject
 ) -> None:
@@ -325,7 +324,6 @@ def test_nullable_transformations(
 
 
 @given(st.lists(st.tuples(st.none() | st.integers(-1000, 1000), st.none() | st.floats())))
-@settings(derandomize=True)
 def test_mixed_numeric_series(pairs: list[tuple[int | None, float | None]]) -> None:
     left = Series("x", (x for x, _ in pairs), Int64)
     right = Series("y", (y for _, y in pairs), Float64)

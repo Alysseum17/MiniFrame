@@ -2,7 +2,7 @@ import operator
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError
 from fractions import Fraction
-from math import copysign, inf, isnan, nan
+from math import copysign, inf, isnan, nan, ulp
 from statistics import stdev, variance
 from sys import float_info
 
@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from strategies import FLOAT_SAMPLES, INT_SAMPLES, boundary_size, frame_snapshot, logical_value
 
 from miniframe import (
     Boolean,
@@ -33,7 +34,7 @@ from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.expr import output_name, root_aggregation
 from miniframe.ops import window
 
-METHODS = ("average", "min", "max", "dense", "ordinal")
+METHODS: tuple[window.RankMethod, ...] = ("average", "min", "max", "dense", "ordinal")
 
 
 def order(value: CellValue) -> tuple[bool, CellValue]:
@@ -333,48 +334,60 @@ def test_over_all_reductions() -> None:
     assert df.equals(rebuilt)
 
 
-VALUES = {
-    Int64: st.integers(-20, 20),
-    Float64: st.one_of(
-        st.floats(allow_nan=False, allow_infinity=False),
-        st.sampled_from([nan, inf, -inf, 0.0, -0.0]),
-    ),
+VALUES: dict[DType, st.SearchStrategy[CellValue]] = {
+    Int64: INT_SAMPLES,
+    Float64: FLOAT_SAMPLES,
     Boolean: st.booleans(),
     String: st.sampled_from(["", "Lviv", "猫"]),
     Categorical: st.sampled_from(["b", "a", "猫"]),
 }
 
 
+def window_size(data: st.DataObject, count: int) -> int:
+    mode = data.draw(st.integers(0, 7))
+    if count == 0:
+        return data.draw(st.integers(1, 12))
+    if mode == 0:
+        return count
+    if mode == 1 and count < 18:
+        return data.draw(st.integers(count + 1, min(18, count + 3)))
+    return data.draw(st.integers(1, max(1, count - 1)))
+
+
 @pytest.mark.parametrize("dtype", list(DType))
-@settings(deadline=None, derandomize=True)
-@given(data=st.data(), size=st.integers(1, 12), offset=st.integers(-20, 20))
-def test_properties(dtype: DType, data: st.DataObject, size: int, offset: int) -> None:
-    values = data.draw(st.lists(st.none() | VALUES[dtype], max_size=18))
-    minimum = data.draw(st.integers(0, size))
+@settings(deadline=None)
+@given(data=st.data(), offset=st.integers(-20, 20))
+def test_properties(dtype: DType, data: st.DataObject, offset: int) -> None:
+    count = data.draw(boundary_size(18))
+    samples = data.draw(st.lists(st.none() | VALUES[dtype], min_size=count, max_size=count))
+    size = window_size(data, count)
+    minimum = data.draw(st.integers(0, size) | st.sampled_from([0, 1, size]))
+    check_window_case(dtype, samples, size, minimum, offset, descending=data.draw(st.booleans()))
+
+
+def check_window_case(
+    dtype: DType, values: list[CellValue], size: int, minimum: int, offset: int, *, descending: bool
+) -> None:
     df = DataFrame({"x": values, "id": range(len(values))}, schema={"x": dtype, "id": Int64})
+    before = frame_snapshot(df)
     x = col("x")
     ops = ("min", "max", "sum", "mean") if dtype.is_numeric else ("min", "max")
     for op in ops:
-        check(
-            df,
-            getattr(x, "rolling_" + op)(size, minimum),
-            Float64 if op == "mean" else dtype,
-            [
-                reference(values[max(0, i - size + 1) : i + 1], op, minimum)
-                for i in range(len(values))
-            ],
+        expected_dtype = Float64 if op == "mean" else dtype
+        expected = [
+            reference(values[max(0, i - size + 1) : i + 1], op, minimum) for i in range(len(values))
+        ]
+        if dtype is Float64 and op == "sum":
+            expected = [0.0 if type(value) is int and value == 0 else value for value in expected]
+        check_window_output(
+            df, getattr(x, "rolling_" + op)(size, minimum), expected_dtype, expected
         )
         if op != "mean":
-            check(
-                df,
-                getattr(x, "cum_" + op)(),
-                dtype,
-                [
-                    None if v is None else reference(values[: i + 1], op, 1)
-                    for i, v in enumerate(values)
-                ],
-            )
-    descending = data.draw(st.booleans())
+            prefix = [
+                None if v is None else reference(values[: i + 1], op, 1)
+                for i, v in enumerate(values)
+            ]
+            check_window_output(df, getattr(x, "cum_" + op)(), dtype, prefix)
     for method in METHODS:
         check(
             df,
@@ -401,7 +414,41 @@ def test_properties(dtype: DType, data: st.DataObject, size: int, offset: int) -
         Int64,
         [sum(j for j in indices if order(values[i]) == order(values[j])) for i in indices],
     )
-    same(df["x"].to_list(), values)
+    assert frame_snapshot(df) == before
+    assert list(map(logical_value, df["x"].to_list())) == list(map(logical_value, values))
+
+
+def check_window_output(df: DataFrame, expr: Expr, dtype: DType, expected: list[CellValue]) -> None:
+    if dtype is Int64 and any(
+        type(value) is int and not INT64_MIN <= value <= INT64_MAX for value in expected
+    ):
+        with pytest.raises(ComputeError, match="^Int64 overflow$"):
+            df.select(expr)
+        return
+    result = df.select(expr)
+    assert result.shape == (df.height, 1)
+    assert result.schema == {"x": dtype}
+    assert list(map(logical_value, result["x"].to_list())) == list(map(logical_value, expected))
+
+
+@pytest.mark.parametrize(
+    ("dtype", "samples", "size", "minimum"),
+    [
+        (Int64, [INT64_MAX, INT64_MAX, -INT64_MAX, INT64_MIN, None, 1] * 3, 3, 1),
+        (
+            Float64,
+            [float_info.max, ulp(0.0), -float_info.max, inf, -inf, nan, -0.0, 0.0, None] * 2,
+            3,
+            0,
+        ),
+        (Int64, [INT64_MIN, None, INT64_MAX], 6, 4),
+    ],
+    ids=["maximum-int-sliding", "maximum-float-sliding", "oversized"],
+)
+def test_window_boundary_cases(
+    dtype: DType, samples: list[CellValue], size: int, minimum: int
+) -> None:
+    check_window_case(dtype, samples, size, minimum, 2, descending=True)
 
 
 def test_polars_differential() -> None:

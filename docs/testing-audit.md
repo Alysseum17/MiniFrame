@@ -36,6 +36,19 @@ Linux x86-64, CPython 3.14.10, uv 0.13.8, pytest 9.2.0, Ruff 0.17.6, Hypothesis 
 
 The development, coverage and CI-profile runs had zero skips or xfails. The registered dev, ci and mutation profiles were inspected. Their example counts are 100, 500 and 30. Mutation sets derandomize to true and deadline to None. The existing join property retains its 120-example development budget and inherits the CI and mutation budgets. Benchmarks require explicit selection. The CI workflow uses the CI profile. For a longer standalone MF1 fuzz run use `HYPOTHESIS_PROFILE=ci uv run pytest tests/test_mf_format.py`. The development checks include the exhaustive small-fixture corruption test.
 
+### Patch 17 randomized verification
+
+The generated group, join and window tests now draw bounded sizes first, including bitmap boundaries. Explicit examples reach 40 group-by rows, 30 partition rows, 15 rows per side for the nested-loop join comparison, 12 rows per side for the Polars and DuckDB comparison, and 18 window rows. The numerical domains include integer limits and cancellation, Float64 nonfinite values, signed zeros and subnormals. Group sums and emitted window totals have their own overflow assertions, so the other reductions still run. Rolling sizes usually cause outgoing rows to leave the window. The differential join draws float keys independently for each row.
+
+The 12-step FrameMachine now uses typed predicates, simultaneous column updates, independent multikey sort flags, composite grouping keys and a selection of reducers, plus all four join modes. It exercises and can recover from empty states. The CSV transition restores the ordered schema and logical values under multiple markers and line endings. The MF1 transition retains its corruption checks and also verifies the restored physical storage. Previous-state snapshots are checked after every step.
+
+#### Reproducing generated failures
+
+- `dev` and `ci` randomize 100 and 500 examples respectively. `mutation` is deterministic, uses 30 examples and has no deadline. Both machines inherit the active budget. The three-way join retains 120 dev examples, and the external grouped-expression Polars comparison caps each profile at 40 examples to limit the cost of running the external engine.
+- All profiles enable `print_blob`. To replay a failure, use the printed `@reproduce_failure(version, blob)` locally with the reported Hypothesis version and run the failing test node. Keep the minimized input as an `@example` or a deterministic regression that tests the documented behavior, then remove the temporary blob decorator. Stateful failures can be saved as a focused sequence of the failing operations.
+- The local `.hypothesis/examples` database is ignored by Git. CI database caching was considered and left out of the workflow. Committed regressions replay on fresh runners and remain available after any cache expiry.
+- The two Arrow deadline flakes reproduced on empty inputs in fresh processes. The first `pa.array` loaded pandas and took 369.97 ms in a standalone measurement. The next took 0.03 ms. A fixture initializes the adapter before the two affected properties run and leaves their per-example deadlines in effect. Explicit empty inputs preserve the observed cases.
+
 ## Coverage and source audit
 
 Branch-only coverage is **860/862 (99.77%)**. All 2,260 executable statements ran. The only missing arcs are exits at lines 40 and 55 of dtype.py, where exhaustive matches over the five declared Enum members could fall through for a hypothetical additional member. The audit found no uncovered reachable branches in the eleven named critical modules. No coverage exclusions were added.

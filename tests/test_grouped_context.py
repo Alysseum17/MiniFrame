@@ -780,7 +780,10 @@ def matches_polars(actual: DataFrame, expected: pl.DataFrame) -> None:
 
 
 @pytest.mark.parametrize("pair", [pytest.param(pair, id=name) for name, pair in PAIRS.items()])
-@settings(deadline=None, max_examples=40)
+@settings(
+    deadline=None,
+    max_examples=min(40, settings.get_profile(settings.get_current_profile_name()).max_examples),
+)
 @given(
     rows=st.lists(
         st.tuples(

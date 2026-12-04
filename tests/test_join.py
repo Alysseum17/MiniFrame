@@ -5,8 +5,9 @@ from typing import Any
 import duckdb
 import polars as pl
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from strategies import FLOAT_EDGES, INT_SAMPLES, logical_value, sized_lists
 
 from miniframe import (
     Boolean,
@@ -19,6 +20,7 @@ from miniframe import (
     SchemaError,
     String,
 )
+from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.ops.join import JoinMode, hash_join_pairs, sort_merge_join_pairs
 
 type Value = int | float | str | bool | None
@@ -221,27 +223,45 @@ def test_name_collisions_and_other_type() -> None:
     assert left.join(left, on="k").rows() == [(1, 2, 2)]
 
 
-VALUES = {
-    Int64: st.integers(-2, 2),
-    Float64: st.sampled_from([nan, -inf, -1.0, -0.0, 0.0, 2.0, inf]),
+VALUES: dict[DType, st.SearchStrategy[Value]] = {
+    Int64: INT_SAMPLES,
+    Float64: st.sampled_from(FLOAT_EDGES),
     Boolean: st.booleans(),
     String: st.sampled_from(["", "a", "猫"]),
     Categorical: st.sampled_from(["", "a", "猫"]),
 }
 
 
-@given(st.lists(st.sampled_from(list(DType)), min_size=1, max_size=3), st.data())
+type JoinCase = tuple[list[DType], list[Row], list[Row]]
+
+
+@st.composite
+def join_cases(draw: st.DrawFn) -> JoinCase:
+    types = draw(st.lists(st.sampled_from(list(DType)), min_size=1, max_size=3))
+    row = st.tuples(*(st.none() | VALUES[dtype] for dtype in types))
+    a, b = draw(sized_lists(row, 15)), draw(sized_lists(row, 15))
+    if a and b and draw(st.booleans()) is True:
+        shared = draw(st.sampled_from(a))
+        b[-min(2, len(b)) :] = [shared] * min(2, len(b))
+    return types, a, b
+
+
+@given(case=join_cases())
+@example(
+    case=(
+        [Int64, Float64],
+        [(INT64_MIN, -0.0), (INT64_MAX, nan), (2**53 + 1, inf), (None, 2.0), (1, -inf)] * 3,
+        [(INT64_MIN, 0.0), (INT64_MAX, nan), (2**53 + 1, -inf), (None, 2.0), (1, -inf)] * 3,
+    )
+)
 @settings(
-    derandomize=True,
     deadline=None,
     max_examples=120
     if settings.get_current_profile_name() == "dev"
-    else settings.default.max_examples,
+    else settings.get_profile(settings.get_current_profile_name()).max_examples,
 )
-def test_three_way_equivalence(types: list[DType], data: st.DataObject) -> None:
-    row = st.tuples(*(st.none() | VALUES[dtype] for dtype in types))
-    rows = st.lists(row, max_size=15)
-    a, b = data.draw(rows), data.draw(rows)
+def test_three_way_equivalence(case: JoinCase) -> None:
+    types, a, b = case
     names = [f"k{i}" for i in range(len(types))]
     schema = dict(zip(names, types, strict=True))
 
@@ -258,9 +278,15 @@ def test_three_way_equivalence(types: list[DType], data: st.DataObject) -> None:
         assert sort_merge_join_pairs(left_keys, right_keys, how=how) == expected
         result = left.join(right, on=names, how=how)
         assert list(result.schema.items()) == list((schema | {"l": Int64, "r": Int64}).items())
-        assert list(map(canonical, result.rows())) == [
-            canonical((*(a[i] if i is not None else b[j]), i, j)) for i, j in expected
-        ]
+        rows = []
+        for i, j in expected:
+            if i is None:
+                assert j is not None
+                keys = b[j]
+            else:
+                keys = a[i]
+            rows.append(tuple(map(logical_value, (*keys, i, j))))
+        assert [tuple(map(logical_value, row)) for row in result.rows()] == rows
         check_invariants(result)
         if how == "inner":
             assert result.height == sum(n * cb[k] for k, n in ca.items())

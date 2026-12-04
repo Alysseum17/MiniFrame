@@ -331,7 +331,7 @@ def test_boolean_literal_ordering_returns_boolean_scalar() -> None:
     assert result == Scalar(True, Boolean)
 
 
-@settings(derandomize=True, deadline=None)
+@settings(deadline=None)
 @given(data=st.data(), numeric=st.sampled_from([Int64, Float64]), predicate=st.booleans())
 def test_generated_trees_match_rows_and_polars(
     data: st.DataObject, numeric: DType, predicate: bool
@@ -372,7 +372,6 @@ def test_generated_trees_match_rows_and_polars(
         assert_column(column, Boolean if name == "flag" else numeric, values[name])
 
 
-@settings(derandomize=True)
 @given(xs=st.lists(st.none() | st.integers(-10, 10), max_size=40))
 def test_composed_kernels(xs: list[int | None]) -> None:
     column = Column(xs, Int64)

@@ -31,9 +31,9 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 101 |
+| DONE | 109 |
 | PARTIAL | 17 |
-| Outstanding (TODO and IN PROGRESS) | 62 |
+| Outstanding (TODO and IN PROGRESS) | 54 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
 | Current algorithmic core, local estimate | 3,183 |
@@ -378,7 +378,7 @@ The estimate counts 280 new code lines. `lazy/optimizer.py` grew from 73 to 228 
 
 ### Patch 16 validation
 
-Patch 16 builds on `06c3411`. PP4 and PP6 add 107 pytest items. The properties use the active Hypothesis profile. No production defect surfaced, and the local core estimates remain 3,183 lines and 3,100 under the stricter classification.
+Patch 16 was committed as `1a14537` on top of `06c3411`. PP4 and PP6 add 107 pytest items. The properties use the active Hypothesis profile. No production defect surfaced, and the local core estimates remain 3,183 lines and 3,100 under the stricter classification.
 
 | Command or check | Result |
 |---|---|
@@ -387,6 +387,21 @@ Patch 16 builds on `06c3411`. PP4 and PP6 add 107 pytest items. The properties u
 | `uv run ruff format --check .` | 73 files already formatted |
 | `uv run mypy` with the Patch 15 targets and both new test modules | passed, 42 files |
 | `uv run pytest -q` | 2,767 passed in 136.63 s under the default dev profile |
+| `git diff --check` | passed |
+
+### Patch 17 validation
+
+Patch 17 builds on `1a14537` and adds 11 pytest items plus new explicit examples. Both cold PyArrow deadline failures reproduced on empty inputs before the fixture change. Each passed alone in a fresh process with the fixture and its existing deadline. No production defect surfaced. The core estimate remains 3,183 lines, or 3,100 under the stricter classification.
+
+| Command or check | Result |
+|---|---|
+| Focused generator, window and stateful tests, dev | 21 passed in 15.57 s |
+| Partition and three-way join properties, ci | 2 passed in 9.11 s |
+| Window properties and both state machines, mutation | 7 passed in 2.89 s |
+| Effective profile settings | dev and ci randomize 100 and 500 examples. Mutation is deterministic with 30 examples and no deadline. Both machines inherit the budget and all three profiles enable blobs. |
+| `uv run ruff check .` and `uv run ruff format --check .` | passed, 73 files already formatted |
+| `uv run mypy` with the Patch 16 targets and both stateful modules | passed, 44 files |
+| `uv run pytest -q` | 2,778 passed in 163.04 s under the default dev profile |
 | `git diff --check` | passed |
 
 ## Findings
@@ -503,34 +518,34 @@ Each item needs the same answer in the design document, code, tests and register
 | PP-1 | §8 PP1, §4.A | Evaluation contexts agree: `agg` equals evaluation on the group's rows, `over` equals `agg` mapped back. | P1 required | DONE | `tests/test_grouped_context.py`: `test_evaluation_contexts_agree` (row-local and cross-row) with independent group selection. Cross-row fails on `c74832d`. Passes with dev (100), ci (500) and an ad hoc 2,500-example run. In a 2,000-example sample 92% of cases had several groups, 84% were interleaved, and old whole-frame evaluation differed in 47% of cross-row cases. | `a20e240` |
 | PP-2 | §8 PP2 | Integer sums do not depend on row order in any context, with values near 2^62. | P1 required | DONE | `test_pp2_permutation_invariance` covers Series, select, agg, aggregated over, and full-width rolling. It uses exact Python sums, boundary and cancellation generators, and explicit positive/negative cases. Rolling emits only when all valid observations are present. | `f3350aa` |
 | PP-3 | §8 PP3 | One reduction gives one result in six contexts. | P1 required | DONE | In Patch 02 (`f3350aa`), `test_pp3_reduction_contract` covers 11 operations across 5 dtypes and 4 core contexts, plus only the applicable cumulative and rolling operations. Independent exact sums, fractions, statistics and window slices check values, types and errors under the CI profile. Patch 03 extends the model to expect Boolean extrema in all supported contexts. | `ff7a815` |
-| PP-4 | §8 PP4 | Trees over every row-local operator of design 4.5 agree bit for bit with a row model on special values. The focused PP-1 generator does not replace this. | P1 required | DONE | Every row-local root is parameterized in `tests/test_expression_properties.py`. The independent Python row model checks dtype, scalar broadcasting, Int64 range, binary64 bits including signed zero, NaN classification, Kleene logic, strict casts, nulls and source immutability. | pending |
+| PP-4 | §8 PP4 | Trees over every row-local operator of design 4.5 agree bit for bit with a row model on special values. The focused PP-1 generator does not replace this. | P1 required | DONE | Every row-local root is parameterized in `tests/test_expression_properties.py`. The independent Python row model checks dtype, scalar broadcasting, Int64 range, binary64 bits including signed zero, NaN classification, Kleene logic, strict casts, nulls and source immutability. | `1a14537` |
 | PP-5 | §8 PP5, §7 | Fail every I/O call of `write_mf` in turn, including partial writes and full disk: destination unchanged, no temporary file, retry succeeds. See MF1-01. | P1 required | DONE | Patch 05 (`5df4722`) covered fchmod and os.replace faults. The PP5 matrix now covers every applicable pre-commit stage, plus unlink failure. It checks immediate errors, partial ENOSPC, short returns, preserved bytes and mode or absence, closed descriptors, cleanup and canonical retries. | `d94c561` |
-| PP-6 | §8 PP6, §10 | Every expression, including ill-typed ones, in every context ends in a result or a documented error. See FUZ-01. | P1 required | DONE | `tests/test_expression_fuzz.py` runs successful and unconstrained expressions through select, with_columns, filter, expression sort, agg, aggregate over and partitioned-window over. Both lazy modes must match eager results or the first error's exact class and message. | pending |
+| PP-6 | §8 PP6, §10 | Every expression, including ill-typed ones, in every context ends in a result or a documented error. See FUZ-01. | P1 required | DONE | `tests/test_expression_fuzz.py` runs successful and unconstrained expressions through select, with_columns, filter, expression sort, agg, aggregate over and partitioned-window over. Both lazy modes must match eager results or the first error's exact class and message. | `1a14537` |
 
 ### Generator coverage
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| GEN-01 | §8 generator reach | Widen `tree_cases`: division, unary minus, all comparisons, `~`, `is_null`, `fill_null`, `cast`, aggregates, windows, `over`. Fewer depth-0 trees and empty inputs. See PP-4. | P1 required | DONE | Patch 01 (`a20e240`) added a bounded PP-1 generator for aggregate operands. PP4 now uses typed row trees with all row-local operators and PP6 uses general trees with reductions, cumulative and rolling windows, rank, shift and both forms of over. Internal nodes and nonempty inputs are favored. The total Polars and filter domain retains `tree_cases`. | pending |
-| GEN-02 | §8 | Use extremes where they matter: group-by values, join keys, window values. | P1 required | TODO | — | — |
-| GEN-03 | §8 | Reach declared sizes: the group partition test never exceeded 26 of 40 rows. | P2 recommended | TODO | — | — |
-| GEN-04 | §8 | Draw rolling window sizes from 1 to the column length so that windows slide. | P2 recommended | TODO | — | — |
-| GEN-05 | §8 | `join_tables`: draw a float key per row so that different float keys meet. | P1 required | TODO | — | — |
-| GEN-06 | §8 | State machines: generated arguments for filter, with_columns, sort flags, group by, every join mode. Fewer zero-column and zero-row states. | P2 recommended | TODO | — | — |
+| GEN-01 | §8 generator reach | Widen `tree_cases`: division, unary minus, all comparisons, `~`, `is_null`, `fill_null`, `cast`, aggregates, windows, `over`. Fewer depth-0 trees and empty inputs. See PP-4. | P1 required | DONE | Patch 01 (`a20e240`) added a bounded PP-1 generator for aggregate operands. PP4 now uses typed row trees with all row-local operators and PP6 uses general trees with reductions, cumulative and rolling windows, rank, shift and both forms of over. Internal nodes and nonempty inputs are favored. The total Polars and filter domain retains `tree_cases`. | `1a14537` |
+| GEN-02 | §8 | Use extremes where they matter: group-by values, join keys, window values. | P1 required | DONE | GroupBy exercises exact checked Int64 totals, cancellations, Float64 special and extreme finite values, and independent reductions on original and reversed groups. Join keys and window operands cover numeric extremes. Window properties independently check emitted overflow and other results. | pending |
+| GEN-03 | §8 | Reach declared sizes: the group partition test never exceeded 26 of 40 rows. | P2 recommended | DONE | Size-first strategies draw ordinary and bitmap-boundary sizes. Explicit examples exercise 40 GroupBy rows, 30 Partition rows, both sides of 15-row model joins and 12-row differential joins, and 18-row windows. | pending |
+| GEN-04 | §8 | Draw rolling window sizes from 1 to the column length so that windows slide. | P2 recommended | DONE | Rolling size depends on input length and usually slides. Exact window scans verify emitted values and overflow, including full-width, single-row, oversized and empty cases with valid min_periods. | pending |
+| GEN-05 | §8 | `join_tables`: draw a float key per row so that different float keys meet. | P1 required | DONE | `join_tables` independently draws each row's float and label. A 12-per-side example checks distinct keys, duplicate NaN matches, both zero signs and nulls in the existing ordered Polars and DuckDB comparison. | pending |
+| GEN-06 | §8 | State machines: generated arguments for filter, with_columns, sort flags, group by, every join mode. Fewer zero-column and zero-row states. | P2 recommended | DONE | FrameMachine draws typed predicates, simultaneous projections, independent sort flags, composite groups and diverse reducers, and all four join modes. Bounded nonempty starts, slicing and vstack support recovery from explicit empty states. CSV and MF1 transitions retain the row model and verify persistence. | pending |
 
 ### Hypothesis reproducibility
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| REP-01 | §8 reproducibility | Derandomize only the mutation profile. Twenty properties and both machines are derandomized everywhere. | P1 required | TODO | The new properties follow the active profile and add no override. | — |
-| REP-02 | §8 | Enable `print_blob`. | P2 recommended | TODO | — | — |
-| REP-03 | §8 | Keep every found failure as an `@example`. Consider caching the example database in CI. | P2 recommended | TODO | — | — |
+| REP-01 | §8 reproducibility | Derandomize only the mutation profile. Twenty properties and both machines are derandomized everywhere. | P1 required | DONE | Only mutation is deterministic. Representative dev, ci and mutation runs and settings inspection verify randomized 100/500 budgets, deterministic 30, inherited state machine settings and the targeted external-oracle limits. | pending |
+| REP-02 | §8 | Enable `print_blob`. | P2 recommended | DONE | The three registered profiles and both state machines inherit print_blob=True. Focused checks inspect their effective settings. | pending |
+| REP-03 | §8 | Keep every found failure as an `@example`. Consider caching the example database in CI. | P2 recommended | DONE | Testing documentation describes replaying blobs and preserving minimized inputs as examples or focused tests. The two reproducible Arrow deadline cases are preserved as explicit empty-input examples and timed setup is isolated. CI database caching was considered and the existing workflow retained. | pending |
 
 ### Expression, schema and file fuzzing
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| FUZ-01 | §7, §8, §10, design 10.6 | Random schemas and expressions, including ill-typed ones, raise only documented errors. Implemented by PP-6. | P1 required | DONE | PP6 generates ordered schemas across all logical dtypes, including empty and zero-column frames, and fuzzes ill-typed expressions. Successful frames pass physical invariant checks. Malformed schemas and public argument violations have exact exception checks. Uncontrolled exceptions fail. | pending |
+| FUZ-01 | §7, §8, §10, design 10.6 | Random schemas and expressions, including ill-typed ones, raise only documented errors. Implemented by PP-6. | P1 required | DONE | PP6 generates ordered schemas across all logical dtypes, including empty and zero-column frames, and fuzzes ill-typed expressions. Successful frames pass physical invariant checks. Malformed schemas and public argument violations have exact exception checks. Uncontrolled exceptions fail. | `1a14537` |
 | FUZ-02 | §8 fuzzing | Add the planned MF1 timeout check. | P2 recommended | TODO | — | — |
 | FUZ-03 | §10 | Positional access (`Series[i]`, `slice`) raised the only uncontrolled exceptions in the instructor's 16,000 trees. See API-01, API-02, DEC-11. | P2 recommended | PARTIAL | The targeted positional cases are documented and covered by API-01, API-02 and DEC-11. The full expression fuzz campaign was not rerun. | `bc6fd0c` |
 

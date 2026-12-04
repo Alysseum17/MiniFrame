@@ -5,7 +5,7 @@ from struct import pack
 
 import polars as pl
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from miniframe import Boolean, Categorical, DType, Float64, Int64, ShapeError, String
@@ -127,7 +127,6 @@ def scalar_bits(value: Scalar) -> Scalar | bytes:
     return pack("!d", value) if isinstance(value, float) else value
 
 
-@settings(derandomize=True)
 @given(
     data=st.data(),
     length=st.integers(0, 35),

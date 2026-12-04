@@ -1,20 +1,23 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from decimal import localcontext
 from math import copysign, inf, isclose, isnan, nan, sqrt, ulp
-from statistics import variance
 from sys import float_info
 
 import duckdb
 import polars as pl
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from strategies import FLOAT_SAMPLES, INT_SAMPLES, frame_snapshot, logical_value, sized_lists
+from test_reduction_contract import assert_value as assert_reduction_value
+from test_reduction_contract import model as reduction_model
 
 import miniframe.eval as evaluation
 import miniframe.frame as frame_module
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ColumnNotFoundError,
     ComputeError,
     DataFrame,
@@ -286,70 +289,110 @@ def test_polars_and_duckdb() -> None:
         )
 
 
-type Row = tuple[float | None, bool | None, str | None, int | None]
+type Row = tuple[float | None, bool | None, str | None, int | float | None]
+type PartitionCase = tuple[DType, list[Row], int]
 
 
-def key_of(row: Row, width: int) -> tuple[object, ...]:
+def key_of(row: Sequence[CellValue], width: int) -> tuple[object, ...]:
     return tuple("NaN" if isinstance(x, float) and isnan(x) else x for x in row[:width])
 
 
-@settings(derandomize=True, deadline=None)
-@given(
-    st.lists(
-        st.tuples(
-            st.none() | st.sampled_from([nan, -0.0, 0.0, -2.0, 4.0]),
-            st.none() | st.booleans(),
-            st.none() | st.sampled_from(["", "猫", "a"]),
-            st.none() | st.integers(-100, 100),
-        ),
-        max_size=40,
-    ),
-    st.integers(1, 3),
-)
-def test_partition_properties(rows: list[Row], width: int) -> None:
+@st.composite
+def partition_cases(draw: st.DrawFn) -> PartitionCase:
+    dtype = draw(st.sampled_from((Int64, Float64)))
+    rows = draw(
+        sized_lists(
+            st.tuples(
+                st.none() | st.sampled_from([nan, -0.0, 0.0, -2.0, 4.0, inf, -inf]),
+                st.none() | st.booleans(),
+                st.none() | st.sampled_from(["", "猫", "a"]),
+                st.none() | (INT_SAMPLES if dtype is Int64 else FLOAT_SAMPLES),
+            ),
+            40,
+        )
+    )
+    return dtype, rows, draw(st.integers(1, 3))
+
+
+INT_GROUP_EDGES: list[Row] = [
+    (0.0, False, "a", INT64_MAX),
+    (nan, True, "b", INT64_MIN),
+    (-0.0, False, "a", INT64_MAX),
+    (nan, True, "b", -1),
+    (0.0, False, "a", -INT64_MAX),
+    (nan, True, "b", 1),
+    (None, None, None, 2**53 + 1),
+    (None, None, None, None),
+]
+FLOAT_GROUP_EDGES: list[Row] = [
+    (0.0, False, "a", float_info.max),
+    (nan, True, "b", nan),
+    (-0.0, False, "a", ulp(0.0)),
+    (nan, True, "b", -inf),
+    (0.0, False, "a", -float_info.max),
+    (nan, True, "b", inf),
+    (None, None, None, -0.0),
+    (1.0, True, "c", float_info.min),
+]
+
+
+@settings(deadline=None)
+@given(case=partition_cases())
+@example(case=(Int64, INT_GROUP_EDGES * 5, 3))
+@example(case=(Int64, INT_GROUP_EDGES, 2))
+@example(case=(Float64, FLOAT_GROUP_EDGES, 2))
+def test_partition_properties(case: PartitionCase) -> None:
+    dtype, rows, width = case
     names = ["f", "b", "s", "v"]
-    schema = dict(zip(names, (Float64, Boolean, String, Int64), strict=True))
+    schema = dict(zip(names, (Float64, Boolean, String, dtype), strict=True))
     v = col("v")
+    operations = ("len", "count", "n_unique", "first", "last", "min", "max", "mean", "var")
+    result_types = (Int64, Int64, Int64, dtype, dtype, dtype, dtype, Float64, Float64)
+    key_schema = {name: schema[name] for name in names[:width]}
     summaries = []
     for records in (rows, rows[::-1]):
         data = {name: [r[i] for r in records] for i, name in enumerate(names)}
         df = DataFrame(data, schema=schema)
-        result = df.group_by(*names[:width]).agg(
-            v.len().alias("size"),
-            v.count().alias("count"),
-            v.sum(),
-            v.n_unique().alias("distinct"),
-            v.first().alias("first"),
-            v.last().alias("last"),
-            v.var().alias("var"),
-        )
-        keys = list(dict.fromkeys(key_of(r, width) for r in records))
-        assert result.height == len(keys)
-        assert result["size"].sum() == df.height
+        before = frame_snapshot(df)
+        grouped = df.group_by(*key_schema)
+        result = grouped.agg(*(getattr(v, op)().alias(op) for op in operations))
+        groups: dict[tuple[object, ...], list[Row]] = {}
+        for row in records:
+            groups.setdefault(key_of(row, width), []).append(row)
+
+        assert list(result.schema.items()) == [
+            *key_schema.items(),
+            *zip(operations, result_types, strict=True),
+        ]
+        assert result.shape == (len(groups), width + len(operations))
+        assert result["len"].sum() == df.height
         summary = {}
-        for index, (key, output) in enumerate(zip(keys, result.rows(), strict=True)):
-            assert key_of(output, width) == key
-            values = [r[-1] for r in records if key_of(r, width) == key]
-            valid = [x for x in values if x is not None]
-            assert output[width:-1] == (
-                len(values),
-                len(valid),
-                sum(valid),
-                len(set(values)),
-                values[0],
-                values[-1],
+        inputs: list[list[CellValue]] = []
+        for (token, members), output in zip(groups.items(), result.rows(), strict=True):
+            assert tuple(map(logical_value, output[:width])) == tuple(
+                map(logical_value, members[0][:width])
             )
-            if len(valid) < 2:
-                assert result["var"][index] is None
-            else:
-                assert isclose(result["var"][index], variance(valid), rel_tol=4 * ulp(1.0))
-            summary[key] = output[width : width + 4]
+            values: list[CellValue] = [r[-1] for r in members]
+            inputs.append(values)
+            for op, actual in zip(operations, output[width:], strict=True):
+                assert_reduction_value(actual, reduction_model(values, dtype, op), op)
+            summary[token] = output[width : width + 3]
         summaries.append(summary)
-        assert df.equals(DataFrame(data, schema=schema))
+
+        try:
+            totals = [reduction_model(values, dtype, "sum") for values in inputs]
+        except ComputeError:
+            assert dtype is Int64
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
+                grouped.agg(v.sum())
+        else:
+            sums = grouped.agg(v.sum())
+            assert list(sums.schema.items()) == [*key_schema.items(), ("v", dtype)]
+            assert list(map(logical_value, sums["v"].to_list())) == list(map(logical_value, totals))
+        assert frame_snapshot(df) == before
     assert summaries[0] == summaries[1]
 
 
-@settings(derandomize=True)
 @given(
     st.lists(
         st.tuples(st.booleans(), st.none() | st.sampled_from([INT64_MIN, -1, 0, 1, INT64_MAX])),

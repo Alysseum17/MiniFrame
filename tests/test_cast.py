@@ -4,7 +4,7 @@ from math import copysign, inf, isnan, nan, nextafter
 
 import pyarrow as pa
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from miniframe.bitmap import Bitmap
@@ -171,7 +171,8 @@ def test_bad_cast_arguments() -> None:
 
 
 @given(st.lists(st.integers(INT64_MIN, INT64_MAX) | st.none(), max_size=40))
-def test_int_text_and_exact_float_roundtrip(values: list[int | None]) -> None:
+@example(values=[])
+def test_int_text_and_exact_float_roundtrip(arrow_ready: None, values: list[int | None]) -> None:
     text = Column((None if v is None else str(v) for v in values), String)
     integers = cast_column(text, Int64)
     assert_result(integers, Int64, values)

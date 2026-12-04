@@ -847,7 +847,7 @@ def test_decoder_propagates_stream_read_error() -> None:
 def test_generated_roundtrips_and_corruption(tmp_path: Path) -> None:
     path, second = tmp_path / "mf", tmp_path / "second"
 
-    @settings(derandomize=True, deadline=None)
+    @settings(deadline=None)
     @given(frames(), st.data())
     def exercise(original: mf.DataFrame, choices: st.DataObject) -> None:
         mf.write_mf(original, path)
@@ -886,7 +886,7 @@ def test_generated_mutators() -> None:
     values = bytes(range(64))
     numeric = wire(8, [(b"n", 1, 0, [values])])
 
-    @settings(derandomize=True, deadline=None)
+    @settings(deadline=None)
     @given(st.integers(0, len(GOLDEN) - 1), st.integers(1, 255))
     def exercise(pos: int, delta: int) -> None:
         replacement = bytes([GOLDEN[pos] ^ delta])
@@ -910,7 +910,7 @@ def test_generated_mutators() -> None:
 def test_arbitrary_bytes_and_checksum_valid_payloads(tmp_path: Path) -> None:
     path = tmp_path / "bytes"
 
-    @settings(derandomize=True, deadline=None)
+    @settings(deadline=None)
     @given(st.binary(max_size=256), st.integers(0, 9), st.integers(1, 5), st.booleans(), st.data())
     def exercise(raw: bytes, rows: int, tag: int, nullable: bool, choices: st.DataObject) -> None:
         bitmap_size = (rows + 7) // 8

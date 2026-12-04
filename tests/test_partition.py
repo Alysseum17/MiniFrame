@@ -2,8 +2,9 @@ from itertools import chain
 from math import copysign, isnan, nan
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from strategies import FLOAT_EDGES, sized_lists
 
 from miniframe import Categorical, CellValue, DType, Float64, Int64, ShapeError, String
 from miniframe.column import Column
@@ -69,13 +70,12 @@ def test_broadcast_repeats_each_group_value_at_its_rows() -> None:
 
 @settings(deadline=None)
 @given(
-    st.lists(
-        st.tuples(
-            st.sampled_from([None, nan, -0.0, 0.0, 1.5]), st.sampled_from([None, "", "a", "猫"])
-        ),
-        max_size=30,
+    sized_lists(
+        st.tuples(st.sampled_from([None, *FLOAT_EDGES]), st.sampled_from([None, "", "a", "猫"])),
+        30,
     )
 )
+@example(rows=[(nan, "猫"), (-0.0, ""), (0.0, ""), (None, None), (1.0, None)] * 6)
 def test_partition_invariants(rows: list[tuple[CellValue, ...]]) -> None:
     partition = partition_of(rows, (Float64, String))
     tokens = list(map(key_token, rows))

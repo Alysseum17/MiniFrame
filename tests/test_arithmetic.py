@@ -6,7 +6,7 @@ from math import copysign, inf, isnan, nan
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from miniframe.column import Column
@@ -231,7 +231,10 @@ def test_negation_and_double_negation(data: st.DataObject) -> None:
 
 
 @given(st.lists(st.tuples(st.integers(-10000, 10000) | st.none(), st.integers(1, 10000))))
-def test_finite_arithmetic_against_arrow(rows: list[tuple[int | None, int]]) -> None:
+@example(rows=[])
+def test_finite_arithmetic_against_arrow(
+    arrow_ready: None, rows: list[tuple[int | None, int]]
+) -> None:
     a, b = [x for x, _ in rows], [y for _, y in rows]
     left, right = Column(a, Int64), Column(b, Int64)
     x, y = pa.array(a, type=pa.int64()), pa.array(b, type=pa.int64())
