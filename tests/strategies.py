@@ -1,6 +1,7 @@
 import operator
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import isnan
 from struct import pack
 
 import polars as pl
@@ -34,6 +35,7 @@ class TreeCase:
 
 @st.composite
 def tree_cases(draw: st.DrawFn, dtype: DType, numeric: DType, depth: int) -> TreeCase:
+    """Generate total row-local trees in the shared MiniFrame and Polars domain."""
     pl_type = {Boolean: pl.Boolean, Int64: pl.Int64, Float64: pl.Float64}[dtype]
     if depth == 0 or draw(st.booleans()):
         if draw(st.booleans()):
@@ -139,3 +141,33 @@ def physical_snapshot(column: Column) -> tuple:
 
 def scalar_bits(value: CellValue) -> object:
     return pack("<d", value) if type(value) is float else value
+
+
+def expression_value(dtype: DType) -> st.SearchStrategy[CellValue]:
+    special: list[CellValue]
+    if dtype is Int64:
+        special = [-(2**63), -(2**53) - 1, 2**53, 2**53 + 1, 2**63 - 1]
+    elif dtype is Float64:
+        special = [-0.0, 0.0, float(2**53), float("inf"), float("-inf"), float("nan")]
+    elif dtype is mf.String:
+        special = ["-0", "+12", "1.5", ".5e2", "nan", "1e400", "1e-400", "猫"]
+    else:
+        return SCALARS[dtype]
+    return st.sampled_from(special) | SCALARS[dtype]
+
+
+def expression_height() -> st.SearchStrategy[int]:
+    return st.integers(0, 7).flatmap(lambda n: st.integers(1, 8) if n else st.just(0))
+
+
+def logical_value(value: CellValue) -> object:
+    return "NaN" if type(value) is float and isnan(value) else (type(value), scalar_bits(value))
+
+
+def frame_snapshot(frame: mf.DataFrame) -> tuple:
+    return (
+        frame.shape,
+        tuple(frame.schema.items()),
+        [tuple(map(logical_value, row)) for row in frame.rows()],
+        [physical_snapshot(frame[name]._column) for name in frame.columns],
+    )

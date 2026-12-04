@@ -31,9 +31,9 @@ Overlapping findings point to the item that carries the work ("See ..."). The Co
 | Measure | Value |
 |---|---|
 | Total actionable items | 182 |
-| DONE | 97 |
-| PARTIAL | 18 |
-| Outstanding (TODO and IN PROGRESS) | 65 |
+| DONE | 101 |
+| PARTIAL | 17 |
+| Outstanding (TODO and IN PROGRESS) | 62 |
 | DEFERRED | 0 |
 | NOT APPLICABLE | 2 |
 | Current algorithmic core, local estimate | 3,183 |
@@ -355,7 +355,7 @@ The estimate counts 105 code lines: functions of `lazy/optimizer.py` (73), `with
 
 ### Patch 15 validation
 
-Patch 15 builds on `21b7eef` and adds predicate and projection pushdown. Join validation and naming moved into `join_layout`, which the eager join and the optimizer share, with the same order of checks and messages.
+Patch 15 was committed as `06c3411` on top of `21b7eef` and adds predicate and projection pushdown. Join validation and naming moved into `join_layout`, which the eager join and the optimizer share, with the same order of checks and messages.
 
 | Command or check | Result |
 |---|---|
@@ -375,6 +375,19 @@ Patch 15 builds on `21b7eef` and adds predicate and projection pushdown. Join va
 An independent review found that `total_dtype` accepted a literal-only operation whose folding had failed, so projection pushdown could remove its error and a filter holding it could move. Such operations are now never proven safe. Regressions: `test_unused_failing_scalars_are_not_removed` and `test_failing_scalar_predicates_do_not_move`.
 
 The estimate counts 280 new code lines. `lazy/optimizer.py` grew from 73 to 228 and `lazy/schema.py` has 131, of which 6 are constructors and the entry point. The 21 lines that the join refactoring added to `ops/join.py` are not counted. The stricter figure also excludes 47 lines of adapters and plan rebuilding (`_with_inputs`, `_fold_plan`, `named_outputs`, `column_source`, `Schemas.join_layout`). No mutation, coverage or CI-profile run was made.
+
+### Patch 16 validation
+
+Patch 16 builds on `06c3411`. PP4 and PP6 add 107 pytest items. The properties use the active Hypothesis profile. No production defect surfaced, and the local core estimates remain 3,183 lines and 3,100 under the stricter classification.
+
+| Command or check | Result |
+|---|---|
+| Focused expression, evaluator, kernel, grouped, reduction, partitioned-window, metamorphic and new property tests | 871 passed and 1 failed in 97.94 s. The existing `test_finite_arithmetic_against_arrow` exceeded its Hypothesis deadline on the first call and passed on replay. |
+| `uv run ruff check .` | passed |
+| `uv run ruff format --check .` | 73 files already formatted |
+| `uv run mypy` with the Patch 15 targets and both new test modules | passed, 42 files |
+| `uv run pytest -q` | 2,767 passed in 136.63 s under the default dev profile |
+| `git diff --check` | passed |
 
 ## Findings
 
@@ -490,15 +503,15 @@ Each item needs the same answer in the design document, code, tests and register
 | PP-1 | §8 PP1, §4.A | Evaluation contexts agree: `agg` equals evaluation on the group's rows, `over` equals `agg` mapped back. | P1 required | DONE | `tests/test_grouped_context.py`: `test_evaluation_contexts_agree` (row-local and cross-row) with independent group selection. Cross-row fails on `c74832d`. Passes with dev (100), ci (500) and an ad hoc 2,500-example run. In a 2,000-example sample 92% of cases had several groups, 84% were interleaved, and old whole-frame evaluation differed in 47% of cross-row cases. | `a20e240` |
 | PP-2 | §8 PP2 | Integer sums do not depend on row order in any context, with values near 2^62. | P1 required | DONE | `test_pp2_permutation_invariance` covers Series, select, agg, aggregated over, and full-width rolling. It uses exact Python sums, boundary and cancellation generators, and explicit positive/negative cases. Rolling emits only when all valid observations are present. | `f3350aa` |
 | PP-3 | §8 PP3 | One reduction gives one result in six contexts. | P1 required | DONE | In Patch 02 (`f3350aa`), `test_pp3_reduction_contract` covers 11 operations across 5 dtypes and 4 core contexts, plus only the applicable cumulative and rolling operations. Independent exact sums, fractions, statistics and window slices check values, types and errors under the CI profile. Patch 03 extends the model to expect Boolean extrema in all supported contexts. | `ff7a815` |
-| PP-4 | §8 PP4 | Trees over every row-local operator of design 4.5 agree bit for bit with a row model on special values. The focused PP-1 generator does not replace this. | P1 required | TODO | — | — |
+| PP-4 | §8 PP4 | Trees over every row-local operator of design 4.5 agree bit for bit with a row model on special values. The focused PP-1 generator does not replace this. | P1 required | DONE | Every row-local root is parameterized in `tests/test_expression_properties.py`. The independent Python row model checks dtype, scalar broadcasting, Int64 range, binary64 bits including signed zero, NaN classification, Kleene logic, strict casts, nulls and source immutability. | pending |
 | PP-5 | §8 PP5, §7 | Fail every I/O call of `write_mf` in turn, including partial writes and full disk: destination unchanged, no temporary file, retry succeeds. See MF1-01. | P1 required | DONE | Patch 05 (`5df4722`) covered fchmod and os.replace faults. The PP5 matrix now covers every applicable pre-commit stage, plus unlink failure. It checks immediate errors, partial ENOSPC, short returns, preserved bytes and mode or absence, closed descriptors, cleanup and canonical retries. | `d94c561` |
-| PP-6 | §8 PP6, §10 | Every expression, including ill-typed ones, in every context ends in a result or a documented error. See FUZ-01. | P1 required | TODO | — | — |
+| PP-6 | §8 PP6, §10 | Every expression, including ill-typed ones, in every context ends in a result or a documented error. See FUZ-01. | P1 required | DONE | `tests/test_expression_fuzz.py` runs successful and unconstrained expressions through select, with_columns, filter, expression sort, agg, aggregate over and partitioned-window over. Both lazy modes must match eager results or the first error's exact class and message. | pending |
 
 ### Generator coverage
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| GEN-01 | §8 generator reach | Widen `tree_cases`: division, unary minus, all comparisons, `~`, `is_null`, `fill_null`, `cast`, aggregates, windows, `over`. Fewer depth-0 trees and empty inputs. See PP-4. | P1 required | PARTIAL | A separate bounded generator in the PP-1 tests covers these nodes as aggregate operands. `tree_cases` is unchanged. | `a20e240` |
+| GEN-01 | §8 generator reach | Widen `tree_cases`: division, unary minus, all comparisons, `~`, `is_null`, `fill_null`, `cast`, aggregates, windows, `over`. Fewer depth-0 trees and empty inputs. See PP-4. | P1 required | DONE | Patch 01 (`a20e240`) added a bounded PP-1 generator for aggregate operands. PP4 now uses typed row trees with all row-local operators and PP6 uses general trees with reductions, cumulative and rolling windows, rank, shift and both forms of over. Internal nodes and nonempty inputs are favored. The total Polars and filter domain retains `tree_cases`. | pending |
 | GEN-02 | §8 | Use extremes where they matter: group-by values, join keys, window values. | P1 required | TODO | — | — |
 | GEN-03 | §8 | Reach declared sizes: the group partition test never exceeded 26 of 40 rows. | P2 recommended | TODO | — | — |
 | GEN-04 | §8 | Draw rolling window sizes from 1 to the column length so that windows slide. | P2 recommended | TODO | — | — |
@@ -517,7 +530,7 @@ Each item needs the same answer in the design document, code, tests and register
 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
-| FUZ-01 | §7, §8, §10, design 10.6 | Random schemas and expressions, including ill-typed ones, raise only documented errors. Implemented by PP-6. | P1 required | TODO | — | — |
+| FUZ-01 | §7, §8, §10, design 10.6 | Random schemas and expressions, including ill-typed ones, raise only documented errors. Implemented by PP-6. | P1 required | DONE | PP6 generates ordered schemas across all logical dtypes, including empty and zero-column frames, and fuzzes ill-typed expressions. Successful frames pass physical invariant checks. Malformed schemas and public argument violations have exact exception checks. Uncontrolled exceptions fail. | pending |
 | FUZ-02 | §8 fuzzing | Add the planned MF1 timeout check. | P2 recommended | TODO | — | — |
 | FUZ-03 | §10 | Positional access (`Series[i]`, `slice`) raised the only uncontrolled exceptions in the instructor's 16,000 trees. See API-01, API-02, DEC-11. | P2 recommended | PARTIAL | The targeted positional cases are documented and covered by API-01, API-02 and DEC-11. The full expression fuzz campaign was not rerun. | `bc6fd0c` |
 
@@ -670,13 +683,13 @@ The ten groups of section 11 and appendix D. Patch 01 used targeted mutmut runs 
 | ID | Feedback reference | Action item | Priority | Status | Verification evidence | Commit |
 |---|---|---|---|---|---|---|
 | LZY-01 | §14 extension 1, design 4.8 | LazyFrame, logical plan, `collect` and `explain`. | P1 selected extension | DONE | `miniframe/lazy` holds immutable typed plan nodes, execution through the eager API and `explain`. `tests/test_lazy_frame.py` covers every transformation, deferred and construction errors, argument snapshots, shared branches, genuine laziness, child order and exact explain text. Optimization rules are LZY-02 to LZY-05. | `5f02d51` |
-| LZY-02 | §14, design 8.8 | Predicate pushdown. | P1 selected extension | DONE | `_Optimizer.push_predicates` moves proven-safe filters below Select, WithColumns, the left input of inner and left joins and the right input of inner joins, using the join layout shared with the eager join. `tests/test_lazy_pushdown.py` checks exact plans and rows for 11 movements and 31 barriers. Design 8.8. | pending |
-| LZY-03 | §14, design 8.8 | Projection pushdown. | P1 selected extension | DONE | `_Optimizer.push_projections` propagates required columns and inserts ordered Selects before operations that copy data. Tests check exact plans for 19 pipelines, join pruning with stable suffixes, zero-column frames, 34 failing queries, nine String storage-limit cases and unused scalars that fail to evaluate. Design 8.8. | pending |
+| LZY-02 | §14, design 8.8 | Predicate pushdown. | P1 selected extension | DONE | `_Optimizer.push_predicates` moves proven-safe filters below Select, WithColumns, the left input of inner and left joins and the right input of inner joins, using the join layout shared with the eager join. `tests/test_lazy_pushdown.py` checks exact plans and rows for 11 movements and 31 barriers. Design 8.8. | `06c3411` |
+| LZY-03 | §14, design 8.8 | Projection pushdown. | P1 selected extension | DONE | `_Optimizer.push_projections` propagates required columns and inserts ordered Selects before operations that copy data. Tests check exact plans for 19 pipelines, join pruning with stable suffixes, zero-column frames, 34 failing queries, nine String storage-limit cases and unused scalars that fail to evaluate. Design 8.8. | `06c3411` |
 | LZY-04 | §14, design 8.8 | Merge consecutive filters. | P1 selected extension | DONE | `_rewrite_filter` in `lazy/optimizer.py` merges filters whose predicates are proven unable to fail under a known schema. `tests/test_lazy_optimizer.py` checks merged plans and rows for 18 safe pairs, chains and the Kleene truth table, and that 14 unsafe pairs, unknown schemas and separated filters stay apart. Design 8.8. | `21b7eef` |
 | LZY-05 | §14, design 8.8 | Constant folding. | P1 selected extension | DONE | `fold_constants` evaluates scalar-only nodes through `evaluate_expr` and keeps the resulting dtype. Tests cover 31 folded constants, operands inside context-dependent expressions, every expression-bearing plan node, expressions that must not fold, and failing constants kept for `collect`. Design 8.8. | `21b7eef` |
-| LZY-06 | §14 | Property: optimized, unoptimized and eager results agree on generated plans. | P1 selected extension | DONE | `test_generated_pipelines_match_eager` (`5f02d51`), `test_generated_rewrites_match_eager` (`21b7eef`), `test_generated_projections_match_eager` and `test_generated_join_pushdown_matches_eager` compare eager, unoptimized and optimized results. The last three verify that their rules fired, and repeated optimization must give an equal plan. | pending |
-| LZY-07 | §14 | Each rule tested where it applies and where it must not. | P1 selected extension | DONE | All four rules have positive and negative tests of plan structure in `tests/test_lazy_optimizer.py` (`21b7eef`) and `tests/test_lazy_pushdown.py`, with first-error comparisons and generated properties. | pending |
-| LZY-08 | §14, design 10.8 bug 12 | Sabotage that pushes a predicate to the right side of a left join must be caught. | P1 selected extension | DONE | Moving right-side predicates below a left join was injected into `_join_sources` in an isolated copy. Control: 6 passed. Injected: the same 6 failed. A probe returned (1, None), (2, 20), (3, None) for `score > 10` instead of (2, 20). `test_pushing_into_the_right_of_a_left_join_would_be_wrong` also builds the bad plans explicitly, including `is_null` with a residual filter. `docs/injected-bugs.md` row 12. | pending |
+| LZY-06 | §14 | Property: optimized, unoptimized and eager results agree on generated plans. | P1 selected extension | DONE | `test_generated_pipelines_match_eager` (`5f02d51`), `test_generated_rewrites_match_eager` (`21b7eef`), `test_generated_projections_match_eager` and `test_generated_join_pushdown_matches_eager` compare eager, unoptimized and optimized results. The last three verify that their rules fired, and repeated optimization must give an equal plan. | `06c3411` |
+| LZY-07 | §14 | Each rule tested where it applies and where it must not. | P1 selected extension | DONE | All four rules have positive and negative tests of plan structure in `tests/test_lazy_optimizer.py` (`21b7eef`) and `tests/test_lazy_pushdown.py`, with first-error comparisons and generated properties. | `06c3411` |
+| LZY-08 | §14, design 10.8 bug 12 | Sabotage that pushes a predicate to the right side of a left join must be caught. | P1 selected extension | DONE | Moving right-side predicates below a left join was injected into `_join_sources` in an isolated copy. Control: 6 passed. Injected: the same 6 failed. A probe returned (1, None), (2, 20), (3, None) for `score > 10` instead of (2, 20). `test_pushing_into_the_right_of_a_left_join_would_be_wrong` also builds the bad plans explicitly, including `is_null` with a residual filter. `docs/injected-bugs.md` row 12. | `06c3411` |
 
 ### Alternative extensions not selected
 
