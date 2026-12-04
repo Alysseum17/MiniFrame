@@ -1,12 +1,15 @@
 from array import array
+from collections.abc import Sequence
 from itertools import product
 from math import copysign, inf, isfinite, isnan, nan, nextafter
 
 import pyarrow as pa
 import pytest
+from helpers import number
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from miniframe import CellValue
 from miniframe.bitmap import Bitmap
 from miniframe.column import Column
 from miniframe.dtype import (
@@ -24,8 +27,14 @@ from miniframe.kernels.cast import cast_column
 
 type Scalar = int | float | bool | str | None
 
-samples = {Int64: -2, Float64: -2.0, Boolean: True, String: "-2", Categorical: "-2"}
-conversions = {
+samples: dict[DType, CellValue] = {
+    Int64: -2,
+    Float64: -2.0,
+    Boolean: True,
+    String: "-2",
+    Categorical: "-2",
+}
+conversions: dict[tuple[DType, DType], CellValue] = {
     (Boolean, Int64): 1,
     (Int64, Float64): -2.0,
     (Float64, Int64): -2,
@@ -49,22 +58,23 @@ def buffers(column: Column) -> tuple[bytearray | array, ...]:
     return validity, column.categorical_storage().codes
 
 
-def assert_result(column: Column, dtype: DType, expected: list[Scalar]) -> None:
+def assert_result(column: Column, dtype: DType, expected: Sequence[Scalar]) -> None:
     assert column.dtype is dtype
     assert column.null_count == expected.count(None)
     assert len(column) == len(expected)
     for actual, value in zip(column.to_list(), expected, strict=True):
         if isinstance(value, float) and isnan(value):
-            assert isnan(actual)
+            assert isnan(number(actual))
         else:
             assert actual == value
             if isinstance(value, float) and value == 0.0:
-                assert copysign(1.0, actual) == copysign(1.0, value)
+                assert copysign(1.0, number(actual)) == copysign(1.0, number(value))
 
 
 @pytest.mark.parametrize(("source", "target"), list(product(DType, repeat=2)))
 def test_conversion_matrix_and_ownership(source: DType, target: DType) -> None:
-    for values in ([], [None], [None, samples[source]]):
+    cases: list[list[CellValue]] = [[], [None], [None, samples[source]]]
+    for values in cases:
         column = Column(values, source)
         storage = buffers(column)
         before = tuple(bytes(buf) for buf in storage)
@@ -183,9 +193,9 @@ def test_text_dictionary_order_and_utf8() -> None:
 
 def test_bad_cast_arguments() -> None:
     with pytest.raises(SchemaError, match="^Unsupported column dtype: 'Float64'$"):
-        cast_column(Column([], Int64), "Float64")
+        cast_column(Column([], Int64), "Float64")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="^expected a Column$"):
-        cast_column(None, Int64)
+        cast_column(None, Int64)  # type: ignore[arg-type]
 
 
 @given(st.lists(st.integers(INT64_MIN, INT64_MAX) | st.none(), max_size=40))

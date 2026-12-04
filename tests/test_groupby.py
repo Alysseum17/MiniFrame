@@ -6,7 +6,7 @@ from sys import float_info
 import duckdb
 import polars as pl
 import pytest
-from helpers import assert_fails, assert_frame_consistent
+from helpers import assert_fails, assert_frame_consistent, number
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from strategies import FLOAT_SAMPLES, INT_SAMPLES, frame_snapshot, logical_value, sized_lists
@@ -118,7 +118,7 @@ def test_composite_keys_and_representatives() -> None:
         schema={"c": Categorical},
     )
     assert result.equals(expected)
-    assert copysign(1, result["f"][2]) == -1
+    assert copysign(1, number(result["f"][2])) == -1
     assert df.group_by("f", "c").agg().equals(expected.drop("n"))
     assert df.group_by(lit(True)).agg(col("f").n_unique()).rows() == [(True, 3)]
 
@@ -303,12 +303,12 @@ def test_precision_and_nonfinite_values() -> None:
     assert result["var"].to_list()[:3] == [0.0, inf, None]
     assert result["std"][2] is None
     for i in (3, 4, 7):
-        assert isnan(result["var"][i]) and isnan(result["std"][i])
+        assert isnan(number(result["var"][i])) and isnan(number(result["std"][i]))
     for i in (2, 3, 4):
-        assert isnan(result["v"][i]) and isnan(result["avg"][i])
-    assert result["lo"][4] == 2.0 and isnan(result["hi"][4])
+        assert isnan(number(result["v"][i])) and isnan(number(result["avg"][i]))
+    assert result["lo"][4] == 2.0 and isnan(number(result["hi"][4]))
     assert result["var"][5] == inf
-    assert isclose(result["std"][5], sqrt(2) * 1e200, rel_tol=4 * ulp(1.0))
+    assert isclose(number(result["std"][5]), sqrt(2) * 1e200, rel_tol=4 * ulp(1.0))
     assert result["var"][6] == 0.0625 and result["std"][6] == 0.25
     assert result["v"][7] == result["avg"][7] == inf
 
@@ -322,7 +322,10 @@ def test_many_interleaved_groups() -> None:
 
 
 def test_polars_and_duckdb() -> None:
-    data = {"k": ["b", None, "a", "b", None, "a"], "v": [2, 4, None, 6, 4, None]}
+    data: dict[str, list[CellValue]] = {
+        "k": ["b", None, "a", "b", None, "a"],
+        "v": [2, 4, None, 6, 4, None],
+    }
     v = col("v")
     actual = (
         DataFrame(data)

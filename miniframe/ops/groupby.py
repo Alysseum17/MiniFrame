@@ -7,7 +7,7 @@ from typing import Self
 from ..column import Column
 from ..dtype import CellValue
 from ..errors import ShapeError
-from ..kernels.aggregate import _AggregateOp, _distinct_key, reduction_spec
+from ..kernels.aggregate import AggregateOp, _distinct_key, reduction_spec
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +71,7 @@ class Partition:
 
 
 def reduce_groups(
-    operands: Mapping[str, tuple[_AggregateOp, Column]], partition: Partition
+    operands: Mapping[str, tuple[AggregateOp, Column]], partition: Partition
 ) -> dict[str, Column]:
     """Feed each group's operand rows to a fresh accumulator, one output row per group."""
     specs = {name: reduction_spec(op, column.dtype) for name, (op, column) in operands.items()}

@@ -126,7 +126,7 @@ def test_sort_comparison_growth(monkeypatch: pytest.MonkeyPatch) -> None:
     compare = sort._compare_rows
     calls = 0
 
-    def counted(keys: list[sort._Key], left: int, right: int) -> int:
+    def counted(keys: list[sort._SortKey], left: int, right: int) -> int:
         nonlocal calls
         calls += 1
         return compare(keys, left, right)
@@ -161,17 +161,17 @@ def extrema_input(pattern: str, size: int) -> list[CellValue]:
 def test_rolling_extrema_comparison_growth(
     monkeypatch: pytest.MonkeyPatch, pattern: str, op: Literal["min", "max"]
 ) -> None:
-    original = aggregate._Extreme.dominates
+    original = aggregate.Extreme.dominates
     comparisons = 0
 
     def counted(
-        state: aggregate._Extreme, value: int | float | str, previous: int | float | str
+        state: aggregate.Extreme, value: int | float | str, previous: int | float | str
     ) -> bool:
         nonlocal comparisons
         comparisons += 1
         return original(state, value, previous)
 
-    monkeypatch.setattr(aggregate._Extreme, "dominates", counted)
+    monkeypatch.setattr(aggregate.Extreme, "dominates", counted)
     measurements = []
     for n in (384, 768):
         width = n // 4

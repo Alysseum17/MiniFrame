@@ -16,11 +16,11 @@ from ..expr import (
     Scalar,
     _Binary,
     _Cast,
-    _children,
     _ColumnRef,
     _Fill,
     _Literal,
     _Unary,
+    child_expressions,
     output_name,
     referenced_columns,
     with_children,
@@ -74,7 +74,7 @@ def fold_constants(expr: Expr) -> Expr:
 
     Operands are folded first, so each constant node is evaluated once, on literal operands.
     """
-    children = tuple(map(fold_constants, _children(expr)))
+    children = tuple(map(fold_constants, child_expressions(expr)))
     return _fold_node(with_children(expr, children))
 
 
@@ -114,7 +114,9 @@ def _rename_references(expr: Expr, sources: Mapping[str, str]) -> Expr:
     if isinstance(expr, _ColumnRef):
         source = sources[expr.name]
         return expr if source == expr.name else _ColumnRef(source)
-    return with_children(expr, tuple(_rename_references(x, sources) for x in _children(expr)))
+    return with_children(
+        expr, tuple(_rename_references(x, sources) for x in child_expressions(expr))
+    )
 
 
 def _dependencies(items: Iterable[str | Expr]) -> _Names:

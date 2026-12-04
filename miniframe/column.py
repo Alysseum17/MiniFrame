@@ -6,8 +6,17 @@ from math import copysign
 from sys import byteorder
 from typing import Literal, Self, cast, overload
 
-from .bitmap import Bitmap
-from .dtype import Boolean, Categorical, CellValue, DType, Float64, Int64, String
+from .bitmap import Bitmap, packed_size
+from .dtype import (
+    INDEX_TYPECODE,
+    Boolean,
+    Categorical,
+    CellValue,
+    DType,
+    Float64,
+    Int64,
+    String,
+)
 from .errors import ComputeError, SchemaError
 
 _INT32_MAX = 2**31 - 1
@@ -27,19 +36,27 @@ def _require_invariant(condition: bool, message: str) -> None:
 
 if byteorder != "little":
     raise RuntimeError("MiniFrame requires little-endian byte order")
-for _code, _size in (("i", 4), ("q", 8), ("d", 8)):
+for _code, _size in ((INDEX_TYPECODE, 4), ("q", 8), ("d", 8)):
     if array(_code).itemsize != _size:
         raise RuntimeError(f"MiniFrame requires {_size * 8}-bit array({_code!r}) elements")
 
 
 @dataclass(slots=True)
 class _StringStorage:
+    """UTF-8 bytes of every row, delimited by signed 32-bit byte offsets.
+
+    A column of n rows has n + 1 offsets. The first offset is 0, offsets never
+    decrease, and the last equals len(data). Row i occupies
+    data[offsets[i]:offsets[i + 1]], which is empty for a null row and valid
+    UTF-8 for a valid row.
+    """
+
     offsets: array[int]
     data: bytearray
 
     @classmethod
     def from_chunks(cls, chunks: Iterable[bytes | memoryview]) -> Self:
-        offsets = array("i", [0])
+        offsets = array(INDEX_TYPECODE, [0])
         data = bytearray()
         for chunk in chunks:
             end = len(data) + len(chunk)
@@ -49,11 +66,14 @@ class _StringStorage:
             data.extend(chunk)
         return cls(offsets, data)
 
-    def slice(self, offset: int, length: int) -> Self:
-        start = self.offsets[offset]
-        stop = offset + length
-        offsets = array("i", (self.offsets[i] - start for i in range(offset, stop + 1)))
-        return type(self)(offsets, self.data[start : self.offsets[stop]])
+    def slice(self, row_offset: int, row_count: int) -> Self:
+        start_byte = self.offsets[row_offset]
+        stop_row = row_offset + row_count
+        end_byte = self.offsets[stop_row]
+        offsets = array(
+            INDEX_TYPECODE, (self.offsets[i] - start_byte for i in range(row_offset, stop_row + 1))
+        )
+        return type(self)(offsets, self.data[start_byte:end_byte])
 
     def check_invariants(self, validity: Bitmap) -> None:
         _require_invariant(len(self.offsets) == len(validity) + 1, "incorrect string offset count")
@@ -84,13 +104,19 @@ def _utf8_chunks(values: Iterable[str | None]) -> Iterator[bytes]:
 
 @dataclass(slots=True)
 class _CategoricalStorage:
+    """One signed 32-bit code per row into a dictionary of distinct strings.
+
+    Codes of valid rows index the dictionary, and null rows hold code 0.
+    Entries appear in order of first occurrence when built from values.
+    """
+
     codes: array[int]
     dictionary: tuple[str, ...]
 
     @classmethod
     def from_strings(cls, values: Iterable[str | None]) -> Self:
         lookup: dict[str, int] = {}
-        codes = array("i")
+        codes = array(INDEX_TYPECODE)
         for value in values:
             code = 0 if value is None else lookup.setdefault(value, len(lookup))
             if code > _INT32_MAX:
@@ -138,9 +164,40 @@ def _check_bitmap(bitmap: object, length: int) -> None:
         raise InvariantViolation("expected a Bitmap")
     _require_invariant(len(bitmap) == length, "bitmap length differs from column length")
     packed = bitmap.to_bytes()
-    _require_invariant(len(packed) == (length + 7) // 8, "incorrect bitmap byte count")
+    _require_invariant(len(packed) == packed_size(length), "incorrect bitmap byte count")
     used = length % 8
     _require_invariant(used == 0 or packed[-1] >> used == 0, "nonzero bitmap padding")
+
+
+def _build_storage(values: Iterable[object], dtype: DType) -> tuple[_Storage, Bitmap]:
+    valid = bytearray()
+
+    def checked_values() -> Iterator[CellValue]:
+        for position, value in enumerate(values):
+            if not dtype.accepts(value):
+                if dtype is Int64 and type(value) is int:
+                    raise ComputeError(f"Int64 overflow at position {position}")
+                raise SchemaError(
+                    f"{dtype.value} cannot store {type(value).__name__} at position {position}"
+                )
+            valid.append(value is not None)
+            yield cast(CellValue, value)
+
+    scalars = checked_values()
+    storage: _Storage
+    if dtype is String:
+        storage = _StringStorage.from_chunks(_utf8_chunks(cast(Iterable[str | None], scalars)))
+    elif dtype is Categorical:
+        storage = _CategoricalStorage.from_strings(cast(Iterable[str | None], scalars))
+    elif dtype is Boolean:
+        storage = Bitmap.from_bools(value is True for value in scalars)
+    elif dtype is Int64:
+        storage = array("q", (v or 0 for v in cast(Iterable[int | None], scalars)))
+    else:
+        storage = array(
+            "d", (0.0 if v is None else v for v in cast(Iterable[float | None], scalars))
+        )
+    return storage, Bitmap.from_bools(map(bool, valid))
 
 
 class Column:
@@ -152,34 +209,7 @@ class Column:
         if not isinstance(dtype, DType):
             raise SchemaError(f"Unsupported column dtype: {dtype!r}")
 
-        valid = bytearray()
-
-        def checked_values() -> Iterator[CellValue]:
-            for position, value in enumerate(values):
-                if not dtype.accepts(value):
-                    if dtype is Int64 and type(value) is int:
-                        raise ComputeError(f"Int64 overflow at position {position}")
-                    raise SchemaError(
-                        f"{dtype.value} cannot store {type(value).__name__} at position {position}"
-                    )
-                valid.append(value is not None)
-                yield cast(CellValue, value)
-
-        scalars = checked_values()
-        storage: _Storage
-        if dtype is String:
-            storage = _StringStorage.from_chunks(_utf8_chunks(cast(Iterable[str | None], scalars)))
-        elif dtype is Categorical:
-            storage = _CategoricalStorage.from_strings(cast(Iterable[str | None], scalars))
-        elif dtype is Boolean:
-            storage = Bitmap.from_bools(value is True for value in scalars)
-        elif dtype is Int64:
-            storage = array("q", (v or 0 for v in cast(Iterable[int | None], scalars)))
-        else:
-            storage = array(
-                "d", (0.0 if v is None else v for v in cast(Iterable[float | None], scalars))
-            )
-        self._init_storage(dtype, storage, Bitmap.from_bools(map(bool, valid)))
+        self._init_storage(dtype, *_build_storage(values, dtype))
 
     def _init_storage(
         self, dtype: DType, values: _Storage, validity: Bitmap, *, verify: bool = False
@@ -255,14 +285,14 @@ class Column:
     def string_storage(self) -> _StringStorage:
         if self.dtype is not String or not isinstance(self._values, _StringStorage):
             raise InvariantViolation("expected string storage")
-        _checked_array(self._values.offsets, "i")
+        _checked_array(self._values.offsets, INDEX_TYPECODE)
         _require_invariant(isinstance(self._values.data, bytearray), "expected a UTF-8 bytearray")
         return self._values
 
     def categorical_storage(self) -> _CategoricalStorage:
         if self.dtype is not Categorical or not isinstance(self._values, _CategoricalStorage):
             raise InvariantViolation("expected categorical storage")
-        _checked_array(self._values.codes, "i")
+        _checked_array(self._values.codes, INDEX_TYPECODE)
         _require_invariant(type(self._values.dictionary) is tuple, "expected a dictionary tuple")
         return self._values
 
@@ -400,7 +430,7 @@ class Column:
             )
         else:
             categories = self.categorical_storage()
-            codes = array("i", (categories.codes[i] for i in positions))
+            codes = array(INDEX_TYPECODE, (categories.codes[i] for i in positions))
             selected = _CategoricalStorage(codes, categories.dictionary)
         return self.with_storage(selected, Bitmap.from_bools(map(bool, valid)))
 

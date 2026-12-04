@@ -26,7 +26,8 @@ from miniframe.kernels.compare import eq, ge, gt, le, lt, ne
 type Scalar = int | float | bool | str | None
 type Operand = Column | Scalar
 type Kernel = Callable[[Operand, Operand], Column]
-type Predicate = Callable[[Scalar, Scalar], bool]
+type Present = int | float | bool | str
+type Predicate = Callable[[Present, Present], bool]
 
 comparisons = (
     (eq, operator.eq),
@@ -55,7 +56,7 @@ def oracle(op: Predicate, a: Scalar, b: Scalar) -> bool | None:
 
 @pytest.mark.parametrize(("left_type", "right_type"), compatible)
 def test_logical_values_and_scalar_broadcast(left_type: DType, right_type: DType) -> None:
-    samples = {
+    samples: dict[DType, list[Scalar]] = {
         Int64: [2, 1],
         Float64: [2.0, 1.0],
         Boolean: [True, False],
@@ -64,7 +65,8 @@ def test_logical_values_and_scalar_broadcast(left_type: DType, right_type: DType
     }
     x, y = samples[left_type]
     u, v = samples[right_type]
-    a, b = [x, y, y, None, x, None], [v, u, v, u, None, None]
+    a: list[Scalar] = [x, y, y, None, x, None]
+    b: list[Scalar] = [v, u, v, u, None, None]
     left, right = Column(a, left_type), Column(b, right_type)
     for kernel, op in comparisons:
         assert_result(kernel(left, right), [oracle(op, x, y) for x, y in zip(a, b, strict=True)])
@@ -104,7 +106,9 @@ def test_packed_storage_ownership(size: int) -> None:
     before = [bitmap.to_bytes() for bitmap in sources]
     for other in (column, True, None):
         result = eq(column, other)
-        expected = [oracle(operator.eq, v, v if other is column else other) for v in values]
+        expected = [
+            oracle(operator.eq, v, v if isinstance(other, Column) else other) for v in values
+        ]
         assert_result(result, expected)
         assert result.boolean_storage()._data is not result.validity._data
         for bitmap in (result.boolean_storage(), result.validity):
@@ -134,9 +138,9 @@ def test_null_scalar_and_validation(kernel: Kernel) -> None:
     with pytest.raises(ShapeError, match="^bitmap lengths differ: 1 and 2$"):
         kernel(Column([1], Int64), Column([1, 2], Int64))
     with pytest.raises(TypeError, match="^unsupported comparison operand: object$"):
-        kernel(empty, object())
+        kernel(empty, object())  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="^unsupported comparison operand: object$"):
-        kernel(object(), empty)
+        kernel(object(), empty)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="^at least one operand must be a Column$"):
         kernel(1, 2)
 
@@ -144,7 +148,7 @@ def test_null_scalar_and_validation(kernel: Kernel) -> None:
 @given(data=st.data())
 def test_comparisons_against_scalar_reference(data: st.DataObject) -> None:
     a, b = data.draw(st.sampled_from(compatible))
-    strategies = {
+    strategies: dict[DType, st.SearchStrategy[Scalar]] = {
         Int64: st.integers(INT64_MIN, INT64_MAX),
         Float64: st.floats(),
         String: st.text(),

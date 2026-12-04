@@ -5,30 +5,30 @@ from .column import Column
 from .dtype import Boolean, CellValue, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
 from .eval import broadcast_scalar, evaluate_expr, evaluate_grouped
-from .expr import Expr, Scalar, _Aggregate, _name, col, output_name, root_aggregation
-from .kernels.aggregate import _distinct_indices
+from .expr import Expr, Scalar, _Aggregate, check_name, col, output_name, root_aggregation
+from .kernels.aggregate import distinct_indices
 from .ops.groupby import Partition
 from .ops.join import JoinMode, KeyNames, join_columns
 from .ops.sort import argsort
-from .series import Series, _build_column
+from .series import PREVIEW_ROWS, Series, build_column
 
 if TYPE_CHECKING:
     from .lazy import LazyFrame
 
 
-def _sequence(value: object) -> None:
+def check_sequence(value: object) -> None:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         raise TypeError("expected a sequence")
 
 
-def _check_slice_length(n: int) -> None:
+def check_slice_length(n: int) -> None:
     if type(n) is not int:
         raise TypeError("n must be an int")
     if n < 0:
         raise ValueError("n must be nonnegative")
 
 
-def _check_grouping_keys(keys: tuple[str | Expr, ...]) -> None:
+def check_grouping_keys(keys: tuple[str | Expr, ...]) -> None:
     if not keys:
         raise ValueError("at least one grouping key is required")
     if any(not isinstance(key, (str, Expr)) for key in keys):
@@ -62,7 +62,7 @@ class DataFrame:
         if not isinstance(schema, Mapping):
             raise SchemaError("schema must be a mapping")
         for name, dtype in schema.items():
-            _name(name)
+            check_name(name)
             if not isinstance(dtype, DType):
                 raise SchemaError(f"invalid dtype for {name!r}")
             if data and name not in data:
@@ -71,8 +71,8 @@ class DataFrame:
             data = dict.fromkeys(schema, ())
         columns = {}
         for name, values in data.items():
-            _name(name)
-            columns[name] = _build_column(values, schema.get(name))
+            check_name(name)
+            columns[name] = build_column(values, schema.get(name))
         self._set_columns(columns)
 
     def _set_columns(self, columns: dict[str, Column]) -> None:
@@ -92,12 +92,12 @@ class DataFrame:
 
     @classmethod
     def from_series(cls, series: Sequence[Series]) -> Self:
-        _sequence(series)
+        check_sequence(series)
         columns = {}
         for item in series:
             if not isinstance(item, Series):
                 raise TypeError("expected a Series")
-            name = _name(item.name)
+            name = check_name(item.name)
             if name in columns:
                 raise SchemaError(f"duplicate column name: {name!r}")
             columns[name] = item._column
@@ -125,8 +125,21 @@ class DataFrame:
     def schema(self) -> dict[str, DType]:
         return {name: column.dtype for name, column in self._columns.items()}
 
+    def __repr__(self) -> str:
+        """Debugging aid showing shape, schema and at most ten leading rows."""
+        schema = ", ".join(
+            f"{name!r}: {column.dtype.value}" for name, column in self._columns.items()
+        )
+        lines = [f"DataFrame(shape=({self._height}, {self.width}), schema={{{schema}}})"]
+        shown = min(self._height, PREVIEW_ROWS)
+        for i in range(shown):
+            lines.append(f"  {tuple(column.get(i) for column in self._columns.values())!r}")
+        if self._height > shown:
+            lines.append(f"  ... {self._height - shown} more rows")
+        return "\n".join(lines)
+
     def _lookup(self, name: str) -> Column:
-        _name(name)
+        check_name(name)
         try:
             return self._columns[name]
         except KeyError:
@@ -214,7 +227,7 @@ class DataFrame:
     ) -> Self:
         """Stably sort whole rows by named or computed lexicographic keys."""
         keys = (by,) if isinstance(by, (str, Expr)) else by
-        _sequence(keys)
+        check_sequence(keys)
         columns = [
             self._lookup(key) if isinstance(key, str) else self._evaluate(key) for key in keys
         ]
@@ -236,14 +249,14 @@ class DataFrame:
             raise TypeError("rename requires a mapping")
         for source, destination in mapping.items():
             self._lookup(source)
-            _name(destination)
+            check_name(destination)
         columns = {mapping.get(name, name): column for name, column in self._columns.items()}
         if len(columns) != self.width:
             raise SchemaError("renaming produces duplicate column names")
         return self._from_columns(columns, self.height)
 
     def _slice_end(self, n: int, *, tail: bool) -> Self:
-        _check_slice_length(n)
+        check_slice_length(n)
         length = min(n, self.height)
         offset = self.height - length if tail else 0
         columns = {name: column.slice(offset, length) for name, column in self._columns.items()}
@@ -258,12 +271,12 @@ class DataFrame:
     def _subset(self, subset: Sequence[str] | None) -> tuple[Column, ...]:
         if subset is None:
             return tuple(self._columns.values())
-        _sequence(subset)
+        check_sequence(subset)
         return tuple(self._lookup(name) for name in subset)
 
     def unique(self, subset: Sequence[str] | None = None) -> Self:
         """Keep each key's first row. An empty subset makes all rows tie."""
-        return self._take(_distinct_indices(self._subset(subset), self.height))
+        return self._take(distinct_indices(self._subset(subset), self.height))
 
     def drop_nulls(self, subset: Sequence[str] | None = None) -> Self:
         checks = [column for column in self._subset(subset) if column.null_count]
@@ -321,7 +334,7 @@ class GroupBy:
     __slots__ = ("_frame", "_keys")
 
     def __init__(self, frame: DataFrame, keys: tuple[str | Expr, ...]) -> None:
-        _check_grouping_keys(keys)
+        check_grouping_keys(keys)
         self._frame = frame
         self._keys = keys
 

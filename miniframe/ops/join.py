@@ -3,7 +3,7 @@
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from math import isnan
 from operator import lt
-from typing import Literal, NamedTuple, cast
+from typing import Final, Literal, NamedTuple, cast, get_args
 
 from ..column import Column
 from ..dtype import DType
@@ -12,6 +12,8 @@ from ..kernels.aggregate import _distinct_key
 from .sort import argsort
 
 type JoinMode = Literal["inner", "left", "right", "full"]
+
+_JOIN_MODES: Final = get_args(JoinMode.__value__)
 type KeyNames = str | Sequence[str]
 type _Pair = tuple[int | None, int | None]
 
@@ -176,7 +178,7 @@ def join_layout(
     suffix: str,
 ) -> JoinLayout:
     """Validate a join and name its outputs from the input schemas alone."""
-    if how not in ("inner", "left", "right", "full"):
+    if how not in _JOIN_MODES:
         raise ValueError(f"unsupported join mode: {how!r}")
     if type(suffix) is not str:
         raise TypeError("suffix must be a string")
@@ -195,7 +197,7 @@ def join_layout(
     return JoinLayout(left_names, right_names, _right_payload(left, right, right_names, suffix))
 
 
-def _gather(column: Column, indices: list[int | None]) -> Column:
+def gather(column: Column, indices: list[int | None]) -> Column:
     if None not in indices:
         return column.take(cast(list[int], indices))
     return Column((None if i is None else column.get(i) for i in indices), column.dtype)
@@ -217,9 +219,9 @@ def _materialize(
             values = (column.get(i) if i is not None else other.get(cast(int, j)) for i, j in pairs)
             result[name] = Column(values, column.dtype)
         else:
-            result[name] = _gather(column, left_rows)
+            result[name] = gather(column, left_rows)
     for name, column in right_payload.items():
-        result[name] = _gather(column, right_rows)
+        result[name] = gather(column, right_rows)
     return result
 
 

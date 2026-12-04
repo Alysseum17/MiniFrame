@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from decimal import ROUND_UP, FloatOperation, localcontext
 from fractions import Fraction
 from functools import partial
@@ -8,6 +8,7 @@ from statistics import stdev, variance
 from sys import float_info
 
 import pytest
+from helpers import number
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -26,7 +27,7 @@ from miniframe import (
     col,
 )
 from miniframe.dtype import INT64_MAX, INT64_MIN
-from miniframe.kernels.aggregate import reduction_spec
+from miniframe.kernels.aggregate import AggregateOp, reduction_spec
 
 X = col("x")
 BOUNDARY_INTS = [
@@ -63,7 +64,7 @@ FLOATS = (
     )
     | st.floats()
 )
-CELLS = {
+CELLS: dict[DType, st.SearchStrategy[CellValue]] = {
     Int64: INTS,
     Float64: FLOATS,
     Boolean: st.booleans(),
@@ -85,7 +86,7 @@ APPLICABILITY = [
 ]
 
 
-def frame(values: list[CellValue], dtype: DType = Int64) -> DataFrame:
+def frame(values: Sequence[CellValue], dtype: DType = Int64) -> DataFrame:
     return DataFrame({"k": [0] * len(values), "x": values}, schema={"k": Int64, "x": dtype})
 
 
@@ -112,7 +113,7 @@ def output_dtype(dtype: DType, op: str) -> DType:
     return dtype
 
 
-def model(values: list[CellValue], dtype: DType, op: str) -> CellValue:
+def model(values: Sequence[CellValue], dtype: DType, op: str) -> CellValue:
     valid = [value for value in values if value is not None]
     match op:
         case "len":
@@ -130,16 +131,19 @@ def model(values: list[CellValue], dtype: DType, op: str) -> CellValue:
             if dtype not in (Int64, Float64):
                 raise SchemaError(f"{op} requires a numeric operand, got {dtype.value}")
             if op == "sum" and dtype is Int64:
-                return integer_sum(valid)
+                integers = [v for v in valid if isinstance(v, int)]
+                assert len(integers) == len(valid)
+                return integer_sum(integers)
+            numbers = [number(v) for v in valid]
             if op == "mean" and not valid:
                 return None
             if op in ("var", "std"):
                 if len(valid) < 2:
                     return None
-                if not all(map(isfinite, valid)):
+                if not all(map(isfinite, numbers)):
                     return nan
                 try:
-                    return float((variance if op == "var" else stdev)(valid))
+                    return float((variance if op == "var" else stdev)(numbers))
                 except OverflowError:
                     return inf
             if any(map(is_nan, valid)) or (inf in valid and -inf in valid):
@@ -148,7 +152,7 @@ def model(values: list[CellValue], dtype: DType, op: str) -> CellValue:
                 return inf
             if -inf in valid:
                 return -inf
-            total = sum(map(Fraction, valid))
+            total = sum(map(Fraction, numbers), Fraction(0))
             if op == "mean":
                 total /= len(valid)
             try:
@@ -170,7 +174,7 @@ def assert_value(actual: CellValue, expected: CellValue, op: str) -> None:
         assert actual == 0.0
         assert copysign(1.0, actual) == copysign(1.0, expected)
     elif op in ("var", "std") and isinstance(expected, float) and isfinite(expected):
-        assert isclose(actual, expected, rel_tol=8 * ulp(1.0), abs_tol=ulp(expected))
+        assert isclose(number(actual), expected, rel_tol=8 * ulp(1.0), abs_tol=ulp(expected))
     else:
         assert actual == expected
 
@@ -435,7 +439,7 @@ def test_full_rolling_window_can_hide_an_out_of_range_total(bound: int, step: in
 
 
 @pytest.mark.parametrize("op", [r[0] for r in APPLICABILITY])
-def test_accumulator_can_finish_repeatedly(op: str) -> None:
+def test_accumulator_can_finish_repeatedly(op: AggregateOp) -> None:
     factory = reduction_spec(op, Int64).accumulator
     state = factory(Int64)
     other = factory(Int64)

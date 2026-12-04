@@ -6,7 +6,7 @@ from typing import Literal, cast
 
 from .dtype import CellValue, DType, Int64, scalar_dtype
 from .errors import ComputeError, SchemaError, ShapeError
-from .kernels.aggregate import _AggregateOp
+from .kernels.aggregate import AggregateOp
 from .ops import window
 
 type _Arithmetic = Literal["add", "sub", "mul", "div"]
@@ -128,7 +128,7 @@ class Expr:
 
     def alias(self, name: str) -> Expr:
         """Name this expression's output in its execution context."""
-        return _Alias(self, _name(name))
+        return _Alias(self, check_name(name))
 
     def sum(self) -> Expr:
         """Sum valid numeric values, checking only the final exact Int64 total for overflow."""
@@ -179,16 +179,24 @@ class Expr:
 
         Check Int64 overflow only for emitted totals.
         """
-        return _Rolling("sum", self, window_size, window.periods(window_size, min_periods))
+        return _Rolling(
+            "sum", self, window_size, window.resolve_min_periods(window_size, min_periods)
+        )
 
     def rolling_mean(self, window_size: int, min_periods: int | None = None) -> Expr:
-        return _Rolling("mean", self, window_size, window.periods(window_size, min_periods))
+        return _Rolling(
+            "mean", self, window_size, window.resolve_min_periods(window_size, min_periods)
+        )
 
     def rolling_min(self, window_size: int, min_periods: int | None = None) -> Expr:
-        return _Rolling("min", self, window_size, window.periods(window_size, min_periods))
+        return _Rolling(
+            "min", self, window_size, window.resolve_min_periods(window_size, min_periods)
+        )
 
     def rolling_max(self, window_size: int, min_periods: int | None = None) -> Expr:
-        return _Rolling("max", self, window_size, window.periods(window_size, min_periods))
+        return _Rolling(
+            "max", self, window_size, window.resolve_min_periods(window_size, min_periods)
+        )
 
     def cum_sum(self) -> Expr:
         """Sum each non-null prefix and check Int64 overflow at each emitted result."""
@@ -220,7 +228,7 @@ class Expr:
         return one value per row in input order. Nested over is disallowed, and keys
         cannot contain an aggregation or over.
         """
-        root = _without_aliases(self)
+        root = without_aliases(self)
         if not isinstance(root, (_Aggregate, _Cumulative, _Rolling, _Rank, _Shift)):
             raise ShapeError("over requires a root aggregation or window operation")
         if not keys:
@@ -274,7 +282,7 @@ class _Alias(Expr):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _Aggregate(Expr):
-    op: _AggregateOp
+    op: AggregateOp
     operand: Expr
 
 
@@ -282,8 +290,8 @@ class _Aggregate(Expr):
 class _Rolling(Expr):
     op: window.RollingOp
     operand: Expr
-    size: int
-    minimum: int
+    window_size: int
+    min_periods: int
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -317,7 +325,7 @@ class _Over(Expr):
 _ROW_LOCAL = (_ColumnRef, _Literal, _Alias, _Binary, _Unary, _Fill, _Cast)
 
 
-def _name(name: str) -> str:
+def check_name(name: str) -> str:
     if type(name) is not str:
         raise SchemaError("column name must be a string")
     return name
@@ -325,7 +333,7 @@ def _name(name: str) -> str:
 
 def col(name: str) -> Expr:
     """Reference a named column in a future execution context."""
-    return _ColumnRef(_name(name))
+    return _ColumnRef(check_name(name))
 
 
 def lit(value: CellValue) -> Expr:
@@ -337,7 +345,7 @@ def _as_expr(value: _Operand) -> Expr:
     return value if isinstance(value, Expr) else lit(value)
 
 
-def _children(expr: Expr) -> tuple[Expr, ...]:
+def child_expressions(expr: Expr) -> tuple[Expr, ...]:
     match expr:
         case _ColumnRef() | _Literal():
             return ()
@@ -362,8 +370,8 @@ def _children(expr: Expr) -> tuple[Expr, ...]:
 
 
 def with_children(expr: Expr, children: tuple[Expr, ...]) -> Expr:
-    """Rebuild a node around new operands given in _children order, reusing it if unchanged."""
-    if all(new is old for new, old in zip(children, _children(expr), strict=True)):
+    """Rebuild a node around new operands given in child_expressions order, reusing it if unchanged."""
+    if all(new is old for new, old in zip(children, child_expressions(expr), strict=True)):
         return expr
     match expr:
         case _Binary(op):
@@ -393,7 +401,7 @@ def walk(expr: Expr) -> Iterator[Expr]:
     while pending:
         node = pending.pop()
         yield node
-        pending.extend(reversed(_children(node)))
+        pending.extend(reversed(child_expressions(node)))
 
 
 def output_name(expr: Expr) -> str:
@@ -403,7 +411,7 @@ def output_name(expr: Expr) -> str:
     return next((node.name for node in walk(expr) if isinstance(node, _ColumnRef)), "literal")
 
 
-def _without_aliases(expr: Expr) -> Expr:
+def without_aliases(expr: Expr) -> Expr:
     while isinstance(expr, _Alias):
         expr = expr.operand
     return expr
@@ -411,7 +419,7 @@ def _without_aliases(expr: Expr) -> Expr:
 
 def root_aggregation(expr: Expr) -> _Aggregate | None:
     """Return the reduction an expression ends in, looking through surrounding aliases."""
-    expr = _without_aliases(expr)
+    expr = without_aliases(expr)
     return expr if isinstance(expr, _Aggregate) else None
 
 

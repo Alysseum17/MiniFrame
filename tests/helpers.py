@@ -53,3 +53,15 @@ def corrupt_int64_null_placeholder(frame: DataFrame, name: str, position: int) -
     column = frame[name]._column
     assert column.get(position) is None
     column.int64_storage()[position] = 2
+
+
+def integer(value: object) -> int:
+    """Return a cell or position that the test requires to be a plain int."""
+    assert type(value) is int, value
+    return value
+
+
+def number(value: object) -> float:
+    """Return a cell that the test requires to be a non-null, non-Boolean number."""
+    assert isinstance(value, int | float) and not isinstance(value, bool), value
+    return value

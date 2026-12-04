@@ -1,5 +1,5 @@
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import FrozenInstanceError
 from fractions import Fraction
 from math import copysign, inf, isnan, nan, ulp
@@ -8,7 +8,7 @@ from sys import float_info
 
 import polars as pl
 import pytest
-from helpers import assert_fails
+from helpers import assert_fails, number
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import (
@@ -52,7 +52,7 @@ def order(value: CellValue) -> tuple[bool, CellValue]:
     return False, value
 
 
-def same(values: list[CellValue], expected: list[CellValue]) -> None:
+def same(values: Sequence[CellValue], expected: Sequence[CellValue]) -> None:
     assert list(map(result_value, values)) == list(map(result_value, expected))
 
 
@@ -64,7 +64,7 @@ def test_result_comparison_and_join_key_equivalence() -> None:
         assert canonical((actual,)) == canonical((expected,))
 
 
-def check(df: DataFrame, expr: Expr, dtype: DType, expected: list[CellValue]) -> None:
+def check(df: DataFrame, expr: Expr, dtype: DType, expected: Sequence[CellValue]) -> None:
     result = df.select(expr)
     assert result.shape == (df.height, 1)
     series = result[result.columns[0]]
@@ -72,7 +72,7 @@ def check(df: DataFrame, expr: Expr, dtype: DType, expected: list[CellValue]) ->
     same(series.to_list(), expected)
 
 
-def reference(values: list[CellValue], op: str, minimum: int) -> CellValue:
+def reference(values: Sequence[CellValue], op: str, minimum: int) -> CellValue:
     valid = [v for v in values if v is not None]
     if len(valid) < minimum:
         return None
@@ -86,7 +86,7 @@ def reference(values: list[CellValue], op: str, minimum: int) -> CellValue:
         return inf
     if -inf in valid:
         return -inf
-    total = sum(map(Fraction, valid))
+    total = sum(map(Fraction, valid), Fraction(0))
     if op == "mean":
         total /= len(valid)
     try:
@@ -97,7 +97,7 @@ def reference(values: list[CellValue], op: str, minimum: int) -> CellValue:
 
 def ranks(values: list[CellValue], method: str, descending: bool) -> list[CellValue]:
     valid = [order(v) for v in values if v is not None]
-    result = []
+    result: list[CellValue] = []
     for i, value in enumerate(values):
         if value is None:
             result.append(None)
@@ -181,7 +181,7 @@ def test_float_extremes(values: list[float | None]) -> None:
 def test_signed_zero_extrema() -> None:
     df = DataFrame({"x": [-0.0, 0.0, 0.0]})
     for expr in (col("x").rolling_min(2, 1), col("x").rolling_max(2, 1)):
-        assert [copysign(1, x) for x in df.select(expr)["x"].to_list()] == [-1, -1, 1]
+        assert [copysign(1, number(x)) for x in df.select(expr)["x"].to_list()] == [-1, -1, 1]
 
 
 @pytest.mark.parametrize(("limit", "step"), [(INT64_MAX, 1), (INT64_MIN, -1)])
@@ -237,7 +237,7 @@ def test_expr_composition_and_scalar_broadcast() -> None:
         with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
             bool(node)
         with pytest.raises(FrozenInstanceError):
-            node.operand = x
+            node.operand = x  # type: ignore[attr-defined]
         assert not hasattr(node, "__dict__")
     assert df.rows() == [(1, 2), (3, 1), (None, 2), (4, 2)]
 
@@ -282,13 +282,13 @@ def test_expr_composition_and_scalar_broadcast() -> None:
             id="min-periods-above-window",
         ),
         pytest.param(
-            lambda: col("x").rank("random"),
+            lambda: col("x").rank("random"),  # type: ignore[arg-type]
             ValueError,
             "unsupported ranking method: 'random'",
             id="unknown-rank-method",
         ),
         pytest.param(
-            lambda: col("x").rank(descending=1),
+            lambda: col("x").rank(descending=1),  # type: ignore[arg-type]
             TypeError,
             "descending must be a bool",
             id="nonboolean-rank-direction",
@@ -312,7 +312,7 @@ def test_expr_composition_and_scalar_broadcast() -> None:
             id="over-without-keys",
         ),
         pytest.param(
-            lambda: col("x").sum().over(2),
+            lambda: col("x").sum().over(2),  # type: ignore[arg-type]
             TypeError,
             "grouping keys must be strings or expressions",
             id="nonexpression-over-key",
@@ -554,7 +554,10 @@ def test_window_boundary_cases(
 
 
 def test_polars_differential() -> None:
-    data = {"x": [2, None, 4, 2, 1, 7, None, 4], "k": ["a", "b", None, "b", "a", "a", "b", None]}
+    data: dict[str, list[CellValue]] = {
+        "x": [2, None, 4, 2, 1, 7, None, 4],
+        "k": ["a", "b", None, "b", "a", "a", "b", None],
+    }
     df = DataFrame(data)
     oracle = pl.DataFrame(data)
     x, p = col("x"), pl.col("x")
@@ -600,10 +603,11 @@ def test_large_windows(monkeypatch: pytest.MonkeyPatch) -> None:
         assert grouped[i] == sum(
             v for k, v in zip(keys, values, strict=True) if k == keys[i] and v is not None
         )
-        if values[i] is None:
+        value = values[i]
+        if value is None:
             assert ranked[i] is prefix[i] is None
         else:
-            assert ranked[i] == distinct.index(values[i]) + 1
+            assert ranked[i] == distinct.index(value) + 1
             assert prefix[i] == sum(v for v in values[: i + 1] if v is not None)
 
 
@@ -647,7 +651,7 @@ def test_h1_window_inside_over_restarts_in_each_group() -> None:
     assert df.select(col("a").shift(1).sum().over("k")).rows() == [(1,), (1,), (10,), (10,)]
 
 
-BOOLEAN_FRAME = {"k": [1, 1, 1, 1], "b": [True, None, False, True]}
+BOOLEAN_FRAME: dict[str, list[CellValue]] = {"k": [1, 1, 1, 1], "b": [True, None, False, True]}
 
 
 @pytest.mark.parametrize(
@@ -774,3 +778,17 @@ def test_boolean_numeric_rejections_preserve_input(build: Callable, message: str
             run()
         assert df.equals(DataFrame(BOOLEAN_FRAME))
         assert series.to_list() == BOOLEAN_FRAME["b"]
+
+
+def test_rank_accepts_exactly_the_documented_methods() -> None:
+    documented = {"average", "min", "max", "dense", "ordinal"}
+    candidates = [*sorted(documented), "first", "random", "Average", "MIN", "", "dense "]
+    accepted = set()
+    for method in candidates:
+        try:
+            col("x").rank(method)  # type: ignore[arg-type]
+        except ValueError as error:
+            assert str(error) == f"unsupported ranking method: {method!r}"
+        else:
+            accepted.add(method)
+    assert accepted == documented

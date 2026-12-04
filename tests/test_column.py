@@ -1,5 +1,5 @@
 from array import array
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from math import copysign, inf, isnan, nan
 from struct import pack
 from typing import cast
@@ -523,3 +523,34 @@ def test_debug_construction_rejects_malformed_buffers(monkeypatch: pytest.Monkey
     monkeypatch.setattr(Bitmap, "from_bools", lambda values: Bitmap(0))
     with pytest.raises(InvariantViolation, match="^value length differs from column length$"):
         Column([1], Int64)
+
+
+SINGLE_PASS_VALUES: dict[DType, list[Scalar]] = {
+    Int64: [3, None, -0, 7],
+    Float64: [-0.0, None, nan, inf],
+    Boolean: [True, None, False, True],
+    String: ["é", None, "", "🙂"],
+    Categorical: ["b", None, "a", "b"],
+}
+
+
+@pytest.mark.parametrize("dtype", list(DType))
+def test_construction_consumes_a_single_use_iterator_once(dtype: DType) -> None:
+    values = SINGLE_PASS_VALUES[dtype]
+    pulled: list[int] = []
+
+    def stream(cells: Sequence[object]) -> Iterator[object]:
+        for position, value in enumerate(cells):
+            pulled.append(position)
+            yield value
+
+    column = Column(stream(values), dtype)
+    assert pulled == [0, 1, 2, 3]
+    assert [column.validity.get(i) for i in range(4)] == [v is not None for v in values]
+    assert [repr(v) for v in column.to_list()] == [repr(v) for v in values]
+
+    pulled.clear()
+    cells = [*values[:2], object(), *values[2:]]
+    with pytest.raises(SchemaError, match=f"^{dtype.value} cannot store object at position 2$"):
+        Column(stream(cells), dtype)
+    assert pulled == [0, 1, 2]

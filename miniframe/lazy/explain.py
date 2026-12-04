@@ -82,8 +82,8 @@ def format_expr(expr: Expr) -> str:
             return f"{format_expr(operand)}.{op}()"
         case _Cumulative(op, operand):
             return f"{format_expr(operand)}.cum_{op}()"
-        case _Rolling(op, operand, size, minimum):
-            return f"{format_expr(operand)}.rolling_{op}({size}, {minimum})"
+        case _Rolling(op, operand, window_size, min_periods):
+            return f"{format_expr(operand)}.rolling_{op}({window_size}, {min_periods})"
         case _Rank(operand, method, descending):
             return f"{format_expr(operand)}.rank({method!r}, {descending})"
         case _Shift(operand, n):

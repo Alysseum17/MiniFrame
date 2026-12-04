@@ -6,6 +6,7 @@ from math import copysign, inf, isnan, nan
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
+from helpers import number
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -38,7 +39,7 @@ def assert_result(column: Column, dtype: DType, expected: list[Number | None]) -
         if want is None:
             assert actual is None
         elif isnan(want):
-            assert isnan(actual)
+            assert isnan(number(actual))
         else:
             assert actual == want
             if want == 0.0:
@@ -151,7 +152,7 @@ def test_binary_validation(kernel: Kernel) -> None:
     ):
         for left, right in ((invalid, empty), (empty, invalid)):
             with pytest.raises(error, match=f"^{message}$"):
-                kernel(left, right)
+                kernel(left, right)  # type: ignore[arg-type]
     for oversized in (INT64_MIN - 1, INT64_MAX + 1):
         for left, right in ((oversized, empty), (empty, oversized)):
             with pytest.raises(ComputeError, match="^Int64 overflow$"):
@@ -171,7 +172,7 @@ def test_unsupported_dtype(dtype: DType) -> None:
 
 def test_negate_requires_column() -> None:
     with pytest.raises(TypeError, match="^expected a Column$"):
-        negate(1)
+        negate(1)  # type: ignore[arg-type]
 
 
 def scalar_result(kernel: Kernel, left: Number | None, right: Number | None) -> Number | None:
@@ -184,7 +185,12 @@ def scalar_result(kernel: Kernel, left: Number | None, right: Number | None) -> 
                 context.traps[DivisionByZero] = context.traps[InvalidOperation] = False
                 return float(Decimal.from_float(a) / Decimal.from_float(b))
         return a / b
-    return {add: operator.add, subtract: operator.sub, multiply: operator.mul}[kernel](left, right)
+    exact: dict[Kernel, Callable[[Number, Number], Number]] = {
+        add: operator.add,
+        subtract: operator.sub,
+        multiply: operator.mul,
+    }
+    return exact[kernel](left, right)
 
 
 def numbers(dtype: DType) -> st.SearchStrategy[Number | None]:

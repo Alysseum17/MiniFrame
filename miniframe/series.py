@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Iterator, Set
 from itertools import chain, repeat
 from math import isnan
-from typing import Self
+from typing import Final, Self
 
 from .bitmap import Bitmap
 from .column import Column
@@ -10,6 +10,8 @@ from .errors import SchemaError
 from .kernels import aggregate, arithmetic, compare, logic
 from .kernels.cast import cast_column
 from .ops.sort import argsort
+
+PREVIEW_ROWS: Final = 10
 
 
 def _infer_column(iterator: Iterator[object]) -> Column:
@@ -23,7 +25,7 @@ def _infer_column(iterator: Iterator[object]) -> Column:
     raise SchemaError("empty or all-null Series requires an explicit dtype")
 
 
-def _build_column(values: Iterable[object], dtype: DType | None) -> Column:
+def build_column(values: Iterable[object], dtype: DType | None) -> Column:
     """Build a column from an ordered iterable of cells, inferring an omitted dtype."""
     if isinstance(values, (Set, str, bytes, bytearray)):
         raise TypeError("expected a sequence")
@@ -54,7 +56,7 @@ class Series:
     def __init__(self, name: str, values: Iterable[object], dtype: DType | None = None) -> None:
         if not isinstance(name, str):
             raise SchemaError("Series name must be a string")
-        self._column = _build_column(values, dtype)
+        self._column = build_column(values, dtype)
         self._name = name
 
     @classmethod
@@ -69,7 +71,7 @@ class Series:
 
     def unique(self) -> Self:
         """Keep distinct values in order of first occurrence."""
-        indices = aggregate._distinct_indices((self._column,), len(self))
+        indices = aggregate.distinct_indices((self._column,), len(self))
         return self._with_column(self._column.take(indices))
 
     @property
@@ -86,6 +88,17 @@ class Series:
 
     def __len__(self) -> int:
         return len(self._column)
+
+    def __repr__(self) -> str:
+        """Debugging aid showing name, dtype, length and at most ten leading values."""
+        shown = min(len(self), PREVIEW_ROWS)
+        values = [repr(self._column.get(i)) for i in range(shown)]
+        if len(self) > shown:
+            values.append("...")
+        return (
+            f"Series(name={self._name!r}, dtype={self.dtype.value}, length={len(self)}, "
+            f"values=[{', '.join(values)}])"
+        )
 
     def __getitem__(self, index: int) -> CellValue:
         """Read a zero-based position given as a built-in integer."""

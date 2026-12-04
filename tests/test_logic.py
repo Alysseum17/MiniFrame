@@ -105,11 +105,11 @@ def test_non_column_operand(operand: object) -> None:
     good = Column([False], Boolean)
     message = f"^expected a Column, got {type(operand).__name__}$"
     with pytest.raises(TypeError, match=message):
-        not_kleene(operand)
+        not_kleene(operand)  # type: ignore[arg-type]
     for kernel in (and_kleene, or_kleene):
         for left, right in ((operand, good), (good, operand)):
             with pytest.raises(TypeError, match=message):
-                kernel(left, right)
+                kernel(left, right)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("kernel", [and_kleene, or_kleene])

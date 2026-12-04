@@ -1,12 +1,17 @@
 from collections.abc import Sequence
 from math import isnan
 from operator import lt
+from typing import NamedTuple
 
 from ..column import Column
 from ..dtype import CellValue
 from ..errors import ShapeError
 
-type _Key = tuple[Sequence[CellValue], bool, bool]
+
+class _SortKey(NamedTuple):
+    values: Sequence[CellValue]
+    descending: bool
+    nulls_last: bool
 
 
 def _flags(value: bool | Sequence[bool], count: int, name: str) -> tuple[bool, ...]:
@@ -21,7 +26,7 @@ def _flags(value: bool | Sequence[bool], count: int, name: str) -> tuple[bool, .
     return tuple(value)
 
 
-def _compare_rows(keys: list[_Key], left: int, right: int) -> int:
+def _compare_rows(keys: list[_SortKey], left: int, right: int) -> int:
     for values, descending, nulls_last in keys:
         a, b = values[left], values[right]
         if a == b:
@@ -71,7 +76,7 @@ def argsort(
     directions = _flags(descending, len(columns), "descending")
     placements = _flags(nulls_last, len(columns), "nulls_last")
     keys = [
-        (_key_values(column), direction, placement)
+        _SortKey(_key_values(column), direction, placement)
         for column, direction, placement in zip(columns, directions, placements, strict=True)
     ]
 

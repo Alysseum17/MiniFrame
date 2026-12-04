@@ -61,12 +61,12 @@ def test_snapshot_is_read_only_and_independent() -> None:
 @pytest.mark.parametrize("bad", [0, 1, None, "", object()])
 def test_only_booleans_accepted(bad: object) -> None:
     with pytest.raises(TypeError, match="^bit value must be a bool$"):
-        Bitmap(0, bad)
+        Bitmap(0, bad)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="^bit value must be a bool$"):
-        Bitmap.from_bools([True, bad])
+        Bitmap.from_bools([True, bad])  # type: ignore[list-item]
     bitmap = Bitmap(1, True)
     with pytest.raises(TypeError, match="^bit value must be a bool$"):
-        bitmap.set(0, bad)
+        bitmap.set(0, bad)  # type: ignore[arg-type]
     assert_bitmap(bitmap, [True])
 
 
@@ -78,9 +78,9 @@ def test_invalid_length(length: object, error: type[Exception]) -> None:
         else "^'float' object cannot be interpreted as an integer$"
     )
     with pytest.raises(error, match=message):
-        Bitmap(length)
+        Bitmap(length)  # type: ignore[arg-type]
     with pytest.raises(error, match=message):
-        Bitmap.from_bytes(b"", length)
+        Bitmap.from_bytes(b"", length)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -95,9 +95,9 @@ def test_invalid_index(size: int, i: object, error: type[Exception]) -> None:
         else "^'float' object cannot be interpreted as an integer$"
     )
     with pytest.raises(error, match=message):
-        bitmap.get(i)
+        bitmap.get(i)  # type: ignore[arg-type]
     with pytest.raises(error, match=message):
-        bitmap.set(i, True)
+        bitmap.set(i, True)  # type: ignore[arg-type]
     assert_bitmap(bitmap, [False] * size)
 
 
@@ -120,7 +120,7 @@ def test_invalid_slice(offset: object, length: object, error: type[Exception]) -
         ValueError: "^length must be nonnegative$",
     }
     with pytest.raises(error, match=messages[error]):
-        Bitmap(9).slice(offset, length)
+        Bitmap(9).slice(offset, length)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("operation", [operator.and_, operator.or_])
@@ -142,7 +142,7 @@ def test_invalid_packed_size(packed: bytes, length: int) -> None:
 
 def test_invalid_packed_type() -> None:
     with pytest.raises(TypeError, match="^packed data must be bytes or bytearray$"):
-        Bitmap.from_bytes(1, 1)
+        Bitmap.from_bytes(1, 1)  # type: ignore[arg-type]
 
 
 @given(st.lists(st.booleans(), min_size=1, max_size=128), st.booleans(), st.data())

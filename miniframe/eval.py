@@ -10,10 +10,10 @@ from .column import Column
 from .dtype import Boolean, CellValue, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
 from .expr import (
+    AggregateOp,
     Expr,
     Scalar,
     _Aggregate,
-    _AggregateOp,
     _Alias,
     _Binary,
     _BinaryOp,
@@ -22,13 +22,13 @@ from .expr import (
     _Cumulative,
     _Fill,
     _Literal,
-    _name,
     _Over,
     _Rank,
     _Rolling,
     _Shift,
     _Unary,
     _Window,
+    check_name,
     contains_group_context,
     contains_over,
     is_row_local,
@@ -147,7 +147,7 @@ def _elementwise(expr: _Unary | _Fill | _Cast, value: Value) -> Value:
     return _scalar_at_zero(result) if isinstance(value, Scalar) else result
 
 
-def _reduce(op: _AggregateOp, value: Value, height: int) -> Scalar:
+def _reduce(op: AggregateOp, value: Value, height: int) -> Scalar:
     column = _as_column(value, height)
     spec = aggregate.reduction_spec(op, column.dtype)
     return Scalar(spec.reduce(column), spec.output_dtype(column.dtype))
@@ -159,7 +159,7 @@ def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> 
     if not isinstance(columns, Mapping):
         raise TypeError("expected a mapping of names to Columns")
     for name, column in columns.items():
-        _name(name)
+        check_name(name)
         if not isinstance(column, Column):
             raise TypeError(f"expected a Column for {name!r}")
         if len(column) != height:
@@ -177,8 +177,10 @@ def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> 
                 return visit(operand)
             case _Binary(op, left, right):
                 return _binary(op, visit(left), visit(right), height)
-            case _Rolling(op, operand, size, minimum):
-                return window.rolling(_as_column(visit(operand), height), op, size, minimum)
+            case _Rolling(op, operand, window_size, min_periods):
+                return window.rolling(
+                    _as_column(visit(operand), height), op, window_size, min_periods
+                )
             case _Cumulative(op, operand):
                 return window.cumulative(_as_column(visit(operand), height), op)
             case _Rank(operand, method, descending):
@@ -263,7 +265,7 @@ def evaluate_grouped(
     """
     if any(contains_over(reduction) for reduction in reductions.values()):
         raise ShapeError("over cannot be nested inside a grouped aggregate")
-    local: dict[str, tuple[_AggregateOp, Column]] = {}
+    local: dict[str, tuple[AggregateOp, Column]] = {}
     contextual: dict[str, _Aggregate] = {}
     for name, reduction in reductions.items():
         if is_row_local(reduction.operand):

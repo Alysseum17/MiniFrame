@@ -7,7 +7,7 @@ from typing import Any, cast
 import duckdb
 import polars as pl
 import pytest
-from helpers import assert_fails, assert_frame_consistent
+from helpers import assert_fails, assert_frame_consistent, integer, number
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from strategies import FLOAT_EDGES, INT_SAMPLES, logical_value, sized_lists
@@ -15,6 +15,7 @@ from strategies import FLOAT_EDGES, INT_SAMPLES, logical_value, sized_lists
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ColumnNotFoundError,
     DataFrame,
     DType,
@@ -80,7 +81,7 @@ def test_exact_order_and_schema(how: JoinMode, expected: list[Pair]) -> None:
     result = left.join(right, left_on="key", right_on="id", how=how, suffix="_R")
     assert list(result.schema.items()) == [("p", Int64), ("key", Int64), ("p_R", Int64)]
     assert result.rows() == [
-        (i, left["key"][i] if i is not None else right["id"][j], j) for i, j in expected
+        (i, left["key"][i] if i is not None else right["id"][integer(j)], j) for i, j in expected
     ]
     assert_frame_consistent(result)
     assert left.rows() == [(0, 1), (1, 1), (2, None), (3, 2)]
@@ -141,7 +142,7 @@ def test_key_only_and_empty(a: list[int | None], b: list[int | None], how: JoinM
         assert algorithm(left_keys, right_keys, how=how) == expected
     result = left.join(right, on="k", how=how)
     assert result.schema == {"k": Int64}
-    assert result.rows() == [(a[i] if i is not None else b[j],) for i, j in expected]
+    assert result.rows() == [(a[i] if i is not None else b[integer(j)],) for i, j in expected]
     assert_frame_consistent(result)
 
 
@@ -153,7 +154,7 @@ def test_nan_cartesian_product_and_signed_zero_coalescing() -> None:
     assert [canonical(r) for r in result.rows()] == [canonical((nan, "s"))] * 4 + [(0.0, "s")] + [
         canonical((nan, "s"))
     ] * 8 + [(0.0, "u")]
-    assert copysign(1, result["f"][4]) == copysign(1, result["f"][13]) == -1
+    assert copysign(1, number(result["f"][4])) == copysign(1, number(result["f"][13])) == -1
     assert_frame_consistent(result)
 
 
@@ -442,12 +443,12 @@ def test_three_way_equivalence(case: JoinCase) -> None:
 
 @pytest.mark.parametrize("how", MODES)
 def test_against_polars_and_duckdb(how: JoinMode) -> None:
-    a = {
+    a: dict[str, list[CellValue]] = {
         "f": [nan, 0.0, None, nan, 1.0, 2.0],
         "s": ["x", "y", "x", "x", "x", None],
         "l": list(range(6)),
     }
-    b = {
+    b: dict[str, list[CellValue]] = {
         "g": [0.0, nan, nan, None, 3.0, 2.0],
         "t": ["y", "x", "x", "x", "x", None],
         "r": list(range(6)),
@@ -499,7 +500,7 @@ def test_all_nan_keys(how: JoinMode) -> None:
         assert algorithm(left_keys, right_keys, how=how) == expected
     result = left.join(right, on="k", how=how)
     assert result.select("l", "r").rows() == expected
-    assert all(isnan(value) for value in result["k"].to_list())
+    assert all(isnan(number(value)) for value in result["k"].to_list())
     assert_frame_consistent(result)
 
 
@@ -559,3 +560,18 @@ def test_nan_key_does_not_match_a_larger_number(algorithm: Callable[..., list[Pa
     ]
     assert algorithm(left, right, how="inner") == [(0, 2), (1, 1)]
     assert algorithm(left, right, how="full") == [(0, 2), (1, 1), (None, 0)]
+
+
+def test_join_accepts_exactly_the_documented_modes() -> None:
+    documented = {"inner", "left", "right", "full"}
+    candidates = [*sorted(documented), "outer", "cross", "semi", "anti", "INNER", "left "]
+    frame = DataFrame({"k": [1]})
+    accepted = set()
+    for how in candidates:
+        try:
+            frame.join(frame, on="k", how=how)  # type: ignore[arg-type]
+        except ValueError as error:
+            assert str(error) == f"unsupported join mode: {how!r}"
+        else:
+            accepted.add(how)
+    assert accepted == documented

@@ -4,6 +4,7 @@ from dataclasses import FrozenInstanceError
 from math import inf, isnan, nan
 
 import pytest
+from helpers import number
 
 from miniframe import (
     Boolean,
@@ -53,7 +54,7 @@ def test_literal(value: CellValue, dtype: DType | None) -> None:
     assert isinstance(expr, _Literal)
     assert expr.scalar.dtype is dtype
     if isinstance(value, float) and isnan(value):
-        assert isnan(expr.scalar.value)
+        assert isnan(number(expr.scalar.value))
     else:
         assert expr.scalar.value == value
 
@@ -62,18 +63,18 @@ def test_literal(value: CellValue, dtype: DType | None) -> None:
 def test_reject_unsupported_scalars(value: object) -> None:
     message = f"^unsupported scalar type: {type(value).__name__}$"
     with pytest.raises(TypeError, match=message):
-        lit(value)
+        lit(value)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=message):
-        col("a").fill_null(value)
+        col("a").fill_null(value)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=message):
-        col("a") + value
+        col("a") + value  # type: ignore[operator]
 
 
 def test_expression_is_not_a_literal_replacement() -> None:
     with pytest.raises(TypeError, match="^unsupported scalar type: _ColumnRef$"):
-        lit(col("x"))
+        lit(col("x"))  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="^unsupported scalar type: _ColumnRef$"):
-        col("a").fill_null(col("x"))
+        col("a").fill_null(col("x"))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("value", [INT64_MIN - 1, INT64_MAX + 1])
@@ -84,16 +85,17 @@ def test_validate_literal_bounds(value: int) -> None:
 
 def test_names_and_dtypes() -> None:
     assert isinstance(col(""), _ColumnRef)
-    assert col("price").name == "price"
+    price = col("price")
+    assert isinstance(price, _ColumnRef) and price.name == "price"
     for name in (None, b"price", 42):
         with pytest.raises(SchemaError, match="^column name must be a string$"):
-            col(name)
+            col(name)  # type: ignore[arg-type]
         with pytest.raises(SchemaError, match="^column name must be a string$"):
-            col("price").alias(name)
+            col("price").alias(name)  # type: ignore[arg-type]
     with pytest.raises(SchemaError, match="^unsupported cast dtype: 'Float64'$"):
-        col("price").cast("Float64")
+        col("price").cast("Float64")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"^expected an expression built with col\(\) or lit\(\)$"):
-        output_name("price")
+        output_name("price")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -163,8 +165,8 @@ def test_nested_lazy_tree(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(cast.operand, _Unary)
     assert cast.operand.op == "neg"
     assert cast.operand.operand is product
-    assert product.left is source
-    assert product.right.op == "add"
+    assert isinstance(product, _Binary) and product.left is source
+    assert isinstance(product.right, _Binary) and product.right.op == "add"
     assert not hasattr(expr, "evaluate")
 
 
@@ -204,11 +206,11 @@ def test_immutable_nodes_and_ambiguous_truth() -> None:
     with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
         _ = 0 < col("a") < 10
     with pytest.raises(FrozenInstanceError):
-        expr.left = lit(9)
+        expr.left = lit(9)  # type: ignore[attr-defined]
     with pytest.raises(FrozenInstanceError):
-        expr.left.name = "b"
+        expr.left.name = "b"  # type: ignore[attr-defined]
     with pytest.raises(FrozenInstanceError):
-        lit(1).scalar.value = 5
+        lit(1).scalar.value = 5  # type: ignore[attr-defined]
     assert not hasattr(expr, "__dict__")
 
 

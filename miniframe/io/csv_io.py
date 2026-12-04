@@ -8,9 +8,9 @@ from typing import Final, NamedTuple
 from ..column import Column
 from ..dtype import Boolean, Categorical, CellValue, DType, Float64, Int64, String
 from ..errors import ComputeError, SchemaError, ShapeError
-from ..expr import _name
+from ..expr import check_name
 from ..frame import DataFrame
-from ..kernels.cast import _to_float, _to_int
+from ..kernels.cast import to_float, to_int
 from ._atomic import atomic_write
 from ._path import text_path
 
@@ -124,16 +124,16 @@ def _to_bool(value: str) -> bool:
 
 def _to_csv_float(value: str) -> float:
     special = _NONFINITE.get(value)
-    return _to_float(value) if special is None else special
+    return to_float(value) if special is None else special
 
 
 _INFERENCE_ORDER: Final[tuple[tuple[DType, Callable[[str], CellValue]], ...]] = (
-    (Int64, _to_int),
-    (Float64, _to_float),
+    (Int64, to_int),
+    (Float64, to_float),
     (Boolean, _to_bool),
 )
 _CONVERTERS: Final[dict[DType, Callable[[str], CellValue]]] = {
-    Int64: _to_int,
+    Int64: to_int,
     Float64: _to_csv_float,
     Boolean: _to_bool,
     String: str,
@@ -160,7 +160,7 @@ def _infer_dtype(cells: _Cells) -> DType:
     return String
 
 
-def _build_column(name: str, cells: _Cells, dtype: DType) -> Column:
+def build_column(name: str, cells: _Cells, dtype: DType) -> Column:
     convert = _CONVERTERS[dtype]
 
     def converted() -> Iterator[CellValue]:
@@ -185,7 +185,7 @@ def _checked_schema(schema: Mapping[str, DType] | None) -> dict[str, DType]:
     for name, dtype in schema.items():
         if not isinstance(dtype, DType):
             raise SchemaError(f"invalid dtype for {name!r}")
-        result[_name(name)] = dtype
+        result[check_name(name)] = dtype
     return result
 
 
@@ -218,7 +218,7 @@ def _decode_csv(data: bytes, schema: dict[str, DType], null_values: frozenset[st
     for name, cells in zip(names, _collect_cells(records, len(names), null_values), strict=True):
         height = len(cells)
         dtype = schema[name] if name in schema else _infer_dtype(cells)
-        columns[name] = _build_column(name, cells, dtype)
+        columns[name] = build_column(name, cells, dtype)
     return DataFrame._from_columns(columns, height)
 
 

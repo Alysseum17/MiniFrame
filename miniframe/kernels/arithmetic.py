@@ -17,7 +17,7 @@ type _Operand = Column | CellValue
 type _Operation = Callable[[_Number, _Number], _Number]
 
 
-def _checked_int64(value: int) -> int:
+def checked_int64(value: int) -> int:
     if not INT64_MIN <= value <= INT64_MAX:
         raise ComputeError("Int64 overflow")
     return value
@@ -29,7 +29,7 @@ def _numeric_dtype(operand: _Operand) -> DType | None:
             raise SchemaError(f"expected numeric dtype, got {operand.dtype.value}")
         return operand.dtype
     if type(operand) is int:
-        _checked_int64(operand)
+        checked_int64(operand)
         return Int64
     if type(operand) is float:
         return Float64
@@ -73,7 +73,7 @@ def _binary(left: _Operand, right: _Operand, operation: _Operation) -> Column:
     pairs = zip(_values(left, length), _values(right, length), strict=True)
     results = (operation(a, b) if validity.get(i) else 0 for i, (a, b) in enumerate(pairs))
     values = (
-        array("q", (_checked_int64(cast(int, v)) for v in results))
+        array("q", (checked_int64(cast(int, v)) for v in results))
         if dtype is Int64
         else array("d", results)
     )
@@ -108,7 +108,7 @@ def negate(column: Column) -> Column:
     validity = column.validity.slice(0, len(column))
     values: array[int] | array[float]
     if dtype is Int64:
-        values = array("q", (_checked_int64(-v) for v in column.int64_storage()))
+        values = array("q", (checked_int64(-v) for v in column.int64_storage()))
     else:
         values = array(
             "d", (-v if validity.get(i) else 0.0 for i, v in enumerate(column.float64_storage()))

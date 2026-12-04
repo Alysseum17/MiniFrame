@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import Self
 
 from ..expr import Expr, walk
-from ..frame import DataFrame, _check_grouping_keys, _check_slice_length, _sequence
+from ..frame import DataFrame, check_grouping_keys, check_sequence, check_slice_length
 from ..ops.join import JoinMode, KeyNames
 from .explain import explain
 from .optimizer import optimize_plan
@@ -43,7 +43,7 @@ def _operands(items: Sequence[str | Expr]) -> Operands:
 def _subset(subset: Sequence[str] | None) -> Names | None:
     if subset is None:
         return None
-    _sequence(subset)
+    check_sequence(subset)
     return tuple(subset)
 
 
@@ -112,7 +112,7 @@ class LazyFrame:
         nulls_last: bool | Sequence[bool] = False,
     ) -> Self:
         keys = (by,) if isinstance(by, (str, Expr)) else by
-        _sequence(keys)
+        check_sequence(keys)
         directions, placements = _flags(descending, "descending"), _flags(nulls_last, "nulls_last")
         return self._from_plan(Sort(self._plan, _operands(keys), directions, placements))
 
@@ -142,11 +142,11 @@ class LazyFrame:
         return self._from_plan(Rename(self._plan, tuple(mapping.items())))
 
     def head(self, n: int = 5) -> Self:
-        _check_slice_length(n)
+        check_slice_length(n)
         return self._from_plan(Slice(self._plan, n, tail=False))
 
     def tail(self, n: int = 5) -> Self:
-        _check_slice_length(n)
+        check_slice_length(n)
         return self._from_plan(Slice(self._plan, n, tail=True))
 
     def unique(self, subset: Sequence[str] | None = None) -> Self:
@@ -188,7 +188,7 @@ class LazyGroupBy:
     __slots__ = ("_frame", "_keys")
 
     def __init__(self, frame: LazyFrame, keys: tuple[str | Expr, ...]) -> None:
-        _check_grouping_keys(keys)
+        check_grouping_keys(keys)
         self._frame = frame
         self._keys = _operands(keys)
 

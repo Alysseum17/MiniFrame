@@ -17,10 +17,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
-      - run: uv run --locked mypy miniframe tests/test_column.py tests/strategies.py
-      - name: Report test typing diagnostics
-        run: uv run --locked mypy miniframe tests
-        continue-on-error: true
+      - run: uv run --locked mypy miniframe tests
       - run: uv run --locked pytest --cov=miniframe --cov-branch
         env:
           HYPOTHESIS_PROFILE: ci

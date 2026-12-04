@@ -8,6 +8,7 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
+from helpers import number
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -91,14 +92,14 @@ def test_nonfinite_samples(special: float) -> None:
     column = Column([None, 1.0, special, special], Float64)
     assert aggregate_count(column) == 3
     assert aggregate_n_unique(column) == 3
-    assert isnan(aggregate_std(column)) and isnan(aggregate_var(column))
+    assert isnan(number(aggregate_std(column))) and isnan(number(aggregate_var(column)))
     for kernel in (aggregate_sum, aggregate_mean):
         result = kernel(column)
         if isnan(special):
-            assert isnan(result)
+            assert isnan(number(result))
         else:
             assert result == special
-        assert isnan(kernel(Column([-inf, inf], Float64)))
+        assert isnan(number(kernel(Column([-inf, inf], Float64))))
 
 
 def test_nan_order_distinct_keys_and_endpoints() -> None:
@@ -106,12 +107,15 @@ def test_nan_order_distinct_keys_and_endpoints() -> None:
     for ordered in (values, list(reversed(values))):
         column = Column(ordered, Float64)
         assert aggregate_min(column) == -inf
-        assert isnan(aggregate_max(column))
+        assert isnan(number(aggregate_max(column)))
         assert aggregate_n_unique(column) == 5
-        assert isnan(aggregate_first(column)) and isnan(aggregate_last(column))
-    assert isnan(aggregate_min(Column([nan, None, nan], Float64)))
+        assert isnan(number(aggregate_first(column))) and isnan(number(aggregate_last(column)))
+    assert isnan(number(aggregate_min(Column([nan, None, nan], Float64))))
     zeros = Column([-0.0, None, 0.0], Float64)
-    assert [copysign(1.0, f(zeros)) for f in (aggregate_first, aggregate_last)] == [-1.0, 1.0]
+    assert [copysign(1.0, number(f(zeros))) for f in (aggregate_first, aggregate_last)] == [
+        -1.0,
+        1.0,
+    ]
 
 
 @pytest.mark.parametrize("bound,step", [(INT64_MAX, 1), (INT64_MIN, -1)])
@@ -140,8 +144,8 @@ def test_int64_intermediate_overflow(bound: int, step: int) -> None:
 def test_welford_against_exact_rational_oracle(dtype: DType, values: list[int | float]) -> None:
     column = Column(values, dtype)
     with localcontext(prec=3):
-        assert isclose(aggregate_var(column), variance(values), rel_tol=TOLERANCE)
-        assert isclose(aggregate_std(column), stdev(values), rel_tol=TOLERANCE)
+        assert isclose(number(aggregate_var(column)), variance(values), rel_tol=TOLERANCE)
+        assert isclose(number(aggregate_std(column)), stdev(values), rel_tol=TOLERANCE)
 
 
 def test_float64_extremes() -> None:
@@ -158,7 +162,7 @@ def test_float64_extremes() -> None:
     for magnitude in (1e200, 1e-200):
         column = Column([-magnitude, magnitude], Float64)
         assert aggregate_var(column) == (inf if magnitude > 1 else 0.0)
-        assert isclose(aggregate_std(column), sqrt(2) * magnitude, rel_tol=TOLERANCE)
+        assert isclose(number(aggregate_std(column)), sqrt(2) * magnitude, rel_tol=TOLERANCE)
 
 
 def test_exact_float_sum_deviates_from_polars() -> None:
@@ -169,13 +173,15 @@ def test_exact_float_sum_deviates_from_polars() -> None:
 
 def test_std_before_float_rounding_deviates_from_polars() -> None:
     values = [1e300, -1e300]
-    assert isclose(aggregate_std(Column(values, Float64)), sqrt(2) * 1e300, rel_tol=TOLERANCE)
+    assert isclose(
+        number(aggregate_std(Column(values, Float64))), sqrt(2) * 1e300, rel_tol=TOLERANCE
+    )
     assert pl.Series(values).std() == inf
 
 
 def test_nan_max_deviates_from_polars() -> None:
     values = [1.0, nan]
-    assert isnan(aggregate_max(Column(values, Float64)))
+    assert isnan(number(aggregate_max(Column(values, Float64))))
     assert pl.Series(values).max() == 1.0
 
 
@@ -216,8 +222,8 @@ def test_nullable_numeric_reductions(
             if len(valid) < 2:
                 assert result is None
             else:
-                assert result >= 0.0
-                assert isclose(result, reference(valid), rel_tol=TOLERANCE)
+                assert number(result) >= 0.0
+                assert isclose(number(result), reference(valid), rel_tol=TOLERANCE)
         assert (column.numeric_storage().tobytes(), column.validity.to_bytes()) == snapshot
 
 
@@ -240,5 +246,9 @@ def test_numeric_reductions_against_arrow(dtype: DType) -> None:
     assert aggregate_max(column) == pc.max(arrow).as_py()
     assert aggregate_count(column) == pc.count(arrow).as_py()
     assert aggregate_n_unique(column) == pc.count_distinct(arrow, mode="all").as_py()
-    assert isclose(aggregate_var(column), pc.variance(arrow, ddof=1).as_py(), rel_tol=TOLERANCE)
-    assert isclose(aggregate_std(column), pc.stddev(arrow, ddof=1).as_py(), rel_tol=TOLERANCE)
+    assert isclose(
+        number(aggregate_var(column)), pc.variance(arrow, ddof=1).as_py(), rel_tol=TOLERANCE
+    )
+    assert isclose(
+        number(aggregate_std(column)), pc.stddev(arrow, ddof=1).as_py(), rel_tol=TOLERANCE
+    )

@@ -285,6 +285,7 @@ class Series:
     def to_list(self) -> list[CellValue]  # null -> None
     def __getitem__(self, i: int) -> CellValue
     def slice(self, offset: int, length: int) -> Series
+    def __repr__(self) -> str      # налагодження: ім'я, dtype, довжина, ≤ 10 значень
 
     # перетворення і null
     def cast(self, dtype: DType) -> Series            # строго, інакше ComputeError
@@ -328,7 +329,7 @@ DataFrame({'x': {1, 2, 3}})       # TypeError
 DataFrame({'x': iter([1, 2, 3])}) # три рядки
 ```
 
-Непідтримуваний тип комірки дає SchemaError, а ціле поза межами Int64 дає ComputeError. Обидва конструктори використовують спільну функцію series._build_column, тому контракт у них один. Внутрішній Column цієї перевірки не виконує.
+Непідтримуваний тип комірки дає SchemaError, а ціле поза межами Int64 дає ComputeError. Обидва конструктори використовують спільну функцію series.build_column, тому контракт у них один. Внутрішній Column цієї перевірки не виконує.
 
 ## 4.5 Вирази
 
@@ -388,6 +389,7 @@ class DataFrame:
 
     shape: tuple[int, int]   height: int   width: int
     columns: list[str]       schema: dict[str, DType]
+    def __repr__(self) -> str      # налагодження: shape, схема, ≤ 10 рядків
     def column(self, name: str) -> Series          # df['name'] лише для читання
 
     def select(self, *exprs: ExprLike) -> DataFrame
@@ -1101,7 +1103,7 @@ CSV не зберігає типів. Гарантія round-trip потребу
 
 Принцип: кожен компонент перевіряється кількома незалежними способами, і кожен спосіб ловить свій клас помилок. Щоб показати, що тести здатні виявити інжектовані баги, вони перевіряються mutation testing і набором вручну інжектованих помилок (розділ 10.8).
 
-Для статичної перевірки під Python 3.14 використовується `uv run mypy miniframe tests`. У CI обов’язкова перевірка пакета, тестів колонки й спільних стратегій. Повний набір тестів також проходить аналіз у CI. Доки залишаються діагностичні повідомлення у тестах, цей додатковий крок інформаційний.
+Для статичної перевірки під Python 3.14 використовується `uv run mypy miniframe tests`. У CI цей повний запуск над пакетом і всіма тестами обов’язковий (`uv run --locked mypy miniframe tests`), а інформаційного кроку більше немає. Тести з навмисно некоректними аргументами позначають саме цей рядок вузьким `# type: ignore[код]`, а `warn_unused_ignores` не дає таким позначкам застаріти. Винятки для відсутніх stubs pandas і PyArrow залишаються.
 
 ## 10.1 Рівні тестування
 
@@ -1276,7 +1278,7 @@ Patch 21 повторив усі 12 помилок на поточному ко�
 
 ## 11.1 Сценарії
 
-Наявні опційні вимірювання в `tests/benchmarks/test_complexity.py` використовують 2 048 і 4 096 рядків для sort, join, group by, rolling і MF1. Для join кількість пар обмежена подвоєною висотою входу, а для group by використовуються вісім груп або група на кожні два рядки. Наприклад, `uv run pytest -qs tests/benchmarks/test_complexity.py -k hash_join` запускає лише вимірювання hash join. Наступна таблиця окреслює ширші сценарії для емпіричних вимірювань.
+Наявні опційні вимірювання в `tests/benchmarks/test_runtime_benchmarks.py` використовують 2 048 і 4 096 рядків для sort, join, group by, rolling і MF1. Для join кількість пар обмежена подвоєною висотою входу, а для group by використовуються вісім груп або група на кожні два рядки. Наприклад, `uv run pytest -qs tests/benchmarks/test_runtime_benchmarks.py -k hash_join` запускає лише вимірювання hash join. Наступна таблиця окреслює ширші сценарії для емпіричних вимірювань.
 
 | **Сценарій** | **Параметри** | **Що вимірюється** |
 | --- | --- | --- |

@@ -10,9 +10,9 @@ from typing import Literal, Protocol, cast
 from ..column import Column
 from ..dtype import CellValue, DType, Float64, Int64
 from ..errors import SchemaError
-from .arithmetic import _checked_int64
+from .arithmetic import checked_int64
 
-type _AggregateOp = Literal[
+type AggregateOp = Literal[
     "sum", "mean", "min", "max", "count", "len", "n_unique", "std", "var", "first", "last"
 ]
 type _Number = int | float
@@ -33,7 +33,7 @@ class _Accumulator(Protocol):
     def finish(self) -> CellValue: ...
 
 
-class _RemovableAccumulator(_Accumulator, Protocol):
+class RemovableAccumulator(_Accumulator, Protocol):
     """Remove a previously supplied cell and track the number of valid cells."""
 
     count: int
@@ -43,7 +43,7 @@ class _RemovableAccumulator(_Accumulator, Protocol):
 
 @dataclass(slots=True, kw_only=True)
 class _IntegerTotal:
-    mean: bool
+    is_mean: bool
     total: int = 0
     count: int = 0
 
@@ -58,9 +58,9 @@ class _IntegerTotal:
             self.count -= 1
 
     def finish(self) -> int | float | None:
-        if self.mean:
+        if self.is_mean:
             return self.total / self.count if self.count else None
-        return _checked_int64(self.total)
+        return checked_int64(self.total)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -72,7 +72,7 @@ class _FloatTotal:
     removing a NaN or infinity without affecting the exact finite total.
     """
 
-    mean: bool
+    is_mean: bool
     numerator: int = 0
     denominator: int = 1
     count: int = 0
@@ -108,9 +108,9 @@ class _FloatTotal:
             return inf
         if self.negative_inf:
             return -inf
-        if self.mean and self.count == 0:
+        if self.is_mean and self.count == 0:
             return None
-        divisor = self.count if self.mean else 1
+        divisor = self.count if self.is_mean else 1
         try:
             return self.numerator / (self.denominator * divisor)
         except OverflowError:
@@ -196,7 +196,7 @@ def _float_order(value: float) -> tuple[bool, float]:
 
 
 @dataclass(slots=True, kw_only=True)
-class _Extreme:
+class Extreme:
     maximum: bool
     value: CellValue = None
 
@@ -254,8 +254,8 @@ _ALL_DTYPES = frozenset(DType)
 _NUMERIC_DTYPES = frozenset(dtype for dtype in DType if dtype.is_numeric)
 
 
-def _total(dtype: DType, *, mean: bool) -> _RemovableAccumulator:
-    return _IntegerTotal(mean=mean) if dtype is Int64 else _FloatTotal(mean=mean)
+def _total(dtype: DType, *, is_mean: bool) -> RemovableAccumulator:
+    return _IntegerTotal(is_mean=is_mean) if dtype is Int64 else _FloatTotal(is_mean=is_mean)
 
 
 def _valid_numeric_values(column: Column) -> Iterator[_Number]:
@@ -276,11 +276,11 @@ def _column_values(column: Column) -> Iterator[CellValue]:
             yield column.get(i)
 
 
-_REDUCTION_SPECS: dict[_AggregateOp, ReductionSpec] = {
-    "sum": ReductionSpec(_NUMERIC_DTYPES, "input", lambda dtype: _total(dtype, mean=False)),
-    "mean": ReductionSpec(_NUMERIC_DTYPES, Float64, lambda dtype: _total(dtype, mean=True)),
-    "min": ReductionSpec(_ALL_DTYPES, "input", lambda _: _Extreme(maximum=False)),
-    "max": ReductionSpec(_ALL_DTYPES, "input", lambda _: _Extreme(maximum=True)),
+_REDUCTION_SPECS: dict[AggregateOp, ReductionSpec] = {
+    "sum": ReductionSpec(_NUMERIC_DTYPES, "input", lambda dtype: _total(dtype, is_mean=False)),
+    "mean": ReductionSpec(_NUMERIC_DTYPES, Float64, lambda dtype: _total(dtype, is_mean=True)),
+    "min": ReductionSpec(_ALL_DTYPES, "input", lambda _: Extreme(maximum=False)),
+    "max": ReductionSpec(_ALL_DTYPES, "input", lambda _: Extreme(maximum=True)),
     "count": ReductionSpec(
         _ALL_DTYPES, Int64, lambda _: _Count(include_null=False), lambda c: len(c) - c.null_count
     ),
@@ -303,14 +303,14 @@ _REDUCTION_SPECS: dict[_AggregateOp, ReductionSpec] = {
 }
 
 
-def reduction_spec(op: _AggregateOp, dtype: DType) -> ReductionSpec:
+def reduction_spec(op: AggregateOp, dtype: DType) -> ReductionSpec:
     spec = _REDUCTION_SPECS[op]
     if dtype not in spec.accepted:
         raise SchemaError(f"{op} requires a numeric operand, got {dtype.value}")
     return spec
 
 
-def _reduce_column(column: Column, op: _AggregateOp) -> CellValue:
+def _reduce_column(column: Column, op: AggregateOp) -> CellValue:
     if not isinstance(column, Column):
         raise TypeError("expected a Column")
     return reduction_spec(op, column.dtype).reduce(column)
@@ -350,7 +350,7 @@ def _distinct_key(value: CellValue) -> object:
     return _NAN_KEY if isinstance(value, float) and isnan(value) else value
 
 
-def _distinct_indices(columns: tuple[Column, ...], height: int) -> list[int]:
+def distinct_indices(columns: tuple[Column, ...], height: int) -> list[int]:
     if not columns:
         return [0] if height else []
     seen = set()

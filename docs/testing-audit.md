@@ -252,6 +252,43 @@ The strict raw score gives no credit to runner errors or timeouts. A low strict 
 
 The diagnostic-message population differs from the historical 282. Of 35 message-only survivors in Patch 21, 22 are now killed and 13 are on the unreachable paths above. `mutmut tests-for-mutant` confirms that reader mutants select `test_every_prefix_and_byte_replacement` along with the checksum-valid structure and storage tests and the inclusive-limit tests.
 
+### Patch 22 internal-quality changes
+
+Patch 22 changes types, names and structure, not behavior. The Patch 21 campaigns and scores above describe `ff014ea` and are not relabelled. Mutant IDs there keep the names of that tree: `x__to_float__mutmut_*` now targets `to_float`, `_gather` became `gather`, `_children` became `child_expressions`, `_Extreme` became `Extreme`, and `DType.__hash__` no longer exists. No campaign was rerun.
+
+| Production module | Change category |
+|---|---|
+| `bitmap` | Local refactor: the shared `packed_size` helper replaces four byte-count expressions. |
+| `column` | Docstrings for `_StringStorage` and `_CategoricalStorage`. Mechanical rename of the slice bounds. Local refactor: `_build_storage` returns storage and validity together. Named typecode constant. |
+| `dtype` | `INDEX_TYPECODE` constant. `__hash__` removed in favour of the Enum default. |
+| `io/mf_format` | Named sentinel `_Length.VARIABLE` instead of `None`, and the shared byte-count helper. |
+| `ops/sort` | Named record: the `_SortKey` NamedTuple. |
+| `ops/window`, `expr`, `eval`, `lazy/explain` | Mechanical rename: `resolve_min_periods`, `window_size` and `min_periods`. Rank methods derived from their Literal. |
+| `ops/join` | Join modes derived from their Literal. |
+| `kernels/aggregate` | Mechanical rename: `is_mean`, plus underscore removal from shared helpers. |
+| `series`, `frame` | Bounded `__repr__` debugging aids. Underscore removal. |
+| `kernels/arithmetic`, `kernels/cast`, `io/csv_io`, `ops/groupby`, `lazy/frame`, `lazy/optimizer`, `lazy/schema` | Mechanical rename of imported helpers, or annotations only. |
+
+No behavioral correction was needed. A comparison against `ff014ea`, run from an extracted copy of that commit, gave identical results for:
+
+- MF1 bytes of four frames covering every dtype with and without nulls, and their read-back rows;
+- the `explain()` text of ordinary and partitioned rolling expressions;
+- ordinary, partitioned and grouped rolling results.
+
+Targeted single faults were applied to the new code one at a time and restored with a hash check. These are verification probes, not mutation-score observations.
+
+| Fault | Result |
+|---|---|
+| `packed_size` rounds with 6 instead of 7 | Detected: `tests/test_bitmap.py` fails at collection with `IndexError`. |
+| `_build_storage` marks every row valid | Detected by `test_column.py`. |
+| `_build_storage` materializes the input before validation | Detected only by the new `test_construction_consumes_a_single_use_iterator_once`. |
+| Sort keys swap `descending` and `nulls_last` | Detected by `test_sort.py::test_stable_indices_and_null_placement`. |
+| MF1 checks only variable-length buffers, or expects `4 * rows` string offsets | Both detected by `test_mf_format.py::test_schema_descriptors_and_physical_bytes`. |
+| Default `min_periods` becomes 1 | Detected by `test_window.py::test_trailing_frames`. |
+| Rank methods also accept `"first"` | Survived the earlier suite. Detected by the new `test_rank_accepts_exactly_the_documented_methods`. |
+| Join modes drop `"full"`, or also accept `"outer"` | Detected by `test_exact_order_and_schema` and the existing invalid-mode table. |
+| `Series` or `DataFrame` repr previews too many rows | Detected by the repr tests. |
+
 ## Performance observations
 
 The opt-in suite uses seeded inputs, nine single-call rounds after two warmups and median wall time. Both inputs to the joins have two rows per key, so the inner join emits exactly 2n pairs. GroupBy uses eight or n/2 groups. Frame sort includes row gathering. Rolling windows use a minimum of one valid observation. File timings include local filesystem operations and are sensitive to caching.
@@ -272,7 +309,7 @@ The opt-in suite uses seeded inputs, nine single-call rounds after two warmups a
 
 GroupBy and fixed-multiplicity hash join timings are broadly consistent with linear work. The frame sort exceeded 4× on both sequential benchmark runs. The short-window timing ratio varied from 3.42× to 1.72×. A separate instrumented sort counted 19,909 and 43,961 comparisons (2.21×), both below n × ceil(log₂ n). The existing large-window regression checks a linear bound of five column reads per input row. These counts support the expected work on these data. A diagnostic shuffled the order of argsort, gather and whole-frame measurements at 2,048, 4,096 and 8,192 rows (seed 17, two warmups, eleven measured cycles). Median wall times in milliseconds were 11.04/23.77/50.74 for argsort, 6.41/11.49/22.46 for gather, and 15.20/34.16/83.55 for frame sort. The interleaved frame ratios were 2.25× and 2.45×. The sequential timing anomaly remains unexplained. These finite measurements cannot prove asymptotic complexity. No wall-time assertion runs in CI.
 
-For 100,000 distinct integers above the small-int cache, resident object sizes were **829,497 bytes** for the Column and its value/validity storage and **3,600,056 bytes** for the list and its elements (4.34×). This is a resident-size comparison on the tested CPython build. It excludes allocator/process overhead and construction peaks. Reproduce timing and memory measurements with `uv run pytest tests/benchmarks/test_complexity.py -qs --benchmark-json=/tmp/miniframe-bench.json`.
+For 100,000 distinct integers above the small-int cache, resident object sizes were **829,497 bytes** for the Column and its value/validity storage and **3,600,056 bytes** for the list and its elements (4.34×). This is a resident-size comparison on the tested CPython build. It excludes allocator/process overhead and construction peaks. Reproduce timing and memory measurements with `uv run pytest tests/benchmarks/test_runtime_benchmarks.py -qs --benchmark-json=/tmp/miniframe-bench.json`.
 
 ### Patch 20 deterministic work counts
 

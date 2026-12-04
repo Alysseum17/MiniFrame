@@ -14,7 +14,7 @@ _INTEGER = re.compile(r"[+-]?[0-9]+")
 _FLOAT = re.compile(r"[+-]?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
-def _to_int(value: str | float) -> int:
+def to_int(value: str | float) -> int:
     number: Decimal | float
     if isinstance(value, str):
         if not _INTEGER.fullmatch(value):
@@ -29,7 +29,7 @@ def _to_int(value: str | float) -> int:
     return int(number)
 
 
-def _to_float(value: str | int) -> float:
+def to_float(value: str | int) -> float:
     if isinstance(value, int):
         result = float(value)
         if result != value:
@@ -71,9 +71,9 @@ def cast_column(column: Column, dtype: DType) -> Column:
                 if value is None:
                     yield None
                 elif dtype is Int64:
-                    yield _to_int(cast(str | float, value))
+                    yield to_int(cast(str | float, value))
                 else:
-                    yield _to_float(cast(str | int, value))
+                    yield to_float(cast(str | int, value))
             except ValueError as error:
                 raise ComputeError(
                     f"{source.value} to {dtype.value} at position {i}: {error}"

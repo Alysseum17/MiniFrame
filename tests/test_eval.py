@@ -1,15 +1,15 @@
 import operator
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from math import inf, isnan, nan, sqrt
 from typing import get_type_hints
 
 import polars as pl
 import pytest
-from helpers import assert_fails
+from helpers import assert_fails, number
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from strategies import tree_cases
+from strategies import Row, tree_cases
 
 import miniframe as mf
 from miniframe import (
@@ -34,7 +34,7 @@ from miniframe.eval import Scalar, Value, broadcast_scalar, evaluate_expr
 from miniframe.kernels import arithmetic, compare, logic
 
 
-def assert_column(result: Value, dtype: DType, values: list[CellValue]) -> None:
+def assert_column(result: Value, dtype: DType, values: Sequence[CellValue]) -> None:
     assert isinstance(result, Column)
     assert result.dtype is dtype
     assert len(result) == len(values)
@@ -133,7 +133,11 @@ def test_broadcast_errors() -> None:
     assert_fails(
         lambda: broadcast_scalar(Scalar(2), height=-1), ShapeError, "height must be nonnegative"
     )
-    assert_fails(lambda: Scalar(None, "Int64"), SchemaError, "unsupported scalar dtype: 'Int64'")
+    assert_fails(
+        lambda: Scalar(None, "Int64"),  # type: ignore[arg-type]
+        SchemaError,
+        "unsupported scalar dtype: 'Int64'",
+    )
     assert_fails(lambda: Scalar(True, Int64), SchemaError, "Int64 cannot store bool")
     assert_fails(lambda: Scalar(2**63, Int64), ComputeError, "Int64 overflow")
 
@@ -241,7 +245,9 @@ def test_ieee_and_strict_cast() -> None:
     assert_column(
         evaluate_expr(f.is_null(), columns, height=4), Boolean, [False, True, False, False]
     )
-    assert isnan(evaluate_expr(lit(0) / 0, {}, height=0).value)
+    quotient = evaluate_expr(lit(0) / 0, {}, height=0)
+    assert isinstance(quotient, Scalar)
+    assert isnan(number(quotient.value))
     assert_column(evaluate_expr(col("s").cast(Int64), columns, height=4), Int64, [2, None, -5, 0])
 
 
@@ -271,7 +277,7 @@ def test_reuse_and_context_validation() -> None:
         expected = [None if v is None else 2 * v for v in values]
         assert_column(evaluate_expr(expr, columns, height=len(values)), Int64, expected)
         assert_column(columns["a"], Int64, values)
-    missing = defaultdict(lambda: Column([], Int64))
+    missing: defaultdict[str, Column] = defaultdict(lambda: Column([], Int64))
     with pytest.raises(ColumnNotFoundError) as caught:
         evaluate_expr(col("first") + col("second"), missing, height=0)
     assert isinstance(caught.value, SchemaError)
@@ -416,7 +422,7 @@ def test_generated_trees_match_rows_and_polars(
 ) -> None:
     dtype = Boolean if predicate else numeric
     tree = data.draw(tree_cases(dtype, numeric, depth=3))
-    numbers = st.integers(-8, 8)
+    numbers: st.SearchStrategy[int | float] = st.integers(-8, 8)
     if numeric is Float64:
         numbers = numbers.map(lambda v: v / 4)
     samples = data.draw(
@@ -426,7 +432,7 @@ def test_generated_trees_match_rows_and_polars(
         )
     )
     names = ("a", "b", "flag")
-    rows = [dict(zip(names, row, strict=True)) for row in samples]
+    rows: list[Row] = [dict(zip(names, row, strict=True)) for row in samples]
     values = {name: [row[name] for row in rows] for name in names}
     columns = {
         name: Column(xs, Boolean if name == "flag" else numeric) for name, xs in values.items()

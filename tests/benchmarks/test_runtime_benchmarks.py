@@ -1,4 +1,5 @@
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from random import Random
 
@@ -34,6 +35,9 @@ def test_scaling(benchmark: BenchmarkFixture, tmp_path: Path, size: int, case: s
     rng.shuffle(other)
     values = [rng.randrange(-100, 101) for _ in keys]
     df = mf.DataFrame({"k": keys, "v": values})
+    fn: Callable[..., object]
+    args: tuple[object, ...]
+    kwargs: dict[str, object]
     if case == "sort":
         fn, args, kwargs = df.sort, ("k",), {}
     elif case in ("hash_join", "merge_join"):

@@ -10,15 +10,15 @@ from ..expr import (
     _Alias,
     _Binary,
     _Cast,
-    _children,
     _ColumnRef,
     _Fill,
     _Literal,
     _Over,
     _Unary,
-    _without_aliases,
+    child_expressions,
     col,
     output_name,
+    without_aliases,
 )
 from ..kernels.aggregate import reduction_spec
 from ..kernels.compare import comparable
@@ -46,7 +46,7 @@ FIXED_WIDTH = frozenset({Int64, Float64, Boolean})
 
 
 def has_literal_operands(expr: Expr) -> bool:
-    return all(isinstance(_without_aliases(child), _Literal) for child in _children(expr))
+    return all(isinstance(without_aliases(child), _Literal) for child in child_expressions(expr))
 
 
 def total_dtype(expr: Expr, schema: Schema) -> DType | None:
@@ -109,7 +109,7 @@ def result_dtype(expr: Expr, schema: Schema) -> DType | None:
 
 def column_source(expr: Expr) -> str | None:
     """Return the column an expression copies unchanged, if it is a plain reference."""
-    root = _without_aliases(expr)
+    root = without_aliases(expr)
     return root.name if isinstance(root, _ColumnRef) else None
 
 

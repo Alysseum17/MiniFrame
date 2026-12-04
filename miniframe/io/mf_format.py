@@ -3,12 +3,13 @@
 import os
 from array import array
 from dataclasses import dataclass
+from enum import Enum
 from itertools import chain
 from struct import Struct
-from typing import BinaryIO, NamedTuple
+from typing import BinaryIO, Literal, NamedTuple
 from zlib import crc32
 
-from ..bitmap import Bitmap
+from ..bitmap import Bitmap, packed_size
 from ..column import Column, InvariantViolation, _CategoricalStorage, _Storage, _StringStorage
 from ..dtype import Boolean, Categorical, DType, Float64, Int64, String
 from ..errors import CorruptedFileError, SchemaError
@@ -152,15 +153,22 @@ class _ColumnMetadata:
     descriptors: list[_BufferDescriptor]
 
 
-def _lengths(dtype: DType, nullable: bool, rows: int) -> tuple[int | None, ...]:
-    packed = (rows + 7) // 8
+class _Length(Enum):
+    VARIABLE = "variable"
+
+
+type _ExpectedLength = int | Literal[_Length.VARIABLE]
+
+
+def _lengths(dtype: DType, nullable: bool, rows: int) -> tuple[_ExpectedLength, ...]:
+    packed = packed_size(rows)
     validity = (packed,) if nullable else ()
     if dtype is Boolean:
         return validity + (packed,)
     if dtype is String:
-        return validity + (4 * (rows + 1), None)
+        return validity + (4 * (rows + 1), _Length.VARIABLE)
     if dtype is Categorical:
-        return validity + (4 * rows, None)
+        return validity + (4 * rows, _Length.VARIABLE)
     return validity + (8 * rows,)
 
 
@@ -225,7 +233,7 @@ def _validate_layout(columns: dict[str, _ColumnMetadata], rows: int, start: int,
         for descriptor, expected in zip(meta.descriptors, sizes, strict=True):
             if descriptor.offset != start or descriptor.length > min(_MAX_BUFFER, end - start):
                 raise CorruptedFileError(f"Column {name!r}: invalid buffer bounds")
-            if expected is not None and descriptor.length != expected:
+            if expected is not _Length.VARIABLE and descriptor.length != expected:
                 raise CorruptedFileError(f"Column {name!r}: incorrect buffer length")
             start += descriptor.length
     if start != end:

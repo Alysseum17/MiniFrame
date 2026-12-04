@@ -2,33 +2,35 @@
 
 from collections import deque
 from collections.abc import Iterator
-from typing import Literal, cast
+from typing import Final, Literal, cast, get_args
 
 from ..column import Column
 from ..dtype import CellValue, Float64, Int64
-from ..kernels.aggregate import _distinct_key, _Extreme, _RemovableAccumulator, reduction_spec
-from .join import _gather
+from ..kernels.aggregate import Extreme, RemovableAccumulator, _distinct_key, reduction_spec
+from .join import gather
 from .sort import argsort
 
 type CumulativeOp = Literal["sum", "min", "max"]
 type RollingOp = CumulativeOp | Literal["mean"]
 type RankMethod = Literal["average", "min", "max", "dense", "ordinal"]
 
+_RANK_METHODS: Final = get_args(RankMethod.__value__)
 
-def periods(size: int, minimum: int | None) -> int:
-    if type(size) is not int or (minimum is not None and type(minimum) is not int):
+
+def resolve_min_periods(window_size: int, min_periods: int | None) -> int:
+    if type(window_size) is not int or (min_periods is not None and type(min_periods) is not int):
         raise TypeError("window_size and min_periods must be built-in integers")
-    if size < 1:
+    if window_size < 1:
         raise ValueError("window_size must be positive")
-    if minimum is None:
-        return size
-    if not 0 <= minimum <= size:
+    if min_periods is None:
+        return window_size
+    if not 0 <= min_periods <= window_size:
         raise ValueError("min_periods must be between zero and window_size")
-    return minimum
+    return min_periods
 
 
 def validate_rank(method: RankMethod, descending: bool) -> None:
-    if method not in ("average", "min", "max", "dense", "ordinal"):
+    if method not in _RANK_METHODS:
         raise ValueError(f"unsupported ranking method: {method!r}")
     if type(descending) is not bool:
         raise TypeError("descending must be a bool")
@@ -40,25 +42,25 @@ def validate_shift(n: int) -> None:
 
 
 def _rolling_total(
-    column: Column, size: int, minimum: int, state: _RemovableAccumulator
+    column: Column, window_size: int, min_periods: int, state: RemovableAccumulator
 ) -> Iterator[CellValue]:
     for i in range(len(column)):
-        if i >= size:
-            state.remove(column.get(i - size))
+        if i >= window_size:
+            state.remove(column.get(i - window_size))
         state.update(column.get(i))
-        yield state.finish() if state.count >= minimum else None
+        yield state.finish() if state.count >= min_periods else None
 
 
 def _rolling_extreme(
-    column: Column, size: int, minimum: int, state: _Extreme
+    column: Column, window_size: int, min_periods: int, state: Extreme
 ) -> Iterator[CellValue]:
     candidates: deque[int] = deque()
     count = 0
     empty = state.finish()
     for i in range(len(column)):
-        if i >= size:
-            count -= column.validity.get(i - size)
-            if candidates and candidates[0] == i - size:
+        if i >= window_size:
+            count -= column.validity.get(i - window_size)
+            if candidates and candidates[0] == i - window_size:
                 candidates.popleft()
         value = column.get(i)
         if value is not None:
@@ -70,17 +72,17 @@ def _rolling_extreme(
                     break
                 candidates.pop()
             candidates.append(i)
-        yield column.get(candidates[0]) if candidates and count >= minimum else empty
+        yield column.get(candidates[0]) if candidates and count >= min_periods else empty
 
 
-def rolling(column: Column, op: RollingOp, size: int, minimum: int | None) -> Column:
-    threshold = periods(size, minimum)
+def rolling(column: Column, op: RollingOp, window_size: int, min_periods: int | None) -> Column:
+    threshold = resolve_min_periods(window_size, min_periods)
     spec = reduction_spec(op, column.dtype)
     state = spec.accumulator(column.dtype)
-    if isinstance(state, _Extreme):
-        values = _rolling_extreme(column, size, threshold, state)
+    if isinstance(state, Extreme):
+        values = _rolling_extreme(column, window_size, threshold, state)
     else:
-        values = _rolling_total(column, size, threshold, cast(_RemovableAccumulator, state))
+        values = _rolling_total(column, window_size, threshold, cast(RemovableAccumulator, state))
     return Column(values, spec.output_dtype(column.dtype))
 
 
@@ -129,4 +131,4 @@ def rank(column: Column, method: RankMethod, descending: bool) -> Column:
 def shift(column: Column, n: int) -> Column:
     validate_shift(n)
     length = len(column)
-    return _gather(column, [i - n if 0 <= i - n < length else None for i in range(length)])
+    return gather(column, [i - n if 0 <= i - n < length else None for i in range(length)])

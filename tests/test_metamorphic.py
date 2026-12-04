@@ -2,7 +2,7 @@ from math import inf, isnan, nan
 
 import duckdb
 import polars as pl
-from helpers import assert_fails
+from helpers import assert_fails, integer
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from strategies import TreeCase, frames, join_tables, physical_snapshot, tree_cases
@@ -40,7 +40,7 @@ def test_filter_partition_and_commutation(rows: list[tuple], p: TreeCase, q: Tre
         i for i, r in enumerate(df.to_dicts()) if p.row_value(r) is True and q.row_value(r) is True
     ]
     partitions = [df.filter(expr)["id"].to_list() for expr in (p.expr, ~p.expr, p.expr.is_null())]
-    assert sorted(i for part in partitions for i in part) == list(range(len(rows)))
+    assert sorted(integer(i) for part in partitions for i in part) == list(range(len(rows)))
 
 
 @settings(deadline=None)

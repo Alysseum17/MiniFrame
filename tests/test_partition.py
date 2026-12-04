@@ -1,7 +1,9 @@
+from collections.abc import Sequence
 from itertools import chain
 from math import copysign, isnan, nan
 
 import pytest
+from helpers import number
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from strategies import FLOAT_EDGES, sized_lists
@@ -15,7 +17,7 @@ def key_token(row: tuple[CellValue, ...]) -> tuple[object, ...]:
     return tuple("NaN" if isinstance(x, float) and isnan(x) else x for x in row)
 
 
-def partition_of(rows: list[tuple[CellValue, ...]], dtypes: tuple[DType, ...]) -> Partition:
+def partition_of(rows: Sequence[tuple[CellValue, ...]], dtypes: tuple[DType, ...]) -> Partition:
     keys = [Column([row[i] for row in rows], dtype) for i, dtype in enumerate(dtypes)]
     return Partition.from_keys(keys, len(rows))
 
@@ -65,7 +67,7 @@ def test_broadcast_repeats_each_group_value_at_its_rows() -> None:
     partition = partition_of([("b",), ("a",), ("b",)], (String,))
     result = partition.broadcast(Column([-0.0, None], Float64))
     assert result.to_list() == [-0.0, None, -0.0]
-    assert copysign(1, result.get(0)) == -1
+    assert copysign(1, number(result.get(0))) == -1
 
 
 @settings(deadline=None)

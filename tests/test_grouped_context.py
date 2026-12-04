@@ -2,6 +2,7 @@ import operator
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import copysign, inf, isclose, isnan, nan
+from typing import get_args
 
 import polars as pl
 import pytest
@@ -32,6 +33,7 @@ from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.eval import _reduce_within_groups, evaluate_grouped
 from miniframe.expr import is_row_local, root_aggregation, walk
 from miniframe.ops.groupby import Partition
+from miniframe.ops.window import RankMethod
 
 A = col("a")
 NESTED_OVER = "^over cannot be nested inside a grouped aggregate$"
@@ -597,7 +599,7 @@ def window_of(draw: st.DrawFn, operand: Expr) -> Expr:
             op = draw(st.sampled_from(["sum", "mean", "min", "max"]))
             return getattr(operand, "rolling_" + op)(size, draw(st.integers(0, size)))
         case _:
-            method = draw(st.sampled_from(["average", "min", "max", "dense", "ordinal"]))
+            method = draw(st.sampled_from(get_args(RankMethod.__value__)))
             return operand.rank(method, draw(st.booleans()))
 
 
@@ -652,7 +654,7 @@ def cases(draw: st.DrawFn, *, local: bool) -> Case:
         st.none() | st.booleans(),
         st.none() | st.sampled_from(["", "a", "я"]),
     )
-    rows = [(*k, *draw(values)) for k in keys]
+    rows: list[Record] = [(*k, *draw(values)) for k in keys]
     names = draw(st.sampled_from([("f",), ("s",), ("f", "s"), ("s", "f")]))
     return Case(rows, names, draw(aggregates(local=local)))
 
@@ -739,11 +741,11 @@ def test_row_local_operands_never_gather_groups(monkeypatch: pytest.MonkeyPatch)
 
 def test_one_partition_serves_every_aggregate(monkeypatch: pytest.MonkeyPatch) -> None:
     heights: list[int] = []
-    build = Partition.from_keys.__func__
+    build = Partition.from_keys
 
     def trace(cls: type[Partition], keys: tuple[Column, ...], height: int) -> Partition:
         heights.append(height)
-        return build(cls, keys, height)
+        return build(keys, height)
 
     monkeypatch.setattr(Partition, "from_keys", classmethod(trace))
     sample().group_by("k").agg(A.sum(), A.cum_sum().max().alias("b"), A.rank().max().alias("c"))

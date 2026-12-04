@@ -5,7 +5,7 @@ from typing import cast
 
 import polars as pl
 import pytest
-from helpers import assert_fails
+from helpers import assert_fails, number
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import frame_snapshot
@@ -13,6 +13,7 @@ from strategies import frame_snapshot
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ColumnNotFoundError,
     ComputeError,
     DataFrame,
@@ -107,7 +108,7 @@ def test_from_series() -> None:
             id="explicit-float-with-int",
         ),
         pytest.param(
-            lambda: DataFrame({1: [1]}),
+            lambda: DataFrame({1: [1]}),  # type: ignore[dict-item]
             SchemaError,
             "column name must be a string",
             id="nonstring-data-key",
@@ -119,28 +120,34 @@ def test_from_series() -> None:
             id="schema-key-absent-from-data",
         ),
         pytest.param(
-            lambda: DataFrame(schema={"a": None}),
+            lambda: DataFrame(schema={"a": None}),  # type: ignore[dict-item]
             SchemaError,
             "invalid dtype for 'a'",
             id="unsupported-schema-dtype",
         ),
         pytest.param(
-            lambda: DataFrame(schema={1: Int64}),
+            lambda: DataFrame(schema={1: Int64}),  # type: ignore[dict-item]
             SchemaError,
             "column name must be a string",
             id="nonstring-schema-key",
         ),
         pytest.param(
-            lambda: DataFrame(schema=[]),
+            lambda: DataFrame(schema=[]),  # type: ignore[arg-type]
             SchemaError,
             "schema must be a mapping",
             id="schema-is-list",
         ),
         pytest.param(
-            lambda: DataFrame([1]), TypeError, "data must be a mapping", id="data-is-list"
+            lambda: DataFrame([1]),  # type: ignore[arg-type]
+            TypeError,
+            "data must be a mapping",
+            id="data-is-list",
         ),
         pytest.param(
-            lambda: DataFrame.from_series([1]), TypeError, "expected a Series", id="nonseries-input"
+            lambda: DataFrame.from_series([1]),  # type: ignore[list-item]
+            TypeError,
+            "expected a Series",
+            id="nonseries-input",
         ),
         pytest.param(
             lambda: DataFrame.from_series([Series("x", [1])] * 2),
@@ -298,7 +305,7 @@ def test_assignment_is_rejected(name: str) -> None:
     frame = sample_projection_frame()
 
     def assign() -> None:
-        frame[name] = Series(name, [10, 20, 30])
+        frame[name] = Series(name, [10, 20, 30])  # type: ignore[index]
 
     assert_fails(assign, TypeError, "'DataFrame' object does not support item assignment", frame)
 
@@ -382,7 +389,7 @@ def test_sort_rejects_invalid_keys_or_flags(
     by: object, options: dict, error: type[Exception], message: str
 ) -> None:
     frame = sample_projection_frame()
-    assert_fails(lambda: frame.sort(by, **options), error, message, frame)
+    assert_fails(lambda: frame.sort(by, **options), error, message, frame)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -398,7 +405,7 @@ def test_unique_rejects_invalid_subset(
     subset: object, error: type[Exception], message: str
 ) -> None:
     frame = sample_projection_frame()
-    assert_fails(lambda: frame.unique(subset), error, message, frame)
+    assert_fails(lambda: frame.unique(subset), error, message, frame)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -415,7 +422,7 @@ def test_drop_nulls_rejects_invalid_subset(
     subset: object, error: type[Exception], message: str
 ) -> None:
     frame = sample_projection_frame()
-    assert_fails(lambda: frame.drop_nulls(subset), error, message, frame)
+    assert_fails(lambda: frame.drop_nulls(subset), error, message, frame)  # type: ignore[arg-type]
 
 
 def test_result_height_guard(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -501,7 +508,7 @@ def test_float_and_categorical_keys() -> None:
     assert df.sort(-col("id"))["id"].to_list() == list(reversed(range(7)))
     unique = df["f"].unique()
     assert unique.equals(Series("f", [nan, None, 0.0]))
-    assert copysign(1, unique[2]) == -1
+    assert copysign(1, number(unique[2])) == -1
     assert not df.equals(df, null_equal=False)
 
 
@@ -525,7 +532,7 @@ def test_vstack_preserves_order_values_and_schema() -> None:
     assert both.head(2).equals(left)
     assert both.tail(3).equals(right)
     assert both.schema == schema
-    assert copysign(1, both["f"][1]) == -1
+    assert copysign(1, number(both["f"][1])) == -1
     assert both.vstack(right).tail(6).equals(right.vstack(right))
     assert both.head(0).vstack(left).vstack(right.head(0)).equals(left)
     assert list(both.to_dicts()[0]) == list(schema)
@@ -629,13 +636,18 @@ def test_row_operations_against_python(
             assert len(column) == frame.height
     expr = col("id") * 2 + 1
     reference = evaluate_expr(expr, {"id": Column(range(len(rows)), Int64)}, height=len(rows))
+    assert isinstance(reference, Column)
     assert df.select(expr)["id"].to_list() == reference.to_list()
     copy = df.head(n).vstack(df.tail(max(0, len(rows) - n)))
     assert df.equals(copy) and copy.equals(df)
 
 
 def test_polars_eager_pipeline() -> None:
-    data = {"k": [2, None, 1, 2, 2], "v": [5, 9, 4, 6, 7], "flag": [True, True, None, False, True]}
+    data: dict[str, list[CellValue]] = {
+        "k": [2, None, 1, 2, 2],
+        "v": [5, 9, 4, 6, 7],
+        "flag": [True, True, None, False, True],
+    }
     df = DataFrame(data)
     ref = pl.DataFrame(data)
     result = df.with_columns((col("v") * 2).alias("v")).filter(col("flag")).sort("k").unique(["k"])
@@ -660,11 +672,11 @@ def test_unique_all_columns_and_boolean_filter() -> None:
 type Build = Callable[[object, DType | None], Series]
 
 
-def build_series(values: object, dtype: DType | None = None) -> Series:
+def build_series(values: Iterable[object], dtype: DType | None = None) -> Series:
     return Series("a", values, dtype)
 
 
-def build_frame_column(values: object, dtype: DType | None = None) -> Series:
+def build_frame_column(values: Iterable[object], dtype: DType | None = None) -> Series:
     return DataFrame({"a": values}, schema=None if dtype is None else {"a": dtype})["a"]
 
 
@@ -881,3 +893,51 @@ def test_non_reflexive_frame_equality_when_nulls_do_not_match() -> None:
     frame = DataFrame({"x": [1, None]})
     assert frame.equals(frame)
     assert frame.equals(frame, null_equal=False) is False
+
+
+@pytest.mark.parametrize(
+    ("frame", "expected"),
+    [
+        (DataFrame(), "DataFrame(shape=(0, 0), schema={})"),
+        (
+            DataFrame(schema={"a": Int64, "b": String}),
+            "DataFrame(shape=(0, 2), schema={'a': Int64, 'b': String})",
+        ),
+        (
+            DataFrame({"a": [1, 2, 3]}).select(),
+            "DataFrame(shape=(3, 0), schema={})\n  ()\n  ()\n  ()",
+        ),
+        (
+            DataFrame(
+                {"f": [-0.0, nan, None], "s": ["x", None, "'"], "b": [True, None, False]},
+                schema={"s": Categorical},
+            ),
+            "DataFrame(shape=(3, 3), schema={'f': Float64, 's': Categorical, 'b': Boolean})\n"
+            "  (-0.0, 'x', True)\n"
+            "  (nan, None, None)\n"
+            '  (None, "\'", False)',
+        ),
+        (
+            DataFrame({"k": range(13)}),
+            "DataFrame(shape=(13, 1), schema={'k': Int64})\n"
+            + "".join(f"  ({i},)\n" for i in range(10))
+            + "  ... 3 more rows",
+        ),
+    ],
+)
+def test_repr_shows_shape_schema_and_bounded_rows(frame: DataFrame, expected: str) -> None:
+    assert repr(frame) == expected
+
+
+def test_repr_reads_only_preview_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = DataFrame({"a": range(5_000), "b": [None] * 5_000}, schema={"b": String})
+    read: list[int] = []
+    get = Column.get
+
+    def counted(column: Column, index: int) -> CellValue:
+        read.append(index)
+        return get(column, index)
+
+    monkeypatch.setattr(Column, "get", counted)
+    assert repr(frame).endswith("  (9, None)\n  ... 4990 more rows")
+    assert sorted(read) == sorted(list(range(10)) * 2)
