@@ -134,6 +134,8 @@ SELECT ['id', col('amount').alias('total')]
 - [MF1 format](docs/mf1-format.md): the binary file layout
 - [Testing audit](docs/testing-audit.md): final coverage, mutation, fault-injection, benchmark and
   core-size evidence
+- [Final mutation audit](docs/final-mutation-audit.md): all survivor classifications and focused
+  detections
 - [Injected bugs](docs/injected-bugs.md): the design faults and instructor sabotages
 - [Feedback tracker](docs/FEEDBACK_TRACKER.md): the status of every midterm feedback item
 
@@ -142,7 +144,14 @@ SELECT ['id', col('amount').alias('total')]
 The design document's MVP and both selected extensions, partitioned windows and LazyFrame, are
 implemented and tested. Counted with cloc under the midterm Appendix A classification, the
 algorithmic core has 3,557 lines, or 3,218 without the judgment files added since that count was made
-(`docs/testing-audit.md`). Remaining open items are listed in the feedback tracker.
+(`docs/testing-audit.md`).
+
+The [frozen mutation campaign](docs/testing-audit.md#final-frozen-mutation-campaign) ran 5,905
+mutants across 23 modules at `276fd03afa3acf9b798d9e0be604035a2350ebc1`. Its strict score was
+83.66%. The instructor-methodology figure was 96.33%, including 736 mutmut runner errors mapped
+to timeout. All 217 survivors were reviewed. Focused regression checks detected all 40 identified
+testing gaps in separate runs. The original campaign results are preserved. The submission suite passed
+3,032 tests in the CI profile with 99.34% combined statement and branch coverage.
 
 ## Development
 

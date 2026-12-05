@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 from strategies import Row, tree_cases
 
 import miniframe as mf
+import miniframe.column as column_storage
 from miniframe import (
     Boolean,
     Categorical,
@@ -106,6 +107,23 @@ def test_scalar_expressions(
     result = evaluate_expr(expr, {}, height=height)
     assert result == Scalar(expected, dtype)
     assert type(result.value) is type(expected)
+
+
+@pytest.mark.parametrize(
+    ("expr", "dtype", "expected"),
+    [
+        pytest.param(lit(None) == "wide", Boolean, None, id="compare"),
+        pytest.param(lit("wide").cast(String), String, "wide", id="cast"),
+        pytest.param(lit("wide").fill_null(""), String, "wide", id="fill"),
+    ],
+)
+def test_scalar_text_needs_only_one_cell_of_string_storage(
+    monkeypatch: pytest.MonkeyPatch, expr: Expr, dtype: DType, expected: CellValue
+) -> None:
+    monkeypatch.setattr(column_storage, "_INT32_MAX", 4)
+    selected = mf.DataFrame({"row": [0]}).select(expr.alias("out"))
+    assert selected.schema == {"out": dtype}
+    assert selected.rows() == [(expected,)]
 
 
 @pytest.mark.parametrize("height", [0, 1, 2, 17])

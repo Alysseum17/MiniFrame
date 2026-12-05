@@ -2,7 +2,7 @@ import os
 import subprocess
 import sys
 import tracemalloc
-from collections.abc import Buffer, Callable
+from collections.abc import Buffer, Callable, Iterator
 from errno import EACCES, EBADF, EEXIST, EIO, ENOENT, ENOSPC
 from io import BufferedReader, BufferedWriter, BytesIO, FileIO
 from pathlib import Path
@@ -1016,6 +1016,15 @@ def write_in_subprocess(path: Path, umask: int) -> None:
     )
 
 
+@pytest.fixture
+def permission_umask() -> Iterator[None]:
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
 @POSIX
 def test_h3_written_file_gets_ordinary_permissions(tmp_path: Path) -> None:
     path = tmp_path / "frame.mf"
@@ -1083,6 +1092,7 @@ def test_replacing_a_symbolic_link_creates_an_ordinary_file(tmp_path: Path) -> N
 
 
 @POSIX
+@pytest.mark.usefixtures("permission_umask")
 def test_new_file_matches_an_ordinary_file(tmp_path: Path) -> None:
     path, ordinary = tmp_path / "frame.mf", tmp_path / "ordinary"
     ordinary.write_bytes(b"")
@@ -1092,6 +1102,7 @@ def test_new_file_matches_an_ordinary_file(tmp_path: Path) -> None:
 
 
 @POSIX
+@pytest.mark.usefixtures("permission_umask")
 def test_replacement_is_private_until_its_permissions_are_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

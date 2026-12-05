@@ -27,6 +27,7 @@ from miniframe.expr import _Literal, with_children
 from miniframe.lazy import optimizer, plan
 from miniframe.lazy.explain import format_expr
 from miniframe.lazy.optimizer import fold_constants, optimize_plan
+from miniframe.lazy.schema import result_dtype
 
 type Frame = Any
 type Pipeline = Callable[[Frame], Frame]
@@ -499,6 +500,60 @@ def test_derived_schemas_allow_combination(
 
     assert filters(build(DF.lazy())) == 1
     assert_agreement(build)
+
+
+@pytest.mark.parametrize(
+    ("expression", "dtype", "rows"),
+    [
+        pytest.param(col("flag").cast(Int64), Int64, [(1,), (0,)], id="cast"),
+        pytest.param(-col("a"), Int64, [(-3,), (-6,)], id="negate"),
+        pytest.param(col("a") + 2, Int64, [(5,), (8,)], id="add"),
+        pytest.param(col("a") - 2, Int64, [(1,), (4,)], id="subtract"),
+        pytest.param(col("a") * 0.5, Float64, [(1.5,), (3.0,)], id="mixed-multiply"),
+        pytest.param(col("a") / 2, Float64, [(1.5,), (3.0,)], id="divide"),
+        pytest.param(col("a").sum().over("flag"), Int64, [(3,), (6,)], id="partitioned-sum"),
+    ],
+)
+def test_inferred_dtype_matches_successful_projection(
+    expression: Expr, dtype: DType, rows: list[tuple[CellValue, ...]]
+) -> None:
+    frame = DataFrame({"a": [3, 6], "flag": [True, False]})
+    selected = frame.lazy().select(expression.alias("out")).collect(optimize=False)
+    assert selected.schema == {"out": dtype}
+    assert selected.rows() == rows
+    assert result_dtype(expression, dict(frame.schema)) is dtype
+
+
+def test_schema_inferred_after_dropping_every_column() -> None:
+    query = (
+        DataFrame({"a": [1, 2]})
+        .lazy()
+        .drop("a")
+        .with_columns(lit(True).alias("keep"))
+        .filter(col("keep"))
+        .filter(col("keep"))
+    )
+    assert filters(query) == 1
+    assert query.collect().rows() == query.collect(optimize=False).rows() == [(True,), (True,)]
+
+
+def test_schema_inferred_after_renaming_every_column() -> None:
+    query = (
+        DataFrame({"a": [1, 2, 3], "b": [7, 1, 9]})
+        .lazy()
+        .rename({"a": "x", "b": "y"})
+        .filter(col("x") > 1)
+        .filter(col("y") > 5)
+    )
+    assert filters(query) == 1
+    assert "RENAME ['a' -> 'x', 'b' -> 'y']" in optimized(query).splitlines()[1]
+    assert query.collect().rows() == query.collect(optimize=False).rows() == [(3, 9)]
+
+
+def test_folds_scalar_subexpression_in_unpushable_predicate() -> None:
+    query = DataFrame({"a": [1, 2, 3]}).lazy().filter(col("a") + (lit(1) + 2) > 4)
+    assert "FILTER [((col('a') + lit(3)) > lit(4))]" in optimized(query)
+    assert query.collect().rows() == query.collect(optimize=False).rows() == [(2,), (3,)]
 
 
 @pytest.mark.parametrize(

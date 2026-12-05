@@ -1,5 +1,30 @@
 # Fault injection
 
+## Final replay on the frozen source
+
+All four existing catalogs were replayed against the production code at
+`276fd03afa3acf9b798d9e0be604035a2350ebc1`, using the frozen tests and the `mutation`
+Hypothesis profile. Each edit was required to apply exactly once in a separate writable copy.
+The same selection passed on the clean copy before injection. The mutated package imported
+successfully, and the selected pytest tests reported a failure for every fault.
+
+| Catalog | Detected | Clean controls |
+|---|---:|---|
+| Instructor sabotages | 18 of 18 | All passed |
+| Design faults | 12 of 12 | All passed |
+| Historical mutation-gap variants | 13 of 13 | All passed |
+| Patch 21 survivor-derived faults | 18 of 18 | All passed |
+
+Six fault edits were adapted to the current source. S13 made null placement depend on descending
+order inside `_precedes`. S14 counted positions rather than valid values in both rolling paths.
+S16 removed the current eager sort sequence guard. S18 kept the Boolean check but bypassed the
+registry dtype guard for other inputs. D03 chose the right merge run on ties through the Boolean
+sort predicate. D09 removed deque expiry at the current `window_size` boundary. The original
+scenarios and the original expected failures were retained.
+
+The [final mutation audit](final-mutation-audit.md#focused-detections) records the separate
+40 saved-mutant replays against the strengthened submission tests.
+
 ## Fault replay on the Patch 23 source
 
 Patch 23 replayed every catalog on the Patch 23 source (`8e9e347` plus the Patch 23 working tree, whose production changes are docstrings only). The catalogs were not replayed after Patch 23.1 replaced the sort comparator; the changed `ops/sort.py` was checked by a targeted mutmut run instead (testing-audit). The Patch 21 harness applied each fault to a disposable copy, ran a clean control of the same test selection first and restored the pristine sources between faults. The fault edits were mapped to the Patch 22 names (`check_sequence`, `distinct_indices`, `Extreme`, `child_expressions`, `window_size`, `min_periods`). Every edit applied exactly once and every control passed.

@@ -1,8 +1,153 @@
 # MiniFrame quality audit
 
-## Final audit (Patch 23 and 23.1)
+## Final frozen mutation campaign
 
-This section describes the final source: commit `8e9e347` plus the uncommitted Patch 23 and Patch 23.1 changes. Production changes are the contract docstrings of Patch 23 and the Boolean sort predicate of Patch 23.1 (STY-11). The later sections keep earlier results and name the commit each one ran against. They are not results for the final source unless this section says so.
+The completed full campaign ran against `276fd03afa3acf9b798d9e0be604035a2350ebc1` on `dev`. Its persistent root is
+`~/.local/state/miniframe/mutation/276fd03afa3acf9b798d9e0be604035a2350ebc1/`.
+The original aggregates, per-mutant results and actual saved diffs are in `results/report.md`,
+`results/combined.json`, `results/survivors.json` and `results/{A,B,C}/`. Attempt metadata,
+checkpoints and logs remain in `metadata/` and `logs/`.
+
+The audit checked the commit and Git blob inventory, copied source and test blobs, configuration
+checksums, runtime versions, completed metadata, CLI result listings, native CI JSON,
+per-mutant rows, generated function indexes, checkpoints, survivor diffs and exported log copies.
+The three scopes below contain 23 distinct files and 5,905 unique mutant IDs. Every ID has a
+recorded final verdict. Untested, uncovered, skipped, interrupted, suspicious, segfault and
+type-check results all have zero entries.
+
+### Environment and scope
+
+All campaigns used CPython 3.14.10, mutmut 3.8.1, pytest 9.2.0 and Hypothesis 6.170.17.
+They used the `mutation` profile with 30 examples, deterministic generation and no
+Hypothesis deadline. The pytest selection was `tests/` with opt-in benchmarks excluded.
+Mutmut ran sequential campaigns with a forkserver, no warmup and at most 12 workers.
+The successful preflight ran 3,015 clean tests. Campaign C's first attempt ended during stats
+collection when instrumentation exhausted Python's 1,000-frame recursion budget in
+`test_deep_plans_are_optimized_without_extra_recursion`. The uninstrumented control passed.
+C's isolated mutmut entry point sets 4,000 for `run`, inherited by forked processes.
+C resumed the same 1,310 mutant IDs. Neither the frozen source, the frozen tests nor the
+recorded mutation configuration changed.
+
+Strict score is pytest failures divided by all generated mutants. The instructor-methodology
+figure follows the existing reporting convention of dividing pytest failures plus all
+mutmut-labelled timeouts by generated mutants. That second figure includes exit 255.
+The evidence below distinguishes these outcomes from verified pytest failures. Process
+durations include generation and control tests and exclude downtime and export. C's 629.8 s
+includes 45.3 s for the failed attempt and 584.5 s for the successful resume.
+
+| Scope | Total | Killed | Survived | mutmut timeouts | Exit 255 subset | Strict | Instructor method | Process time (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 1853 | 1660 | 64 | 129 | 121 | 89.58% | 96.55% | 1344.4 |
+| B | 2742 | 2049 | 74 | 619 | 615 | 74.73% | 97.30% | 3896.0 |
+| C | 1310 | 1231 | 79 | 0 | 0 | 93.97% | 93.97% | 629.8 |
+| A+B | 4595 | 3709 | 138 | 748 | 736 | 80.72% | 97.00% | 5240.4 |
+| A+B+C | 5905 | 4940 | 217 | 748 | 736 | 83.66% | 96.33% | 5870.2 |
+
+### Module totals and exact campaign scopes
+
+| Scope | Module | Total | Killed | Survived | mutmut timeouts | Exit 255 subset | Strict | Instructor method |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | `miniframe/bitmap.py` | 205 | 98 | 1 | 106 | 106 | 47.80% | 99.51% |
+| A | `miniframe/kernels/logic.py` | 49 | 49 | 0 | 0 | 0 | 100.00% | 100.00% |
+| A | `miniframe/kernels/compare.py` | 119 | 118 | 1 | 0 | 0 | 99.16% | 99.16% |
+| A | `miniframe/ops/sort.py` | 157 | 151 | 5 | 1 | 0 | 96.18% | 96.82% |
+| A | `miniframe/ops/join.py` | 376 | 353 | 18 | 5 | 0 | 93.88% | 95.21% |
+| A | `miniframe/ops/groupby.py` | 85 | 73 | 12 | 0 | 0 | 85.88% | 85.88% |
+| A | `miniframe/ops/window.py` | 231 | 212 | 2 | 17 | 15 | 91.77% | 99.13% |
+| A | `miniframe/io/_atomic.py` | 83 | 73 | 10 | 0 | 0 | 87.95% | 87.95% |
+| A | `miniframe/io/mf_format.py` | 548 | 533 | 15 | 0 | 0 | 97.26% | 97.26% |
+| B | `miniframe/column.py` | 706 | 342 | 10 | 354 | 354 | 48.44% | 98.58% |
+| B | `miniframe/dtype.py` | 19 | 1 | 0 | 18 | 18 | 5.26% | 100.00% |
+| B | `miniframe/kernels/arithmetic.py` | 217 | 207 | 7 | 3 | 0 | 95.39% | 96.77% |
+| B | `miniframe/kernels/cast.py` | 112 | 109 | 3 | 0 | 0 | 97.32% | 97.32% |
+| B | `miniframe/kernels/aggregate.py` | 346 | 317 | 29 | 0 | 0 | 91.62% | 91.62% |
+| B | `miniframe/eval.py` | 453 | 426 | 16 | 11 | 10 | 94.04% | 96.47% |
+| B | `miniframe/expr.py` | 501 | 333 | 8 | 160 | 160 | 66.47% | 98.40% |
+| B | `miniframe/frame.py` | 388 | 314 | 1 | 73 | 73 | 80.93% | 99.74% |
+| C | `miniframe/io/_path.py` | 10 | 10 | 0 | 0 | 0 | 100.00% | 100.00% |
+| C | `miniframe/io/csv_io.py` | 340 | 326 | 14 | 0 | 0 | 95.88% | 95.88% |
+| C | `miniframe/lazy/explain.py` | 164 | 154 | 10 | 0 | 0 | 93.90% | 93.90% |
+| C | `miniframe/lazy/optimizer.py` | 472 | 446 | 26 | 0 | 0 | 94.49% | 94.49% |
+| C | `miniframe/lazy/plan.py` | 59 | 59 | 0 | 0 | 0 | 100.00% | 100.00% |
+| C | `miniframe/lazy/schema.py` | 265 | 236 | 29 | 0 | 0 | 89.06% | 89.06% |
+
+### Timeout and runner evidence
+
+The frozen raw counts are 4,940 exit 1, 217 exit 0, 12 exit −24 and 736 exit 255.
+The installed mutmut 3.8.1 maps both −24 (SIGXCPU) and 255 to `timeout`.
+The forkserver catches an exception escaping its test runner and calls `os._exit(-1)`,
+which the parent reads as 255. In this installed runner, pytest exit 4 raises
+`BadTestExecutionCommandsException`. A mutation can trigger that path by breaking a
+test module during collection when mutmut requests one of its test nodes. A runner
+configuration error can also trigger it. Worker standard output and error are redirected
+to the null device. The forkserver delivers the status without the measured child
+duration and the parent stores 0.0 for every per-mutant duration. These logs therefore
+cannot establish the individual cause of every historical 255 or distinguish a CPU
+resource-limit signal from the wall-clock watchdog, which also sends SIGXCPU.
+
+Selected nodes for the window bounds, scalar dtype and DataFrame constructor mutants
+also reproduced the installed runner's command exception. Each identical node returned
+0 through that runner on the instrumented original.
+
+| Frozen verdict | Focused isolated checks | Evidence |
+| --- | --- | --- |
+| −24, nine nontermination candidates | Sort `x_argsort__mutmut_115`; join `x__run_end__mutmut_2`, `16`, `17` and `x_sort_merge_join_pairs__mutmut_23`, `28`; window `x_rank__mutmut_31`, `32`; eval `x_broadcast_scalar__mutmut_27` | Each concrete input passed on the original function and reached SIGXCPU with the saved mutant active under a two-second CPU cap. The diffs stall loop progress or remove the bound from `repeat`. |
+| −24, three remaining signals | `miniframe.kernels.arithmetic.x_multiply__mutmut_4`, `5`, `6` | Each removes a required call argument and failed the existing arithmetic selection with TypeError. Its clean control passed. These replays support genuine assertion-path detection via pytest failures. They do not establish why the original worker received SIGXCPU. |
+| 255, eight body failures | Bitmap `xǁBitmapǁslice__mutmut_1` and `xǁBitmapǁfrom_bools__mutmut_1`; column `x__build_storage__mutmut_1`, `x__check_bitmap__mutmut_1`; dtype `xǁDTypeǁaccepts__mutmut_1`; expr `xǁExprǁ__eq____mutmut_4`; eval `x_evaluate_expr__mutmut_1`; frame `xǁDataFrameǁ_slice_end__mutmut_1` | With collection allowed to continue, existing test bodies failed and their selections passed on the instrumented original. The expression case also broke collection for a lazy test module. |
+| 255, four collection-only failures in the selected replay | Window `x_resolve_min_periods__mutmut_2`; dtype `x_scalar_dtype__mutmut_1`; expr `xǁExprǁover__mutmut_1`; frame `xǁDataFrameǁ__init____mutmut_1` | Test-module construction failed with the mutant active. The same modules collected and ran on the instrumented original. These outcomes establish collection breakage in the replay. |
+
+The remaining 724 exit-255 records were not replayed. No automatic kill credit was assigned to
+them or to the four collection-only samples in the strict score. The instructor-methodology
+figure is a mechanical comparison with the convention above. The frozen verdicts were kept
+as exported, without substituting the new observations into the historical totals.
+
+### Historical A+B comparison
+
+Patch 21 ran at `ccc3d25f09fe13711d856af6c9eb5eeffc3ade9a`. The A and B module paths
+match exactly. Both workflows used the same mutation profile, Python and mutmut versions,
+forkserver and test selection. Patch 21 used three workers for A and the first part of B, then
+12 for the rest of B. Refactors changed the generated mutations, including replacement of the
+sort comparator and removal of the custom dtype hash. Changed workloads, tests and worker count
+limit comparisons of elapsed time and aggregate kill rate.
+
+| Scope | Patch 21 total | Final total | Patch 21 strict | Final strict | Patch 21 instructor method | Final instructor method |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 1,894 | 1,853 | 88.54% | 89.58% | 95.56% | 96.55% |
+| B | 2,741 | 2,742 | 73.66% | 74.73% | 96.68% | 97.30% |
+| A+B | 4,635 | 4,595 | 79.74% | 80.72% | 96.22% | 97.00% |
+
+The earlier prose rounds Patch 21 A's instructor figure to 95.57%. Recomputing from the
+preserved numerator 1,810 and denominator 1,894 gives 95.56% to two decimal places.
+The new full A+B+C total includes six newly measured modules, so it has no Patch 21 counterpart.
+
+### Focused follow-up and submission validation
+
+[The survivor ledger](final-mutation-audit.md) records all 217 IDs and their evidence.
+The review found 40 consequential test gaps, 130 equivalent mutants, 15 non-contractual
+changes and 32 unreachable mutants. Focused tests detected all 40 gaps against the saved
+instrumented functions with passing controls. The frozen production code was kept intact.
+The four existing fault catalogs were replayed on that production source with passing controls
+and detected all 61 scenarios. [Fault replay details](injected-bugs.md#final-replay-on-the-frozen-source)
+
+| Validation | Result |
+| --- | --- |
+| `uv run ruff check .` | Passed |
+| `uv run ruff format --check .` | Passed, 79 files already formatted |
+| `uv run mypy miniframe tests` | Passed, 73 checked source files |
+| `uv run pytest -q` | 3,032 passed in 169.57 s |
+| `HYPOTHESIS_PROFILE=ci uv run --locked pytest --cov=miniframe --cov-branch` | 3,032 passed in 703.82 s. Statements 3,240/3,253 (99.60%), branches 1,247/1,264 (98.66%), 99.34% combined. The 90% gate passed. |
+| Focused mutation verification | 40 of 40 detected, each with a passing control |
+| `git diff --check` | Passed |
+
+The validation used the existing locked environment via uv 0.13.12 in offline and no-sync mode.
+
+The coverage run uses the established 90% gate. A fresh cloc 2.10 count gives 3,218 core lines
+with the instructor's judgment files and 3,557 with all judgment files. Scale benchmark
+measurements are from Patch 23.1. The follow-up used focused mutant replays.
+
+## Historical audit (Patch 23 and 23.1)
+
+This section describes the Patch 23.1 source: commit `8e9e347` plus the uncommitted Patch 23 and Patch 23.1 changes. Production changes are the contract docstrings of Patch 23 and the Boolean sort predicate of Patch 23.1 (STY-11). The later sections keep earlier results and name the commit each one ran against. They are not results for the final source unless this section says so.
 
 ### Commands and the source they ran on
 
@@ -45,7 +190,7 @@ Subprocess tests run MiniFrame without coverage tracing, so their lines are not 
 
 ### Mutation and fault evidence
 
-The full mutmut campaigns ran in Patch 21 on `ccc3d25`, before the Patch 21 test additions and the Patch 22 refactoring. They were **not** rerun on the final source, and the full rerun is left until the source is frozen (FIN-01). The [Patch 21 section](#patch-21-full-mutation-campaigns) gives the details.
+The full mutmut campaigns ran in Patch 21 on `ccc3d25`, before the Patch 21 test additions and the Patch 22 refactoring. As of Patch 23.1, a rerun was pending. The completed rerun appears in the [frozen campaign section](#final-frozen-mutation-campaign). The [Patch 21 section](#patch-21-full-mutation-campaigns) gives the details.
 
 | Measure | Campaign A, 9 configured modules | Campaign B, 8 further modules | Combined |
 |---|---:|---:|---:|
@@ -243,7 +388,7 @@ Eighteen multi-behavior example tests were split into 55 focused test functions 
 
 ### Remaining limitations
 
-- Mutation scores for the full population are historical, from `ccc3d25` (FIN-01). The fault catalogs were replayed on the Patch 23 source, and the sort module changed afterwards had a targeted mutmut run.
+- As of Patch 23.1, the only full mutation scores were from `ccc3d25`. The Patch 23 fault replay and Patch 23.1 sort run preceded the frozen campaign above.
 - The MF1 CPU-time check catches slow decoding but not a decoder that never returns.
 - Benchmark timings are single runs on one laptop CPU and vary between runs. Peak memory is traced Python allocation, not resident memory.
 

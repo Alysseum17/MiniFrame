@@ -860,6 +860,52 @@ def test_deep_plans_are_optimized_without_extra_recursion() -> None:
     assert query.collect().rows() == [(5,), (7,)]
 
 
+def test_rebuilt_safe_filter_allows_further_pushdown() -> None:
+    query = (
+        DataFrame({"a": [1, 2, 3], "b": [2, 4, 7]})
+        .lazy()
+        .with_columns((B > 2).alias("new"))
+        .filter(col("new"))
+        .filter(A > 1)
+        .filter(A < 3)
+    )
+    assert optimized(query).splitlines()[:3] == [
+        "FILTER [col('new')]",
+        "  WITH_COLUMNS [(col('b') > lit(2)).alias('new')]",
+        "    FILTER [((col('a') > lit(1)) & (col('a') < lit(3)))]",
+    ]
+    assert query.collect().rows() == query.collect(optimize=False).rows() == [(2, 4, True)]
+
+
+def test_projection_keeps_column_named_literal_beside_bare_with_columns_name() -> None:
+    query = (
+        DataFrame({"a": [1, 2, 3], "literal": [7, 8, 9], "unused": [4, 5, 6]})
+        .lazy()
+        .head(2)
+        .with_columns("a")
+        .select("a", "literal")
+    )
+    assert query.collect().rows() == query.collect(optimize=False).rows() == [(1, 7), (2, 8)]
+
+
+def test_projection_does_not_hide_a_rename_collision() -> None:
+    query = DataFrame({"a": [1], "b": [2], "c": [3]}).lazy().head(1).rename({"a": "b"}).select("c")
+    for optimize in (False, True):
+        with pytest.raises(SchemaError, match="^renaming produces duplicate column names$"):
+            query.collect(optimize=optimize)
+
+
+def test_projection_stays_above_join_with_unproven_key_dtypes() -> None:
+    left = DataFrame({"a": [1, 2, 3], "b": [2, 4, 7], "unused": [7, 8, 9]}).lazy()
+    right = DataFrame({"a": [1, 2, 4], "payload": [10, 20, 30]}).lazy()
+    key = A.cum_sum().alias("key")
+    query = left.with_columns(key).join(right.with_columns(key), on="key").select("b")
+    explanation = optimized(query)
+    assert explanation.count("SELECT ") == 1
+    assert "LEFT: WITH_COLUMNS" in explanation and "RIGHT: WITH_COLUMNS" in explanation
+    assert query.collect().rows() == query.collect(optimize=False).rows() == [(2,), (4,)]
+
+
 def safe_filters(schema: dict[str, DType]) -> st.SearchStrategy[Expr]:
     predicates: list[Expr] = [lit(True) | lit(None)]
     for name, dtype in schema.items():
