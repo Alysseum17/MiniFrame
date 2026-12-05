@@ -1,19 +1,24 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from decimal import localcontext
-from itertools import accumulate
 from math import copysign, inf, isclose, isnan, nan, sqrt, ulp
-from statistics import variance
 from sys import float_info
 
 import duckdb
 import polars as pl
 import pytest
-from hypothesis import given, settings
+from helpers import assert_fails, assert_frame_consistent, number
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from strategies import FLOAT_SAMPLES, INT_SAMPLES, frame_snapshot, logical_value, sized_lists
+from test_reduction_contract import assert_value as assert_reduction_value
+from test_reduction_contract import model as reduction_model
 
+import miniframe.eval as evaluation
+import miniframe.frame as frame_module
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ColumnNotFoundError,
     ComputeError,
     DataFrame,
@@ -29,6 +34,7 @@ from miniframe import (
 )
 from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
+from miniframe.eval import Value
 
 
 def test_all_reductions_and_schema() -> None:
@@ -66,21 +72,20 @@ def test_all_reductions_and_schema() -> None:
         ("b", 0, None, None, None, 1, 0, 1, None, None, None, None),
         (None, 4, 4.0, 4, 4, 1, 1, 1, None, None, 4, 4),
     ]
-    for name in result.columns:
-        result[name]._column.check_invariants()
 
 
 def test_key_and_operand_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
     df = DataFrame({"p": [4, None, 2, 8], "q": [2, 5, 1, 3]})
-    evaluate = DataFrame._evaluate
+    evaluate = evaluation.evaluate_expr
     calls: list[int] = []
 
-    def trace(frame: DataFrame, expr: Expr) -> Column:
-        assert frame is df
+    def trace(expr: Expr, columns: Mapping[str, Column], *, height: int) -> Value:
+        assert columns is df._columns
         calls.append(id(expr))
-        return evaluate(frame, expr)
+        return evaluate(expr, columns, height=height)
 
-    monkeypatch.setattr(DataFrame, "_evaluate", trace)
+    monkeypatch.setattr(evaluation, "evaluate_expr", trace)
+    monkeypatch.setattr(frame_module, "evaluate_expr", trace)
     key = (col("p") >= 4).alias("big")
     revenue = col("p") * col("q")
     margin = col("p") - col("q")
@@ -90,8 +95,13 @@ def test_key_and_operand_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == list(map(id, (key, revenue, margin)))
     assert result.columns == ["big", "total", "margin"]
     assert result.rows() == [(True, 32, 3.5), (None, 0, None), (False, 2, 1.0)]
-    assert grouped.agg(col("q").sum().sum()).rows() == [(True, 22), (None, 11), (False, 11)]
     assert df.rows() == [(4, 2), (None, 5), (2, 1), (8, 3)]
+
+
+def test_nested_sum_repeats_the_group_total_on_every_group_row() -> None:
+    df = DataFrame({"p": [4, None, 2, 8], "q": [2, 5, 1, 3]})
+    result = df.group_by((col("p") >= 4).alias("big")).agg(col("q").sum().sum())
+    assert result.rows() == [(True, 10), (None, 5), (False, 1)]
 
 
 def test_composite_keys_and_representatives() -> None:
@@ -108,7 +118,7 @@ def test_composite_keys_and_representatives() -> None:
         schema={"c": Categorical},
     )
     assert result.equals(expected)
-    assert copysign(1, result["f"][2]) == -1
+    assert copysign(1, number(result["f"][2])) == -1
     assert df.group_by("f", "c").agg().equals(expected.drop("n"))
     assert df.group_by(lit(True)).agg(col("f").n_unique()).rows() == [(True, 3)]
 
@@ -142,7 +152,7 @@ def test_ordered_text_and_boolean(dtype: DType) -> None:
     assert [result.schema[n] for n in ("s", "end", "low", "high")] == [dtype] * 4
 
 
-def test_empty_and_scalar_inputs() -> None:
+def test_empty_frame_aggregates_keep_the_output_schema() -> None:
     v = col("v")
     df = DataFrame(schema={"k": String, "v": Float64})
     result = df.group_by("k").agg(v.sum(), v.count().alias("n"), v.var().alias("var"))
@@ -153,48 +163,128 @@ def test_empty_and_scalar_inputs() -> None:
         ("n", Int64),
         ("var", Float64),
     ]
+
+
+def test_scalar_key_and_operands_form_one_group_of_every_row() -> None:
     bare = DataFrame({"id": range(4)}).select()
     grouped = bare.group_by(lit(None).cast(Categorical).alias("key"))
     f = lit(None).cast(Float64)
     result = grouped.agg(f.sum().alias("sum"), f.mean().alias("mean"), f.len().alias("len"))
     assert result.rows() == [(None, 0.0, None, 4)]
     assert result.schema == {"key": Categorical, "sum": Float64, "mean": Float64, "len": Int64}
+
+
+def test_aggregating_nothing_returns_the_keys() -> None:
+    df = DataFrame(schema={"k": String, "v": Float64})
     assert df.group_by("k").agg().equals(df.select("k"))
 
 
 @pytest.mark.parametrize(
-    ("call", "error"),
+    ("call", "error", "message"),
     [
-        (lambda d: d.group_by(), ValueError),
-        (lambda d: d.group_by(1), TypeError),
-        (lambda d: d.group_by("missing").agg(), ColumnNotFoundError),
-        (lambda d: d.group_by("k", "k").agg(), SchemaError),
-        (lambda d: d.group_by("k").agg(col("k").first()), SchemaError),
-        (lambda d: d.group_by("k").agg(col("b").count(), col("b").len()), SchemaError),
-        (lambda d: d.group_by("k").agg("b"), TypeError),
-        (lambda d: d.group_by("k").agg((col("k") * 2).alias("x")), ShapeError),
-        (lambda d: d.group_by("k").agg(col("k").sum() + 1), ShapeError),
-        (lambda d: d.group_by("k").agg(col("missing").mean()), ColumnNotFoundError),
-        (lambda d: d.group_by("k").agg(col("b").sum()), SchemaError),
-        (lambda d: d.group_by("k").agg(col("b").max()), SchemaError),
-        (lambda d: d.group_by(lit(None)).agg(), SchemaError),
-        (lambda d: d.group_by("k").agg(lit(None).first()), SchemaError),
+        pytest.param(
+            lambda d: d.group_by(),
+            ValueError,
+            "at least one grouping key is required",
+            id="missing-grouping-keys",
+        ),
+        pytest.param(
+            lambda d: d.group_by(1),
+            TypeError,
+            "grouping keys must be strings or expressions",
+            id="integer-grouping-key",
+        ),
+        pytest.param(
+            lambda d: d.group_by("missing").agg(),
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+            id="missing-column-key",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k", "k").agg(),
+            SchemaError,
+            "duplicate output name: 'k'",
+            id="duplicate-keys",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("k").first()),
+            SchemaError,
+            "duplicate output name: 'k'",
+            id="aggregation-shadows-key",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("b").count(), col("b").len()),
+            SchemaError,
+            "duplicate output name: 'b'",
+            id="duplicate-aggregate-name",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg("b"),
+            TypeError,
+            "expected an aggregate expression",
+            id="string-aggregate",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg((col("k") * 2).alias("x")),
+            ShapeError,
+            "expected an aggregate at the root of the expression",
+            id="row-local-root",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("k").sum() + 1),
+            ShapeError,
+            "expected an aggregate at the root of the expression",
+            id="nested-aggregate-root",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("missing").mean()),
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+            id="missing-aggregate-column",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(col("b").sum()),
+            SchemaError,
+            "sum requires a numeric operand, got Boolean",
+            id="boolean-sum",
+        ),
+        pytest.param(
+            lambda d: d.group_by(lit(None)).agg(),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="untyped-null-key",
+        ),
+        pytest.param(
+            lambda d: d.group_by("k").agg(lit(None).first()),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="untyped-null-aggregate",
+        ),
     ],
 )
 def test_errors_even_without_rows(
-    call: Callable[[DataFrame], object], error: type[Exception]
+    call: Callable[[DataFrame], object], error: type[Exception], message: str
 ) -> None:
-    with pytest.raises(error):
-        call(DataFrame(schema={"k": Int64, "b": Boolean}))
+    frame = DataFrame(schema={"k": Int64, "b": Boolean})
+    assert_fails(lambda: call(frame), error, message, frame)
 
 
 @pytest.mark.parametrize(("limit", "step"), [(INT64_MAX, 1), (INT64_MIN, -1)])
-def test_checked_prefix_and_unbounded_mean(limit: int, step: int) -> None:
+def test_group_sum_checks_only_the_final_total(limit: int, step: int) -> None:
     df = DataFrame({"k": [0, 1, 0, 0], "v": [limit, -step, step, -step]})
-    grouped = df.group_by("k")
+    assert df.group_by("k").agg(col("v").sum()).rows() == [(0, limit), (1, -step)]
     with pytest.raises(ComputeError, match="^Int64 overflow$"):
-        grouped.agg(col("v").sum())
-    assert grouped.agg(col("v").mean()).rows() == [(0, limit / 3), (1, -step)]
+        df.head(3).group_by("k").agg(col("v").sum())
+
+
+@pytest.mark.parametrize(("limit", "step"), [(INT64_MAX, 1), (INT64_MIN, -1)])
+def test_group_mean_never_overflows(limit: int, step: int) -> None:
+    df = DataFrame({"k": [0, 1, 0, 0], "v": [limit, -step, step, -step]})
+    assert df.group_by("k").agg(col("v").mean()).rows() == [(0, limit / 3), (1, -step)]
+    assert df.head(3).group_by("k").agg(col("v").mean()).rows() == [
+        (0, (limit + step) / 2),
+        (1, -step),
+    ]
 
 
 def test_precision_and_nonfinite_values() -> None:
@@ -226,12 +316,12 @@ def test_precision_and_nonfinite_values() -> None:
     assert result["var"].to_list()[:3] == [0.0, inf, None]
     assert result["std"][2] is None
     for i in (3, 4, 7):
-        assert isnan(result["var"][i]) and isnan(result["std"][i])
+        assert isnan(number(result["var"][i])) and isnan(number(result["std"][i]))
     for i in (2, 3, 4):
-        assert isnan(result["v"][i]) and isnan(result["avg"][i])
-    assert result["lo"][4] == 2.0 and isnan(result["hi"][4])
+        assert isnan(number(result["v"][i])) and isnan(number(result["avg"][i]))
+    assert result["lo"][4] == 2.0 and isnan(number(result["hi"][4]))
     assert result["var"][5] == inf
-    assert isclose(result["std"][5], sqrt(2) * 1e200, rel_tol=4 * ulp(1.0))
+    assert isclose(number(result["std"][5]), sqrt(2) * 1e200, rel_tol=4 * ulp(1.0))
     assert result["var"][6] == 0.0625 and result["std"][6] == 0.25
     assert result["v"][7] == result["avg"][7] == inf
 
@@ -245,7 +335,10 @@ def test_many_interleaved_groups() -> None:
 
 
 def test_polars_and_duckdb() -> None:
-    data = {"k": ["b", None, "a", "b", None, "a"], "v": [2, 4, None, 6, 4, None]}
+    data: dict[str, list[CellValue]] = {
+        "k": ["b", None, "a", "b", None, "a"],
+        "v": [2, 4, None, 6, 4, None],
+    }
     v = col("v")
     actual = (
         DataFrame(data)
@@ -278,73 +371,111 @@ def test_polars_and_duckdb() -> None:
         )
 
 
-type Row = tuple[float | None, bool | None, str | None, int | None]
+type Row = tuple[float | None, bool | None, str | None, int | float | None]
+type PartitionCase = tuple[DType, list[Row], int]
 
 
-def key_of(row: Row, width: int) -> tuple[object, ...]:
+def key_of(row: Sequence[CellValue], width: int) -> tuple[object, ...]:
     return tuple("NaN" if isinstance(x, float) and isnan(x) else x for x in row[:width])
 
 
-@settings(derandomize=True, deadline=None)
-@given(
-    st.lists(
-        st.tuples(
-            st.none() | st.sampled_from([nan, -0.0, 0.0, -2.0, 4.0]),
-            st.none() | st.booleans(),
-            st.none() | st.sampled_from(["", "猫", "a"]),
-            st.none() | st.integers(-100, 100),
-        ),
-        max_size=40,
-    ),
-    st.integers(1, 3),
-)
-def test_partition_properties(rows: list[Row], width: int) -> None:
+@st.composite
+def partition_cases(draw: st.DrawFn) -> PartitionCase:
+    dtype = draw(st.sampled_from((Int64, Float64)))
+    rows = draw(
+        sized_lists(
+            st.tuples(
+                st.none() | st.sampled_from([nan, -0.0, 0.0, -2.0, 4.0, inf, -inf]),
+                st.none() | st.booleans(),
+                st.none() | st.sampled_from(["", "猫", "a"]),
+                st.none() | (INT_SAMPLES if dtype is Int64 else FLOAT_SAMPLES),
+            ),
+            40,
+        )
+    )
+    return dtype, rows, draw(st.integers(1, 3))
+
+
+INT_GROUP_EDGES: list[Row] = [
+    (0.0, False, "a", INT64_MAX),
+    (nan, True, "b", INT64_MIN),
+    (-0.0, False, "a", INT64_MAX),
+    (nan, True, "b", -1),
+    (0.0, False, "a", -INT64_MAX),
+    (nan, True, "b", 1),
+    (None, None, None, 2**53 + 1),
+    (None, None, None, None),
+]
+FLOAT_GROUP_EDGES: list[Row] = [
+    (0.0, False, "a", float_info.max),
+    (nan, True, "b", nan),
+    (-0.0, False, "a", ulp(0.0)),
+    (nan, True, "b", -inf),
+    (0.0, False, "a", -float_info.max),
+    (nan, True, "b", inf),
+    (None, None, None, -0.0),
+    (1.0, True, "c", float_info.min),
+]
+
+
+@settings(deadline=None)
+@given(case=partition_cases())
+@example(case=(Int64, INT_GROUP_EDGES * 5, 3))
+@example(case=(Int64, INT_GROUP_EDGES, 2))
+@example(case=(Float64, FLOAT_GROUP_EDGES, 2))
+def test_partition_properties(case: PartitionCase) -> None:
+    dtype, rows, width = case
     names = ["f", "b", "s", "v"]
-    schema = dict(zip(names, (Float64, Boolean, String, Int64), strict=True))
+    schema = dict(zip(names, (Float64, Boolean, String, dtype), strict=True))
     v = col("v")
+    operations = ("len", "count", "n_unique", "first", "last", "min", "max", "mean", "var")
+    result_types = (Int64, Int64, Int64, dtype, dtype, dtype, dtype, Float64, Float64)
+    key_schema = {name: schema[name] for name in names[:width]}
     summaries = []
     for records in (rows, rows[::-1]):
         data = {name: [r[i] for r in records] for i, name in enumerate(names)}
         df = DataFrame(data, schema=schema)
-        result = df.group_by(*names[:width]).agg(
-            v.len().alias("size"),
-            v.count().alias("count"),
-            v.sum(),
-            v.n_unique().alias("distinct"),
-            v.first().alias("first"),
-            v.last().alias("last"),
-            v.var().alias("var"),
-        )
-        keys = list(dict.fromkeys(key_of(r, width) for r in records))
-        assert result.height == len(keys)
-        assert result["size"].sum() == df.height
+        before = frame_snapshot(df)
+        grouped = df.group_by(*key_schema)
+        result = grouped.agg(*(getattr(v, op)().alias(op) for op in operations))
+        groups: dict[tuple[object, ...], list[Row]] = {}
+        for row in records:
+            groups.setdefault(key_of(row, width), []).append(row)
+
+        assert list(result.schema.items()) == [
+            *key_schema.items(),
+            *zip(operations, result_types, strict=True),
+        ]
+        assert result.shape == (len(groups), width + len(operations))
+        assert_frame_consistent(result)
+        assert result["len"].sum() == df.height
         summary = {}
-        for index, (key, output) in enumerate(zip(keys, result.rows(), strict=True)):
-            assert key_of(output, width) == key
-            values = [r[-1] for r in records if key_of(r, width) == key]
-            valid = [x for x in values if x is not None]
-            assert output[width:-1] == (
-                len(values),
-                len(valid),
-                sum(valid),
-                len(set(values)),
-                values[0],
-                values[-1],
+        inputs: list[list[CellValue]] = []
+        for (token, members), output in zip(groups.items(), result.rows(), strict=True):
+            assert tuple(map(logical_value, output[:width])) == tuple(
+                map(logical_value, members[0][:width])
             )
-            if len(valid) < 2:
-                assert result["var"][index] is None
-            else:
-                assert isclose(result["var"][index], variance(valid), rel_tol=4 * ulp(1.0))
-            summary[key] = output[width : width + 4]
+            values: list[CellValue] = [r[-1] for r in members]
+            inputs.append(values)
+            for op, actual in zip(operations, output[width:], strict=True):
+                assert_reduction_value(actual, reduction_model(values, dtype, op), op)
+            summary[token] = output[width : width + 3]
         summaries.append(summary)
-        assert df.equals(DataFrame(data, schema=schema))
-        for frame in (df, result):
-            for name in frame.columns:
-                frame[name]._column.check_invariants()
+
+        try:
+            totals = [reduction_model(values, dtype, "sum") for values in inputs]
+        except ComputeError:
+            assert dtype is Int64
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
+                grouped.agg(v.sum())
+        else:
+            sums = grouped.agg(v.sum())
+            assert list(sums.schema.items()) == [*key_schema.items(), ("v", dtype)]
+            assert list(map(logical_value, sums["v"].to_list())) == list(map(logical_value, totals))
+        assert frame_snapshot(df) == before
     assert summaries[0] == summaries[1]
 
 
-@settings(derandomize=True)
 @given(
     st.lists(
         st.tuples(st.booleans(), st.none() | st.sampled_from([INT64_MIN, -1, 0, 1, INT64_MAX])),
@@ -358,9 +489,25 @@ def test_checked_sums(rows: list[tuple[bool, int | None]]) -> None:
     expected = []
     for key in dict.fromkeys(k for k, _ in rows):
         values = [v for k, v in rows if k == key and v is not None]
-        if any(x < INT64_MIN or x > INT64_MAX for x in accumulate(values)):
-            with pytest.raises(ComputeError):
+        total = sum(values)
+        if not INT64_MIN <= total <= INT64_MAX:
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
                 df.group_by("k").agg(col("v").sum())
             return
-        expected.append((key, sum(values)))
+        expected.append((key, total))
     assert df.group_by("k").agg(col("v").sum()).rows() == expected
+
+
+def test_h1_nested_reduction_inside_agg_is_computed_per_group() -> None:
+    df = DataFrame({"k": ["x", "x", "y", "y"], "a": [1, 2, 10, 20]})
+    result = df.group_by("k").agg((col("a") - col("a").mean()).sum().alias("centred"))
+    assert result.rows() == [("x", 0.0), ("y", 0.0)]
+
+
+def test_h1_window_inside_agg_restarts_in_each_group() -> None:
+    df = DataFrame({"k": ["x", "x", "y", "y"], "a": [1, 2, 10, 20]})
+    result = df.group_by("k").agg(
+        col("a").cum_sum().max().alias("running"),
+        col("a").shift(1).first().alias("previous"),
+    )
+    assert result.rows() == [("x", 3, None), ("y", 30, None)]

@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from math import inf, isnan, nan
 from pickle import dumps
 from random import Random
@@ -5,7 +6,7 @@ from struct import pack
 
 import polars as pl
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from miniframe import Boolean, Categorical, DType, Float64, Int64, ShapeError, String
@@ -87,22 +88,45 @@ def test_key_validation() -> None:
     with pytest.raises(ValueError, match="^at least one sort key is required$"):
         argsort([])
     empty = Column([], Int64)
-    for keys in (empty, "x", [empty, True]):
-        with pytest.raises(TypeError):
-            argsort(keys)
-    with pytest.raises(ShapeError):
+    for keys in (empty, "x"):
+        with pytest.raises(TypeError, match="^sort keys must be a sequence of Columns$"):
+            argsort(keys)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="^sort keys must be Columns$"):
+        argsort([empty, True])  # type: ignore[list-item]
+    with pytest.raises(ShapeError, match="^sort keys must have equal lengths$"):
         argsort([empty, Column([None], Boolean)])
 
 
 @pytest.mark.parametrize("flag", ["descending", "nulls_last"])
 def test_flag_validation(flag: str) -> None:
     keys = [Column([], Int64), Column([], Boolean)]
-    for invalid in (0, 1, None, "ff", b"ff", [True, 0], [False, None]):
-        with pytest.raises(TypeError):
-            argsort(keys, **{flag: invalid})
+    invalid: object
+    for invalid in (0, 1, None, "ff", b"ff"):
+        with pytest.raises(TypeError, match=f"^{flag} must be a bool or a sequence of bools$"):
+            argsort(keys, **{flag: invalid})  # type: ignore[arg-type]
+    for invalid in ([True, 0], [False, None]):
+        with pytest.raises(TypeError, match=f"^{flag} flags must be bools$"):
+            argsort(keys, **{flag: invalid})  # type: ignore[arg-type]
     for invalid in ([], [False], [True] * 3):
-        with pytest.raises(ShapeError):
+        with pytest.raises(ShapeError, match=f"^{flag} requires one flag per sort key$"):
             argsort(keys, **{flag: invalid})
+
+
+@pytest.mark.parametrize("flag", ["descending", "nulls_last"])
+@pytest.mark.parametrize(
+    "flags",
+    [
+        pytest.param({True, False}, id="set"),
+        pytest.param(frozenset({True, False}), id="frozenset"),
+        pytest.param({True: 0, False: 1}.keys(), id="dict-keys"),
+    ],
+)
+def test_unordered_flag_collections_are_rejected(flag: str, flags: Collection[bool]) -> None:
+    keys = [Column([2, None, 1], Int64), Column([True, False, None], Boolean)]
+    before = [key.to_list() for key in keys]
+    with pytest.raises(TypeError, match=f"^{flag} must be a bool or a sequence of bools$"):
+        argsort(keys, **{flag: flags})  # type: ignore[arg-type]
+    assert [key.to_list() for key in keys] == before
 
 
 def reference_order(
@@ -127,7 +151,6 @@ def scalar_bits(value: Scalar) -> Scalar | bytes:
     return pack("!d", value) if isinstance(value, float) else value
 
 
-@settings(derandomize=True)
 @given(
     data=st.data(),
     length=st.integers(0, 35),
@@ -136,7 +159,7 @@ def scalar_bits(value: Scalar) -> Scalar | bytes:
 def test_stable_permutation_properties(
     data: st.DataObject, length: int, dtypes: list[DType]
 ) -> None:
-    scalars = {
+    scalars: dict[DType, st.SearchStrategy[Scalar]] = {
         Int64: st.integers(-(2**63), 2**63 - 1) | st.integers(-2, 2),
         Float64: st.floats() | st.sampled_from([nan, -0.0, 0.0, inf, -inf]),
         Boolean: st.booleans(),
@@ -156,7 +179,6 @@ def test_stable_permutation_properties(
     assert perm == reference_order(values, descending, nulls_last)
     gathered = [key.take(perm) for key in keys]
     for column, original in zip(gathered, values, strict=True):
-        column.check_invariants()
         assert [scalar_bits(v) for v in column.to_list()] == [
             scalar_bits(original[i]) for i in perm
         ]

@@ -51,7 +51,8 @@ def test_snapshot_is_read_only_and_independent() -> None:
     bitmap = Bitmap(1, True)
     snapshot = bitmap.to_bytes()
     assert isinstance(snapshot, bytes)
-    with pytest.raises(TypeError):
+    assert memoryview(snapshot).readonly
+    with pytest.raises(TypeError, match="^cannot modify read-only memory$"):
         memoryview(snapshot)[0] = 0
     bitmap.set(0, False)
     assert snapshot == b"\x01"
@@ -59,22 +60,27 @@ def test_snapshot_is_read_only_and_independent() -> None:
 
 @pytest.mark.parametrize("bad", [0, 1, None, "", object()])
 def test_only_booleans_accepted(bad: object) -> None:
-    with pytest.raises(TypeError):
-        Bitmap(0, bad)
-    with pytest.raises(TypeError):
-        Bitmap.from_bools([True, bad])
+    with pytest.raises(TypeError, match="^bit value must be a bool$"):
+        Bitmap(0, bad)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="^bit value must be a bool$"):
+        Bitmap.from_bools([True, bad])  # type: ignore[list-item]
     bitmap = Bitmap(1, True)
-    with pytest.raises(TypeError):
-        bitmap.set(0, bad)
+    with pytest.raises(TypeError, match="^bit value must be a bool$"):
+        bitmap.set(0, bad)  # type: ignore[arg-type]
     assert_bitmap(bitmap, [True])
 
 
 @pytest.mark.parametrize(("length", "error"), [(-1, ValueError), (1.5, TypeError)])
 def test_invalid_length(length: object, error: type[Exception]) -> None:
-    with pytest.raises(error):
-        Bitmap(length)
-    with pytest.raises(error):
-        Bitmap.from_bytes(b"", length)
+    message = (
+        "^length must be nonnegative$"
+        if error is ValueError
+        else "^'float' object cannot be interpreted as an integer$"
+    )
+    with pytest.raises(error, match=message):
+        Bitmap(length)  # type: ignore[arg-type]
+    with pytest.raises(error, match=message):
+        Bitmap.from_bytes(b"", length)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -83,11 +89,15 @@ def test_invalid_length(length: object, error: type[Exception]) -> None:
 )
 def test_invalid_index(size: int, i: object, error: type[Exception]) -> None:
     bitmap = Bitmap(size)
-    message = "^bit index out of range$" if error is IndexError else None
+    message = (
+        "^bit index out of range$"
+        if error is IndexError
+        else "^'float' object cannot be interpreted as an integer$"
+    )
     with pytest.raises(error, match=message):
-        bitmap.get(i)
+        bitmap.get(i)  # type: ignore[arg-type]
     with pytest.raises(error, match=message):
-        bitmap.set(i, True)
+        bitmap.set(i, True)  # type: ignore[arg-type]
     assert_bitmap(bitmap, [False] * size)
 
 
@@ -104,27 +114,35 @@ def test_invalid_index(size: int, i: object, error: type[Exception]) -> None:
     ],
 )
 def test_invalid_slice(offset: object, length: object, error: type[Exception]) -> None:
-    with pytest.raises(error):
-        Bitmap(9).slice(offset, length)
+    messages = {
+        IndexError: "^slice outside bitmap$",
+        TypeError: "^'float' object cannot be interpreted as an integer$",
+        ValueError: "^length must be nonnegative$",
+    }
+    with pytest.raises(error, match=messages[error]):
+        Bitmap(9).slice(offset, length)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("operation", [operator.and_, operator.or_])
 def test_invalid_operands(operation: Callable) -> None:
-    with pytest.raises(ShapeError):
+    with pytest.raises(ShapeError, match="^bitmap lengths differ: 7 and 8$"):
         operation(Bitmap(7), Bitmap(8))
-    with pytest.raises(TypeError):
+    symbol = "&" if operation is operator.and_ else r"\|"
+    with pytest.raises(
+        TypeError, match=rf"^unsupported operand type\(s\) for {symbol}: 'Bitmap' and 'int'$"
+    ):
         operation(Bitmap(1), 1)
 
 
 @pytest.mark.parametrize(("packed", "length"), [(b"", 1), (b"\x00", 0), (b"\x12\x34", 8)])
 def test_invalid_packed_size(packed: bytes, length: int) -> None:
-    with pytest.raises(ShapeError):
+    with pytest.raises(ShapeError, match="^packed byte count does not match logical length$"):
         Bitmap.from_bytes(packed, length)
 
 
 def test_invalid_packed_type() -> None:
-    with pytest.raises(TypeError):
-        Bitmap.from_bytes(1, 1)
+    with pytest.raises(TypeError, match="^packed data must be bytes or bytearray$"):
+        Bitmap.from_bytes(1, 1)  # type: ignore[arg-type]
 
 
 @given(st.lists(st.booleans(), min_size=1, max_size=128), st.booleans(), st.data())

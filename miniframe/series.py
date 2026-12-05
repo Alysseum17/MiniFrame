@@ -1,27 +1,39 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Set
 from itertools import chain, repeat
 from math import isnan
-from typing import Self
+from typing import Final, Self
 
 from .bitmap import Bitmap
-from .column import Column, _Scalar
-from .dtype import Boolean, DType, Float64, Int64, String
+from .column import Column
+from .dtype import Boolean, CellValue, DType, scalar_dtype
 from .errors import SchemaError
 from .kernels import aggregate, arithmetic, compare, logic
 from .kernels.cast import cast_column
 from .ops.sort import argsort
 
+PREVIEW_ROWS: Final = 10
 
-def _infer_column(values: Iterable[object]) -> Column:
-    iterator = iter(values)
+
+def _infer_column(iterator: Iterator[object]) -> Column:
     for leading_nulls, value in enumerate(iterator):
         if value is None:
             continue
-        dtype = {int: Int64, float: Float64, bool: Boolean, str: String}.get(type(value))
+        dtype = scalar_dtype(value)
         if dtype is None:
             raise SchemaError(f"cannot infer dtype from {type(value).__name__}")
         return Column(chain(repeat(None, leading_nulls), (value,), iterator), dtype)
     raise SchemaError("empty or all-null Series requires an explicit dtype")
+
+
+def build_column(values: Iterable[object], dtype: DType | None) -> Column:
+    """Build a column from an ordered iterable of cells, inferring an omitted dtype."""
+    if isinstance(values, (Set, str, bytes, bytearray)):
+        raise TypeError("expected a sequence")
+    try:
+        iterator = iter(values)
+    except TypeError as error:
+        raise TypeError("expected a sequence") from error
+    return _infer_column(iterator) if dtype is None else Column(iterator, dtype)
 
 
 def _operand[T](value: Series | T) -> Column | T:
@@ -33,6 +45,10 @@ class Series:
 
     Without an explicit dtype, the first non-null built-in int, float, bool, or str
     determines the dtype. All remaining non-null values must have that same type.
+
+    Values may be any ordered iterable, including a one-shot iterator. Mappings supply
+    their keys in iteration order. Set-like collections, str, bytes, bytearray, and
+    non-iterable scalars raise TypeError.
     """
 
     __slots__ = ("_name", "_column")
@@ -40,7 +56,7 @@ class Series:
     def __init__(self, name: str, values: Iterable[object], dtype: DType | None = None) -> None:
         if not isinstance(name, str):
             raise SchemaError("Series name must be a string")
-        self._column = _infer_column(values) if dtype is None else Column(values, dtype)
+        self._column = build_column(values, dtype)
         self._name = name
 
     @classmethod
@@ -55,7 +71,7 @@ class Series:
 
     def unique(self) -> Self:
         """Keep distinct values in order of first occurrence."""
-        indices = aggregate._distinct_indices((self._column,), len(self))
+        indices = aggregate.distinct_indices((self._column,), len(self))
         return self._with_column(self._column.take(indices))
 
     @property
@@ -73,16 +89,27 @@ class Series:
     def __len__(self) -> int:
         return len(self._column)
 
-    def __getitem__(self, index: int) -> _Scalar:
+    def __repr__(self) -> str:
+        """Debugging aid showing name, dtype, length and at most ten leading values."""
+        shown = min(len(self), PREVIEW_ROWS)
+        values = [repr(self._column.get(i)) for i in range(shown)]
+        if len(self) > shown:
+            values.append("...")
+        return (
+            f"Series(name={self._name!r}, dtype={self.dtype.value}, length={len(self)}, "
+            f"values=[{', '.join(values)}])"
+        )
+
+    def __getitem__(self, index: int) -> CellValue:
         """Read a zero-based position given as a built-in integer."""
         return self._column.get(index)
 
-    def to_list(self) -> list[_Scalar]:
+    def to_list(self) -> list[CellValue]:
         """Return an independent list of logical values, including None for nulls."""
         return self._column.to_list()
 
     def slice(self, offset: int, length: int) -> Self:
-        """Copy a range wholly inside the Series."""
+        """Copy a range wholly inside the Series. An empty range may start at the end."""
         return self._with_column(self._column.slice(offset, length))
 
     def cast(self, dtype: DType) -> Self:
@@ -105,7 +132,7 @@ class Series:
         return self._with_column(self._column._null_mask(is_null=False))
 
     def fill_null(self, value: object) -> Self:
-        """Copy this Series, replacing nulls with a value accepted by its dtype."""
+        """Replace nulls with a value accepted by the dtype. None leaves values unchanged."""
         return self._with_column(self._column.fill_null(value))
 
     def equals(self, other: Series, *, null_equal: bool = True) -> bool:
@@ -158,30 +185,33 @@ class Series:
     def __neg__(self) -> Self:
         return self._with_column(arithmetic.negate(self._column))
 
-    def __eq__(self, other: Series | Column | _Scalar) -> Self:
+    def __eq__(self, other: Series | CellValue) -> Self:  # type: ignore[override]
         return self._with_column(compare.eq(self._column, _operand(other)))
 
-    def __ne__(self, other: Series | Column | _Scalar) -> Self:
+    def __ne__(self, other: Series | CellValue) -> Self:  # type: ignore[override]
         return self._with_column(compare.ne(self._column, _operand(other)))
 
-    def __lt__(self, other: Series | Column | _Scalar) -> Self:
+    def __lt__(self, other: Series | CellValue) -> Self:
         return self._with_column(compare.lt(self._column, _operand(other)))
 
-    def __le__(self, other: Series | Column | _Scalar) -> Self:
+    def __le__(self, other: Series | CellValue) -> Self:
         return self._with_column(compare.le(self._column, _operand(other)))
 
-    def __gt__(self, other: Series | Column | _Scalar) -> Self:
+    def __gt__(self, other: Series | CellValue) -> Self:
         return self._with_column(compare.gt(self._column, _operand(other)))
 
-    def __ge__(self, other: Series | Column | _Scalar) -> Self:
+    def __ge__(self, other: Series | CellValue) -> Self:
         return self._with_column(compare.ge(self._column, _operand(other)))
 
     def _boolean_operand(self, other: Series | bool | None) -> Column:
         if isinstance(other, Series):
             return other._column
         if other is not None and type(other) is not bool:
-            raise TypeError("expected a Boolean Series, bool or None")
-        return self._column._with_storage(
+            dtype = scalar_dtype(other)
+            if dtype is None:
+                raise TypeError("expected a Boolean Series, bool or None")
+            logic.require_boolean_dtype(dtype)
+        return self._column.with_storage(
             Bitmap(len(self), other is True), Bitmap(len(self), other is not None), dtype=Boolean
         )
 
@@ -199,19 +229,19 @@ class Series:
         return self._with_column(logic.not_kleene(self._column))
 
     def sum(self) -> int | float:
-        """Sum valid numeric values, checking Int64 overflow at every addition."""
+        """Sum valid numeric values, checking the final exact Int64 total for overflow."""
         return aggregate.aggregate_sum(self._column)
 
     def mean(self) -> float | None:
         """Return the mean of the valid numeric values, or None for an empty sample."""
         return aggregate.aggregate_mean(self._column)
 
-    def min(self) -> _Scalar:
-        """Return the least valid numeric or text value, ordering NaN last."""
+    def min(self) -> CellValue:
+        """Return the least valid value, preserving the first tie."""
         return aggregate.aggregate_min(self._column)
 
-    def max(self) -> _Scalar:
-        """Return the greatest valid numeric or text value, ordering NaN last."""
+    def max(self) -> CellValue:
+        """Return the greatest valid value, preserving the first tie."""
         return aggregate.aggregate_max(self._column)
 
     def count(self) -> int:
@@ -223,7 +253,7 @@ class Series:
         return aggregate.aggregate_len(self._column)
 
     def n_unique(self) -> int:
-        """Count distinct values, treating null and NaN as separate distinct values."""
+        """Count distinct values, counting null and NaN once each when present."""
         return aggregate.aggregate_n_unique(self._column)
 
     def var(self) -> float | None:
@@ -234,10 +264,10 @@ class Series:
         """Return sample standard deviation, or None for fewer than two valid observations."""
         return aggregate.aggregate_std(self._column)
 
-    def first(self) -> _Scalar:
+    def first(self) -> CellValue:
         """Return the first value by position, or None for an empty Series."""
         return aggregate.aggregate_first(self._column)
 
-    def last(self) -> _Scalar:
+    def last(self) -> CellValue:
         """Return the last value by position, or None for an empty Series."""
         return aggregate.aggregate_last(self._column)

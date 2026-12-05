@@ -13,6 +13,11 @@ def _length(value: int) -> int:
     return value
 
 
+def packed_size(length: int) -> int:
+    """Return the number of bytes that hold length LSB-first packed bits."""
+    return (length + 7) // 8
+
+
 def _require_bool(value: bool) -> None:
     if type(value) is not bool:
         raise TypeError("bit value must be a bool")
@@ -26,7 +31,7 @@ class Bitmap:
     def __init__(self, length: int, fill: bool = False) -> None:
         self._length = _length(length)
         _require_bool(fill)
-        self._data = bytearray(b"\xff" if fill else b"\x00") * ((self._length + 7) // 8)
+        self._data = bytearray(b"\xff" if fill else b"\x00") * packed_size(self._length)
         if fill:
             self._clear_padding()
 
@@ -62,7 +67,7 @@ class Bitmap:
         length = _length(length)
         if not isinstance(data, (bytes, bytearray)):
             raise TypeError("packed data must be bytes or bytearray")
-        if len(data) != (length + 7) // 8:
+        if len(data) != packed_size(length):
             raise ShapeError("packed byte count does not match logical length")
         result = cls._from_owned(length, bytearray(data))
         result._clear_padding()
@@ -98,7 +103,7 @@ class Bitmap:
 
     @classmethod
     def _from_int(cls, value: int, length: int) -> Self:
-        return cls._from_owned(length, bytearray(value.to_bytes((length + 7) // 8, "little")))
+        return cls._from_owned(length, bytearray(value.to_bytes(packed_size(length), "little")))
 
     def _concat(self, other: Bitmap) -> Self:
         value = self._as_int() | (other._as_int() << len(self))
@@ -114,7 +119,7 @@ class Bitmap:
         if offset < 0 or offset + length > self._length:
             raise IndexError("slice outside bitmap")
         start, shift = divmod(offset, 8)
-        stop = (offset + length + 7) // 8
+        stop = packed_size(offset + length)
         window = int.from_bytes(memoryview(self._data)[start:stop], "little")
         return self._from_int((window >> shift) & ((1 << length) - 1), length)
 

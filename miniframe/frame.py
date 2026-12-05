@@ -1,21 +1,38 @@
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
-from .column import Column, _Scalar
-from .dtype import Boolean, DType
+from .column import Column
+from .dtype import Boolean, CellValue, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
-from .eval import broadcast_scalar, evaluate_expr
-from .expr import Expr, Scalar, _Aggregate, _AggregateOp, _Alias, _name, col, output_name
-from .kernels.aggregate import _distinct_indices
-from .ops.groupby import hash_aggregate
+from .eval import broadcast_scalar, evaluate_expr, evaluate_grouped
+from .expr import Expr, Scalar, _Aggregate, check_name, col, output_name, root_aggregation
+from .kernels.aggregate import distinct_indices
+from .ops.groupby import Partition
 from .ops.join import JoinMode, KeyNames, join_columns
 from .ops.sort import argsort
-from .series import Series, _infer_column
+from .series import PREVIEW_ROWS, Series, build_column
+
+if TYPE_CHECKING:
+    from .lazy import LazyFrame
 
 
-def _sequence(value: object) -> None:
+def check_sequence(value: object) -> None:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         raise TypeError("expected a sequence")
+
+
+def check_slice_length(n: int) -> None:
+    if type(n) is not int:
+        raise TypeError("n must be an int")
+    if n < 0:
+        raise ValueError("n must be nonnegative")
+
+
+def check_grouping_keys(keys: tuple[str | Expr, ...]) -> None:
+    if not keys:
+        raise ValueError("at least one grouping key is required")
+    if any(not isinstance(key, (str, Expr)) for key in keys):
+        raise TypeError("grouping keys must be strings or expressions")
 
 
 class DataFrame:
@@ -23,6 +40,9 @@ class DataFrame:
 
     Schema entries override inference for named inputs. With no inputs the schema
     creates typed empty columns in schema order.
+
+    Each input follows the Series rules: an ordered iterable of cells, never a set, text, bytes
+    or a scalar.
     """
 
     __slots__ = ("_columns", "_height")
@@ -42,7 +62,7 @@ class DataFrame:
         if not isinstance(schema, Mapping):
             raise SchemaError("schema must be a mapping")
         for name, dtype in schema.items():
-            _name(name)
+            check_name(name)
             if not isinstance(dtype, DType):
                 raise SchemaError(f"invalid dtype for {name!r}")
             if data and name not in data:
@@ -51,10 +71,8 @@ class DataFrame:
             data = dict.fromkeys(schema, ())
         columns = {}
         for name, values in data.items():
-            _name(name)
-            columns[name] = (
-                Column(values, schema[name]) if name in schema else _infer_column(values)
-            )
+            check_name(name)
+            columns[name] = build_column(values, schema.get(name))
         self._set_columns(columns)
 
     def _set_columns(self, columns: dict[str, Column]) -> None:
@@ -74,12 +92,13 @@ class DataFrame:
 
     @classmethod
     def from_series(cls, series: Sequence[Series]) -> Self:
-        _sequence(series)
+        """Build a frame from a sequence of equally long Series, named by their names."""
+        check_sequence(series)
         columns = {}
         for item in series:
             if not isinstance(item, Series):
                 raise TypeError("expected a Series")
-            name = _name(item.name)
+            name = check_name(item.name)
             if name in columns:
                 raise SchemaError(f"duplicate column name: {name!r}")
             columns[name] = item._column
@@ -107,14 +126,28 @@ class DataFrame:
     def schema(self) -> dict[str, DType]:
         return {name: column.dtype for name, column in self._columns.items()}
 
+    def __repr__(self) -> str:
+        """Debugging aid showing shape, schema and at most ten leading rows."""
+        schema = ", ".join(
+            f"{name!r}: {column.dtype.value}" for name, column in self._columns.items()
+        )
+        lines = [f"DataFrame(shape=({self._height}, {self.width}), schema={{{schema}}})"]
+        shown = min(self._height, PREVIEW_ROWS)
+        for i in range(shown):
+            lines.append(f"  {tuple(column.get(i) for column in self._columns.values())!r}")
+        if self._height > shown:
+            lines.append(f"  ... {self._height - shown} more rows")
+        return "\n".join(lines)
+
     def _lookup(self, name: str) -> Column:
-        _name(name)
+        check_name(name)
         try:
             return self._columns[name]
         except KeyError:
             raise ColumnNotFoundError(f"column not found: {name!r}") from None
 
     def column(self, name: str) -> Series:
+        """Return the named column as a Series. A missing name raises ColumnNotFoundError."""
         return Series._from_column(name, self._lookup(name))
 
     __getitem__ = column
@@ -182,6 +215,7 @@ class DataFrame:
         return self._from_columns(columns, len(indices))
 
     def filter(self, predicate: Expr) -> Self:
+        """Keep the rows where a Boolean predicate is True, dropping False and null rows."""
         mask = self._evaluate(predicate)
         if mask.dtype is not Boolean:
             raise SchemaError("filter predicate must be Boolean")
@@ -196,7 +230,7 @@ class DataFrame:
     ) -> Self:
         """Stably sort whole rows by named or computed lexicographic keys."""
         keys = (by,) if isinstance(by, (str, Expr)) else by
-        _sequence(keys)
+        check_sequence(keys)
         columns = [
             self._lookup(key) if isinstance(key, str) else self._evaluate(key) for key in keys
         ]
@@ -214,49 +248,51 @@ class DataFrame:
         return self._from_columns(kept, self.height)
 
     def rename(self, mapping: Mapping[str, str]) -> Self:
+        """Rename existing columns, keeping their order. Duplicate results raise SchemaError."""
         if not isinstance(mapping, Mapping):
             raise TypeError("rename requires a mapping")
         for source, destination in mapping.items():
             self._lookup(source)
-            _name(destination)
+            check_name(destination)
         columns = {mapping.get(name, name): column for name, column in self._columns.items()}
         if len(columns) != self.width:
             raise SchemaError("renaming produces duplicate column names")
         return self._from_columns(columns, self.height)
 
     def _slice_end(self, n: int, *, tail: bool) -> Self:
-        if type(n) is not int:
-            raise TypeError("n must be an int")
-        if n < 0:
-            raise ValueError("n must be nonnegative")
+        check_slice_length(n)
         length = min(n, self.height)
         offset = self.height - length if tail else 0
         columns = {name: column.slice(offset, length) for name, column in self._columns.items()}
         return self._from_columns(columns, length)
 
     def head(self, n: int = 5) -> Self:
+        """Return the first n rows, or every row when the frame is shorter."""
         return self._slice_end(n, tail=False)
 
     def tail(self, n: int = 5) -> Self:
+        """Return the last n rows, or every row when the frame is shorter."""
         return self._slice_end(n, tail=True)
 
     def _subset(self, subset: Sequence[str] | None) -> tuple[Column, ...]:
         if subset is None:
             return tuple(self._columns.values())
-        _sequence(subset)
+        check_sequence(subset)
         return tuple(self._lookup(name) for name in subset)
 
     def unique(self, subset: Sequence[str] | None = None) -> Self:
         """Keep each key's first row. An empty subset makes all rows tie."""
-        return self._take(_distinct_indices(self._subset(subset), self.height))
+        return self._take(distinct_indices(self._subset(subset), self.height))
 
     def drop_nulls(self, subset: Sequence[str] | None = None) -> Self:
+        """Remove rows with a null in any subset column, or in any column when subset is None."""
         checks = [column for column in self._subset(subset) if column.null_count]
         if not checks:
             return self._from_columns(self._columns.copy(), self.height)
-        return self._take([i for i in range(self.height) if all(c._is_valid(i) for c in checks)])
+        return self._take([i for i in range(self.height) if all(c.validity.get(i) for c in checks)])
 
     def vstack(self, other: DataFrame) -> Self:
+        """Append the rows of a frame with the same ordered names and dtypes."""
         if not isinstance(other, DataFrame):
             raise TypeError("other must be a DataFrame")
         if self.columns != other.columns or self.schema != other.schema:
@@ -266,18 +302,31 @@ class DataFrame:
         }
         return self._from_columns(columns, self.height + other.height)
 
-    def rows(self) -> list[tuple[_Scalar, ...]]:
+    def lazy(self) -> LazyFrame:
+        """Start a deferred query over this frame without copying it."""
+        from .lazy import LazyFrame
+
+        return LazyFrame(self)
+
+    def rows(self) -> list[tuple[CellValue, ...]]:
+        """Return each row as a tuple of logical values in column order, with None for null."""
         return [
             tuple(column.get(i) for column in self._columns.values()) for i in range(self.height)
         ]
 
-    def to_dicts(self) -> list[dict[str, _Scalar]]:
+    def to_dicts(self) -> list[dict[str, CellValue]]:
+        """Return each row as a dict from column name to logical value, with None for null."""
         return [
             {name: column.get(i) for name, column in self._columns.items()}
             for i in range(self.height)
         ]
 
     def equals(self, other: DataFrame, *, null_equal: bool = True) -> bool:
+        """Compare shape, ordered column names, dtypes, and values.
+
+        Paired NaNs compare equal, as do signed zeros. With null_equal=False, a frame
+        containing nulls does not equal itself.
+        """
         if not isinstance(other, DataFrame):
             raise TypeError("other must be a DataFrame")
         if type(null_equal) is not bool:
@@ -295,30 +344,30 @@ class GroupBy:
     __slots__ = ("_frame", "_keys")
 
     def __init__(self, frame: DataFrame, keys: tuple[str | Expr, ...]) -> None:
-        if not keys:
-            raise ValueError("at least one grouping key is required")
-        if any(not isinstance(key, (str, Expr)) for key in keys):
-            raise TypeError("grouping keys must be strings or expressions")
+        check_grouping_keys(keys)
         self._frame = frame
         self._keys = keys
 
     def agg(self, *exprs: Expr) -> DataFrame:
         """Reduce each group in first-occurrence order.
 
-        Aggregate operands are evaluated on the full input, including nested reductions.
+        Every expression must have an aggregate at its root, ignoring aliases. It is
+        evaluated on its group's rows only, including nested reductions and windows, where
+        a nested reduction is repeated on every row of the group. Nested over is rejected.
         """
         keys = self._frame._project(self._keys)
-        operands: dict[str, tuple[_AggregateOp, Column]] = {}
+        reductions: dict[str, _Aggregate] = {}
         for expr in exprs:
             if not isinstance(expr, Expr):
                 raise TypeError("expected an aggregate expression")
             name = output_name(expr)
-            while isinstance(expr, _Alias):
-                expr = expr.operand
-            if not isinstance(expr, _Aggregate):
+            root = root_aggregation(expr)
+            if root is None:
                 raise ShapeError("expected an aggregate at the root of the expression")
-            if name in keys or name in operands:
+            if name in keys or name in reductions:
                 raise SchemaError(f"duplicate output name: {name!r}")
-            operands[name] = expr.op, self._frame._evaluate(expr.operand)
-        columns = hash_aggregate(keys, operands, self._frame.height)
-        return DataFrame._from_columns(columns, len(next(iter(columns.values()))))
+            reductions[name] = root
+        partition = Partition.from_keys(tuple(keys.values()), self._frame.height)
+        columns = {name: column.take(partition.first_rows) for name, column in keys.items()}
+        columns |= evaluate_grouped(reductions, self._frame._columns, partition)
+        return DataFrame._from_columns(columns, len(partition.groups))

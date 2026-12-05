@@ -16,6 +16,7 @@ dev = [
     "duckdb",
     "hypothesis",
     "mutmut",
+    "mypy>=2.4.1",
     "pandas",
     "polars",
     "pyarrow",
@@ -47,6 +48,9 @@ addopts = "--import-mode=importlib --ignore=tests/benchmarks"
 branch = true
 source = ["miniframe"]
 
+[tool.coverage.report]
+fail_under = 90
+
 [tool.mutmut]
 process_isolation = "forkserver"
 forkserver_warmup = "none"
@@ -59,7 +63,17 @@ only_mutate = [
     "miniframe/ops/join.py",
     "miniframe/ops/groupby.py",
     "miniframe/ops/window.py",
+    "miniframe/io/_atomic.py",
     "miniframe/io/mf_format.py",
 ]
 pytest_add_cli_args_test_selection = ["tests/"]
-pytest_add_cli_args = ["-k", "not test_every_prefix_and_byte_replacement"]
+also_copy = ["docs"]
+
+[tool.mypy]
+python_version = "3.14"
+files = ["miniframe", "tests"]
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["pandas", "pandas.*", "pyarrow", "pyarrow.*"]
+ignore_missing_imports = true

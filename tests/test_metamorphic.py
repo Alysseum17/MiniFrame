@@ -1,16 +1,16 @@
-from math import isnan
+from math import inf, isnan, nan
 
 import duckdb
 import polars as pl
-import pytest
-from hypothesis import given, settings
+from helpers import assert_fails, integer
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
-from strategies import TreeCase, frames, join_tables, physical_snapshot, tree_cases
+from strategies import TreeCase, frame_snapshot, frames, join_tables, tree_cases
 
 import miniframe as mf
 
 
-@settings(derandomize=True, deadline=None)
+@settings(deadline=None)
 @given(
     st.lists(
         st.tuples(
@@ -40,13 +40,13 @@ def test_filter_partition_and_commutation(rows: list[tuple], p: TreeCase, q: Tre
         i for i, r in enumerate(df.to_dicts()) if p.row_value(r) is True and q.row_value(r) is True
     ]
     partitions = [df.filter(expr)["id"].to_list() for expr in (p.expr, ~p.expr, p.expr.is_null())]
-    assert sorted(i for part in partitions for i in part) == list(range(len(rows)))
+    assert sorted(integer(i) for part in partitions for i in part) == list(range(len(rows)))
 
 
-@settings(derandomize=True, deadline=None)
+@settings(deadline=None)
 @given(frames(), st.integers(-18, 18))
 def test_inverse_shift_retains_surviving_rows(df: mf.DataFrame, distance: int) -> None:
-    before = [physical_snapshot(df[n]._column) for n in df.columns]
+    before = frame_snapshot(df)
     shifted = df.select(*(mf.col(n).shift(distance).shift(-distance) for n in df.columns))
     assert shifted.schema == df.schema
     assert shifted.shape == df.shape
@@ -56,7 +56,7 @@ def test_inverse_shift_retains_surviving_rows(df: mf.DataFrame, distance: int) -
                 assert shifted[n].slice(i, 1).equals(df[n].slice(i, 1))
             else:
                 assert shifted[n][i] is None
-    assert before == [physical_snapshot(df[n]._column) for n in df.columns]
+    assert before == frame_snapshot(df)
 
 
 def test_composite_outer_join_then_grouped_window() -> None:
@@ -68,8 +68,40 @@ def test_composite_outer_join_then_grouped_window() -> None:
 
     with duckdb.connect(config={"threads": "1"}) as db:
 
-        @settings(derandomize=True, deadline=None)
+        @settings(deadline=None)
         @given(join_tables())
+        @example(
+            (
+                [
+                    (-0.0, "both"),
+                    (0.0, "both"),
+                    (nan, "both"),
+                    (None, "both"),
+                    (inf, "left"),
+                    (-inf, "both"),
+                    (1.5, "left"),
+                    (2.5, "猫"),
+                    (nan, "both"),
+                    (2.5, "both"),
+                    (1.0, "left"),
+                    (0.0, "left"),
+                ],
+                [
+                    (0.0, "both"),
+                    (-0.0, "both"),
+                    (nan, "both"),
+                    (None, "both"),
+                    (inf, "right"),
+                    (-inf, "both"),
+                    (1.5, "right"),
+                    (2.5, "猫"),
+                    (nan, "both"),
+                    (4.0, "both"),
+                    (1.0, "right"),
+                    (0.0, "right"),
+                ],
+            )
+        )
         def exercise(tables: tuple[list, list]) -> None:
             left, right = (columns(keys, n) for keys, n in zip(tables, ("l", "r"), strict=True))
             schema = {"k": mf.Float64, "s": mf.Categorical}
@@ -100,18 +132,34 @@ def test_composite_outer_join_then_grouped_window() -> None:
         exercise()
 
 
-@settings(derandomize=True, deadline=None)
+@settings(deadline=None)
 @given(frames())
 def test_failed_operations_preserve_reusable_input(source: mf.DataFrame) -> None:
     df = source.with_columns(mf.lit(True).alias("flag"))
-    before = [physical_snapshot(df[n]._column) for n in df.columns]
-    with pytest.raises(mf.SchemaError):
-        df.join(mf.DataFrame({"flag": [1]}), on="flag")
-    with pytest.raises(mf.ShapeError):
-        df.group_by("flag").agg(mf.col("flag").alias("result"))
-    with pytest.raises(mf.ColumnNotFoundError):
-        df.select(mf.col("absent").shift(1))
-    with pytest.raises(mf.ComputeError):
-        df.select(mf.col("flag").cast(mf.Float64))
-    assert before == [physical_snapshot(df[n]._column) for n in df.columns]
+    other = mf.DataFrame({"flag": [1]})
+    assert_fails(
+        lambda: df.join(other, on="flag"),
+        mf.SchemaError,
+        "corresponding join keys must have identical dtypes",
+        df,
+        other,
+    )
+    assert_fails(
+        lambda: df.group_by("flag").agg(mf.col("flag").alias("result")),
+        mf.ShapeError,
+        "expected an aggregate at the root of the expression",
+        df,
+    )
+    assert_fails(
+        lambda: df.select(mf.col("absent").shift(1)),
+        mf.ColumnNotFoundError,
+        "column not found: 'absent'",
+        df,
+    )
+    assert_fails(
+        lambda: df.select(mf.col("flag").cast(mf.Float64)),
+        mf.ComputeError,
+        "cannot cast Boolean to Float64",
+        df,
+    )
     assert df.drop("flag").equals(source)

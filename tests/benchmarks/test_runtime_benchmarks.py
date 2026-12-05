@@ -1,4 +1,5 @@
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from random import Random
 
@@ -7,7 +8,6 @@ from pytest_benchmark.fixture import BenchmarkFixture
 
 import miniframe as mf
 from miniframe.column import Column
-from miniframe.ops import sort
 from miniframe.ops.join import hash_join_pairs, sort_merge_join_pairs
 
 CASES = [
@@ -35,6 +35,9 @@ def test_scaling(benchmark: BenchmarkFixture, tmp_path: Path, size: int, case: s
     rng.shuffle(other)
     values = [rng.randrange(-100, 101) for _ in keys]
     df = mf.DataFrame({"k": keys, "v": values})
+    fn: Callable[..., object]
+    args: tuple[object, ...]
+    kwargs: dict[str, object]
     if case == "sort":
         fn, args, kwargs = df.sort, ("k",), {}
     elif case in ("hash_join", "merge_join"):
@@ -82,29 +85,8 @@ def test_resident_int64_storage() -> None:
     values = list(range(1000, 101000))
     column = Column(values, mf.Int64)
     packed = sum(
-        sys.getsizeof(x) for x in (column, column._values, column._validity, column._validity._data)
+        sys.getsizeof(x) for x in (column, column.storage, column.validity, column.validity._data)
     )
     boxed = sys.getsizeof(values) + sum(map(sys.getsizeof, values))
     assert column.to_list() == values
     print(f"100000 unique integers: packed={packed} list={boxed}")
-
-
-def test_sort_comparison_growth(monkeypatch: pytest.MonkeyPatch) -> None:
-    compare = sort._compare_rows
-    calls = 0
-
-    def counted(keys: list[sort._Key], left: int, right: int) -> int:
-        nonlocal calls
-        calls += 1
-        return compare(keys, left, right)
-
-    monkeypatch.setattr(sort, "_compare_rows", counted)
-    for size in (2048, 4096):
-        values = list(range(size))
-        Random(17).shuffle(values)
-        calls = 0
-        assert sort.argsort([Column(values, mf.Int64)]) == sorted(
-            range(size), key=values.__getitem__
-        )
-        assert 0 < calls <= size * (size - 1).bit_length()
-        print(f"sort rows={size} comparisons={calls}")

@@ -1,6 +1,6 @@
 """MiniFrame's public package."""
 
-from .dtype import Boolean, Categorical, DType, Float64, Int64, String
+from .dtype import Boolean, Categorical, CellValue, DType, Float64, Int64, String
 from .errors import (
     ColumnNotFoundError,
     ComputeError,
@@ -10,13 +10,15 @@ from .errors import (
     ShapeError,
 )
 from .expr import Expr, col, lit
-from .frame import DataFrame
-from .io import read_mf, write_mf
+from .frame import DataFrame, GroupBy
+from .io import read_csv, read_mf, write_csv, write_mf
+from .lazy import LazyFrame, LazyGroupBy
 from .series import Series
 
 __all__ = [
     "Boolean",
     "Categorical",
+    "CellValue",
     "ColumnNotFoundError",
     "ComputeError",
     "CorruptedFileError",
@@ -24,7 +26,10 @@ __all__ = [
     "DType",
     "Expr",
     "Float64",
+    "GroupBy",
     "Int64",
+    "LazyFrame",
+    "LazyGroupBy",
     "MiniFrameError",
     "SchemaError",
     "Series",
@@ -32,6 +37,8 @@ __all__ = [
     "String",
     "col",
     "lit",
+    "read_csv",
     "read_mf",
+    "write_csv",
     "write_mf",
 ]

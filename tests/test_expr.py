@@ -4,9 +4,21 @@ from dataclasses import FrozenInstanceError
 from math import inf, isnan, nan
 
 import pytest
+from helpers import number
 
-from miniframe import Boolean, ComputeError, Expr, Float64, Int64, SchemaError, String, col, lit
-from miniframe.column import Column, _Scalar
+from miniframe import (
+    Boolean,
+    CellValue,
+    ComputeError,
+    Expr,
+    Float64,
+    Int64,
+    SchemaError,
+    String,
+    col,
+    lit,
+)
+from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN, DType
 from miniframe.expr import (
     Scalar,
@@ -18,8 +30,8 @@ from miniframe.expr import (
     _Fill,
     _Literal,
     _Unary,
-    is_root_aggregation,
     output_name,
+    root_aggregation,
 )
 
 
@@ -37,51 +49,62 @@ from miniframe.expr import (
         (inf, Float64),
     ],
 )
-def test_literal(value: _Scalar, dtype: DType | None) -> None:
+def test_literal(value: CellValue, dtype: DType | None) -> None:
     expr = lit(value)
     assert isinstance(expr, _Literal)
     assert expr.scalar.dtype is dtype
     if isinstance(value, float) and isnan(value):
-        assert isnan(expr.scalar.value)
+        assert isnan(number(expr.scalar.value))
     else:
         assert expr.scalar.value == value
 
 
 @pytest.mark.parametrize("value", [[], b"bytes", 1j, object()])
 def test_reject_unsupported_scalars(value: object) -> None:
-    with pytest.raises(TypeError):
-        lit(value)
-    with pytest.raises(TypeError):
-        col("a").fill_null(value)
-    with pytest.raises(TypeError):
-        col("a") + value
+    message = f"^unsupported scalar type: {type(value).__name__}$"
+    with pytest.raises(TypeError, match=message):
+        lit(value)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=message):
+        col("a").fill_null(value)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=message):
+        col("a") + value  # type: ignore[operator]
 
 
 def test_expression_is_not_a_literal_replacement() -> None:
-    with pytest.raises(TypeError):
-        lit(col("x"))
-    with pytest.raises(TypeError):
-        col("a").fill_null(col("x"))
+    with pytest.raises(TypeError, match="^unsupported scalar type: _ColumnRef$"):
+        lit(col("x"))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="^unsupported scalar type: _ColumnRef$"):
+        col("a").fill_null(col("x"))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("value", [INT64_MIN - 1, INT64_MAX + 1])
 def test_validate_literal_bounds(value: int) -> None:
-    with pytest.raises(ComputeError):
+    with pytest.raises(ComputeError, match="^Int64 overflow$"):
         lit(value)
 
 
-def test_names_and_dtypes() -> None:
+def test_col_builds_a_column_reference() -> None:
     assert isinstance(col(""), _ColumnRef)
-    assert col("price").name == "price"
-    for name in (None, b"price", 42):
-        with pytest.raises(SchemaError):
-            col(name)
-        with pytest.raises(SchemaError):
-            col("price").alias(name)
-    with pytest.raises(SchemaError):
-        col("price").cast("Float64")
-    with pytest.raises(TypeError):
-        output_name("price")
+    price = col("price")
+    assert isinstance(price, _ColumnRef) and price.name == "price"
+
+
+@pytest.mark.parametrize("name", [None, b"price", 42], ids=["none", "bytes", "int"])
+def test_column_and_alias_names_must_be_strings(name: object) -> None:
+    with pytest.raises(SchemaError, match="^column name must be a string$"):
+        col(name)  # type: ignore[arg-type]
+    with pytest.raises(SchemaError, match="^column name must be a string$"):
+        col("price").alias(name)  # type: ignore[arg-type]
+
+
+def test_cast_requires_a_dtype() -> None:
+    with pytest.raises(SchemaError, match="^unsupported cast dtype: 'Float64'$"):
+        col("price").cast("Float64")  # type: ignore[arg-type]
+
+
+def test_output_name_requires_an_expression() -> None:
+    with pytest.raises(TypeError, match=r"^expected an expression built with col\(\) or lit\(\)$"):
+        output_name("price")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -121,7 +144,9 @@ def test_binary_nodes(operation: Callable, kind: str) -> None:
         (operator.or_, "or", False),
     ],
 )
-def test_reflection_preserves_operand_order(operation: Callable, kind: str, value: _Scalar) -> None:
+def test_reflection_preserves_operand_order(
+    operation: Callable, kind: str, value: CellValue
+) -> None:
     source = col("x")
     expr = operation(value, source)
     assert isinstance(expr, _Binary)
@@ -149,8 +174,8 @@ def test_nested_lazy_tree(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(cast.operand, _Unary)
     assert cast.operand.op == "neg"
     assert cast.operand.operand is product
-    assert product.left is source
-    assert product.right.op == "add"
+    assert isinstance(product, _Binary) and product.left is source
+    assert isinstance(product.right, _Binary) and product.right.op == "add"
     assert not hasattr(expr, "evaluate")
 
 
@@ -175,26 +200,30 @@ def test_reduction_metadata(op: str) -> None:
     assert isinstance(result, _Aggregate)
     assert result.op == op
     assert result.operand is source
-    assert is_root_aggregation(result)
-    assert is_root_aggregation(result.alias("x").alias("y"))
-    assert not is_root_aggregation(result + 1)
-    assert not is_root_aggregation(result.cast(Float64))
-    assert not is_root_aggregation(source.alias("x"))
+    assert root_aggregation(result) is result
+    assert root_aggregation(result.alias("x").alias("y")) is result
+    assert root_aggregation(result + 1) is None
+    assert root_aggregation(result.cast(Float64)) is None
+    assert root_aggregation(source.alias("x")) is None
 
 
-def test_immutable_nodes_and_ambiguous_truth() -> None:
+def test_expression_truth_value_is_ambiguous() -> None:
     expr = col("a") == col("a")
     assert isinstance(expr, Expr)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
         bool(expr)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^the truth value of an Expr is ambiguous$"):
         _ = 0 < col("a") < 10
+
+
+def test_expression_nodes_are_frozen_and_slotted() -> None:
+    expr = col("a") == col("a")
     with pytest.raises(FrozenInstanceError):
-        expr.left = lit(9)
+        expr.left = lit(9)  # type: ignore[attr-defined]
     with pytest.raises(FrozenInstanceError):
-        expr.left.name = "b"
+        expr.left.name = "b"  # type: ignore[attr-defined]
     with pytest.raises(FrozenInstanceError):
-        lit(1).scalar.value = 5
+        lit(1).scalar.value = 5  # type: ignore[attr-defined]
     assert not hasattr(expr, "__dict__")
 
 

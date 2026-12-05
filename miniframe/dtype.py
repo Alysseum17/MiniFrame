@@ -3,6 +3,10 @@ from typing import Final
 
 INT64_MIN: Final = -(2**63)
 INT64_MAX: Final = 2**63 - 1
+INDEX_TYPECODE: Final = "i"
+
+
+type CellValue = int | float | bool | str | None
 
 
 @unique
@@ -20,9 +24,6 @@ class DType(Enum):
     String = "String"
     Categorical = "Categorical"
 
-    def __hash__(self) -> int:
-        return int.from_bytes(self.value.encode("ascii"))
-
     @property
     def is_numeric(self) -> bool:
         return self is DType.Int64 or self is DType.Float64
@@ -38,7 +39,7 @@ class DType(Enum):
             case DType.Boolean:
                 return None
             case DType.String | DType.Categorical:
-                return "i"
+                return INDEX_TYPECODE
 
     def accepts(self, value: object) -> bool:
         """Check nullable scalar compatibility without coercion or text encoding."""
@@ -61,3 +62,11 @@ Float64: Final = DType.Float64
 Boolean: Final = DType.Boolean
 String: Final = DType.String
 Categorical: Final = DType.Categorical
+
+
+_SCALAR_DTYPES = {int: Int64, float: Float64, bool: Boolean, str: String}
+
+
+def scalar_dtype(value: object) -> DType | None:
+    """Look up the dtype of an exact built-in scalar type."""
+    return _SCALAR_DTYPES.get(type(value))

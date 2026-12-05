@@ -1,5 +1,6 @@
 from math import inf, nan
 from pickle import dumps, loads
+from re import escape
 
 import pytest
 from hypothesis import given
@@ -33,7 +34,7 @@ def test_dtype_identity_equality_and_hashing(name: str, dtype: DType) -> None:
 
 @pytest.mark.parametrize("invalid", [None, True, 1, int, "int64", "Null", []])
 def test_invalid_dtype_inputs(invalid: object) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=f"^{escape(repr(invalid))} is not a valid DType$"):
         DType(invalid)
 
 

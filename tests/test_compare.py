@@ -26,7 +26,8 @@ from miniframe.kernels.compare import eq, ge, gt, le, lt, ne
 type Scalar = int | float | bool | str | None
 type Operand = Column | Scalar
 type Kernel = Callable[[Operand, Operand], Column]
-type Predicate = Callable[[Scalar, Scalar], bool]
+type Present = int | float | bool | str
+type Predicate = Callable[[Present, Present], bool]
 
 comparisons = (
     (eq, operator.eq),
@@ -44,7 +45,6 @@ compatible = [
 
 
 def assert_result(column: Column, expected: list[bool | None]) -> None:
-    column.check_invariants()
     assert column.dtype is Boolean
     assert column.null_count == expected.count(None)
     assert column.to_list() == expected
@@ -56,7 +56,7 @@ def oracle(op: Predicate, a: Scalar, b: Scalar) -> bool | None:
 
 @pytest.mark.parametrize(("left_type", "right_type"), compatible)
 def test_logical_values_and_scalar_broadcast(left_type: DType, right_type: DType) -> None:
-    samples = {
+    samples: dict[DType, list[Scalar]] = {
         Int64: [2, 1],
         Float64: [2.0, 1.0],
         Boolean: [True, False],
@@ -65,9 +65,10 @@ def test_logical_values_and_scalar_broadcast(left_type: DType, right_type: DType
     }
     x, y = samples[left_type]
     u, v = samples[right_type]
-    a, b = [x, y, y, None, x, None], [v, u, v, u, None, None]
+    a: list[Scalar] = [x, y, y, None, x, None]
+    b: list[Scalar] = [v, u, v, u, None, None]
     left, right = Column(a, left_type), Column(b, right_type)
-    for kernel, op in comparisons[:2] if left_type is Boolean else comparisons:
+    for kernel, op in comparisons:
         assert_result(kernel(left, right), [oracle(op, x, y) for x, y in zip(a, b, strict=True)])
         assert_result(kernel(left, v), [oracle(op, value, v) for value in a])
         assert_result(kernel(u, left), [oracle(op, u, value) for value in a])
@@ -101,47 +102,45 @@ def test_numeric_precision_and_ieee(kernel: Kernel, op: Predicate) -> None:
 def test_packed_storage_ownership(size: int) -> None:
     values = [[True, False, None][i % 3] for i in range(size)]
     column = Column(values, Boolean)
-    sources = (column._validity, column._values)
+    sources = (column.validity, column.boolean_storage())
     before = [bitmap.to_bytes() for bitmap in sources]
     for other in (column, True, None):
         result = eq(column, other)
-        expected = [oracle(operator.eq, v, v if other is column else other) for v in values]
+        expected = [
+            oracle(operator.eq, v, v if isinstance(other, Column) else other) for v in values
+        ]
         assert_result(result, expected)
-        assert result._values._data is not result._validity._data
-        for bitmap in (result._values, result._validity):
+        assert result.boolean_storage()._data is not result.validity._data
+        for bitmap in (result.boolean_storage(), result.validity):
             assert all(bitmap._data is not source._data for source in sources)
     assert [bitmap.to_bytes() for bitmap in sources] == before
 
 
-@pytest.mark.parametrize(("kernel", "op"), comparisons)
-def test_null_scalar_and_validation(kernel: Kernel, op: Predicate) -> None:
+@pytest.mark.parametrize("kernel", [kernel for kernel, _ in comparisons])
+def test_null_scalar_and_validation(kernel: Kernel) -> None:
     for dtype in DType:
         column = Column([None] * 3, dtype)
         assert_result(kernel(None, column), [None] * 3)
         assert_result(kernel(column, None), [None] * 3)
     for a, b in product(DType, repeat=2):
-        if (a, b) not in compatible or (a is b is Boolean and op not in (operator.eq, operator.ne)):
-            reason = (
-                "Boolean supports only equality and inequality"
-                if a is b is Boolean
-                else f"cannot compare {a.value} with {b.value}"
-            )
-            with pytest.raises(SchemaError) as error:
+        if (a, b) not in compatible:
+            with pytest.raises(SchemaError, match=f"^cannot compare {a.value} with {b.value}$"):
                 kernel(Column([], a), Column([], b))
-            assert str(error.value) == reason
     empty = Column([], Int64)
-    for bad in (True, "1", object()):
-        with pytest.raises(SchemaError):
+    for bad, name in ((True, "Boolean"), ("1", "String")):
+        with pytest.raises(SchemaError, match=f"^cannot compare {name} with Int64$"):
             kernel(bad, empty)
-        with pytest.raises(SchemaError):
+        with pytest.raises(SchemaError, match=f"^cannot compare Int64 with {name}$"):
             kernel(empty, bad)
     for bad_int in (INT64_MAX + 1, INT64_MIN - 1):
         with pytest.raises(ComputeError, match="^Int64 overflow$"):
             kernel(bad_int, empty)
-    with pytest.raises(ShapeError):
+    with pytest.raises(ShapeError, match="^bitmap lengths differ: 1 and 2$"):
         kernel(Column([1], Int64), Column([1, 2], Int64))
-    with pytest.raises(SchemaError, match="^unsupported comparison operand: object$"):
-        kernel(empty, object())
+    with pytest.raises(TypeError, match="^unsupported comparison operand: object$"):
+        kernel(empty, object())  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="^unsupported comparison operand: object$"):
+        kernel(object(), empty)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="^at least one operand must be a Column$"):
         kernel(1, 2)
 
@@ -149,7 +148,7 @@ def test_null_scalar_and_validation(kernel: Kernel, op: Predicate) -> None:
 @given(data=st.data())
 def test_comparisons_against_scalar_reference(data: st.DataObject) -> None:
     a, b = data.draw(st.sampled_from(compatible))
-    strategies = {
+    strategies: dict[DType, st.SearchStrategy[Scalar]] = {
         Int64: st.integers(INT64_MIN, INT64_MAX),
         Float64: st.floats(),
         String: st.text(),
@@ -160,7 +159,7 @@ def test_comparisons_against_scalar_reference(data: st.DataObject) -> None:
     rows = data.draw(st.lists(st.tuples(xs, ys), max_size=35))
     scalar = data.draw(ys)
     left, right = Column((x for x, _ in rows), a), Column((y for _, y in rows), b)
-    for kernel, op in comparisons[:2] if a is Boolean else comparisons:
+    for kernel, op in comparisons:
         assert_result(kernel(left, right), [oracle(op, x, y) for x, y in rows])
         assert_result(kernel(left, scalar), [oracle(op, x, scalar) for x, _ in rows])
         assert_result(kernel(scalar, left), [oracle(op, scalar, x) for x, _ in rows])

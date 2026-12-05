@@ -1,8 +1,23 @@
 import os
 
+import pytest
 from hypothesis import settings
 
-settings.register_profile("dev", max_examples=100)
-settings.register_profile("ci", max_examples=500)
-settings.register_profile("mutation", max_examples=30, derandomize=True, deadline=None)
+from miniframe import column
+
+column.DEBUG_INVARIANTS = True
+
+settings.register_profile("dev", max_examples=100, derandomize=False, print_blob=True)
+settings.register_profile("ci", max_examples=500, derandomize=False, print_blob=True)
+settings.register_profile(
+    "mutation", max_examples=30, derandomize=True, deadline=None, print_blob=True
+)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
+
+
+@pytest.fixture(scope="session")
+def arrow_ready() -> None:
+    """Initialize the Arrow array adapter before Hypothesis times its oracle calls."""
+    import pyarrow as pa
+
+    pa.array([], type=pa.int64())

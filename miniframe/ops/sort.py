@@ -1,11 +1,17 @@
-from array import array
 from collections.abc import Sequence
 from math import isnan
+from operator import lt
+from typing import NamedTuple
 
-from ..column import Column, _Scalar
+from ..column import Column
+from ..dtype import CellValue
 from ..errors import ShapeError
 
-type _Key = tuple[Sequence[_Scalar], bool, bool]
+
+class _SortKey(NamedTuple):
+    values: Sequence[CellValue]
+    descending: bool
+    nulls_last: bool
 
 
 def _flags(value: bool | Sequence[bool], count: int, name: str) -> tuple[bool, ...]:
@@ -20,30 +26,26 @@ def _flags(value: bool | Sequence[bool], count: int, name: str) -> tuple[bool, .
     return tuple(value)
 
 
-def _compare_rows(keys: list[_Key], left: int, right: int) -> int:
+def _precedes(keys: list[_SortKey], first: int, second: int) -> bool:
     for values, descending, nulls_last in keys:
-        a, b = values[left], values[right]
+        a, b = values[first], values[second]
         if a == b:
             continue
-        if a is None:
-            return 1 if nulls_last else -1
-        if b is None:
-            return -1 if nulls_last else 1
-        if isinstance(a, float) and isnan(a):
-            if isinstance(b, float) and isnan(b):
-                continue
-            order = 1
-        elif isinstance(b, float) and isnan(b):
-            order = -1
-        else:
-            order = -1 if a < b else 1
-        return -order if descending else order
-    return 0
+        if a is None or b is None:
+            return (a is None) != nulls_last
+        a_nan = isinstance(a, float) and isnan(a)
+        b_nan = isinstance(b, float) and isnan(b)
+        if a_nan and b_nan:
+            continue
+        if a_nan or b_nan:
+            return b_nan != descending
+        return lt(a, b) != descending
+    return False
 
 
-def _key_values(column: Column) -> Sequence[_Scalar]:
-    if column.null_count == 0 and isinstance(column._values, array):
-        return column._values
+def _key_values(column: Column) -> Sequence[CellValue]:
+    if column.null_count == 0 and column.dtype.is_numeric:
+        return column.numeric_storage()
     return column.to_list()
 
 
@@ -70,7 +72,7 @@ def argsort(
     directions = _flags(descending, len(columns), "descending")
     placements = _flags(nulls_last, len(columns), "nulls_last")
     keys = [
-        (_key_values(column), direction, placement)
+        _SortKey(_key_values(column), direction, placement)
         for column, direction, placement in zip(columns, directions, placements, strict=True)
     ]
 
@@ -84,7 +86,7 @@ def argsort(
             left, right = start, middle
             for out in range(start, stop):
                 if right == stop or (
-                    left < middle and _compare_rows(keys, source[left], source[right]) <= 0
+                    left < middle and not _precedes(keys, source[right], source[left])
                 ):
                     destination[out] = source[left]
                     left += 1

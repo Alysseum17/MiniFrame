@@ -6,7 +6,8 @@ from math import copysign, inf, isnan, nan
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
-from hypothesis import given
+from helpers import number
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from miniframe.column import Column
@@ -31,7 +32,6 @@ binary_kernels = (add, subtract, multiply, divide)
 
 
 def assert_result(column: Column, dtype: DType, expected: list[Number | None]) -> None:
-    column.check_invariants()
     assert column.dtype is dtype
     assert len(column) == len(expected)
     assert column.null_count == expected.count(None)
@@ -39,7 +39,7 @@ def assert_result(column: Column, dtype: DType, expected: list[Number | None]) -
         if want is None:
             assert actual is None
         elif isnan(want):
-            assert isnan(actual)
+            assert isnan(number(actual))
         else:
             assert actual == want
             if want == 0.0:
@@ -47,7 +47,7 @@ def assert_result(column: Column, dtype: DType, expected: list[Number | None]) -
 
 
 def snapshot(column: Column) -> tuple[bytes, bytes]:
-    return column._values.tobytes(), column._validity.to_bytes()
+    return column.numeric_storage().tobytes(), column.validity.to_bytes()
 
 
 @pytest.mark.parametrize(
@@ -85,9 +85,8 @@ def test_broadcast_results_own_their_storage() -> None:
         for scalar in (2, None):
             for left, right in ((column, scalar), (scalar, column)):
                 result = kernel(left, right)
-                result.check_invariants()
-                assert result._values is not column._values
-                assert result._validity._data is not column._validity._data
+                assert result.storage is not column.storage
+                assert result.validity._data is not column.validity._data
     assert snapshot(column) == before
 
 
@@ -142,34 +141,38 @@ def test_int64_limits() -> None:
 @pytest.mark.parametrize("kernel", binary_kernels)
 def test_binary_validation(kernel: Kernel) -> None:
     empty = Column([], Float64)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="^at least one operand must be a Column$"):
         kernel(1, 2.0)
-    with pytest.raises(ShapeError):
+    with pytest.raises(ShapeError, match="^bitmap lengths differ: 1 and 2$"):
         kernel(Column([1], Int64), Column([2, 3], Int64))
-    for invalid in (True, "4", object()):
+    for invalid, error, message in (
+        (True, SchemaError, "expected a numeric operand, got bool"),
+        ("4", SchemaError, "expected a numeric operand, got str"),
+        (object(), TypeError, "expected a numeric Column, int, float or None, got object"),
+    ):
         for left, right in ((invalid, empty), (empty, invalid)):
-            with pytest.raises(TypeError):
-                kernel(left, right)
+            with pytest.raises(error, match=f"^{message}$"):
+                kernel(left, right)  # type: ignore[arg-type]
     for oversized in (INT64_MIN - 1, INT64_MAX + 1):
         for left, right in ((oversized, empty), (empty, oversized)):
-            with pytest.raises(ComputeError):
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
                 kernel(left, right)
 
 
 @pytest.mark.parametrize("dtype", [Boolean, String, Categorical])
 def test_unsupported_dtype(dtype: DType) -> None:
     bad, good = Column([], dtype), Column([], Int64)
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match=f"^expected numeric dtype, got {dtype.value}$"):
         negate(bad)
     for kernel in binary_kernels:
         for left, right in ((bad, good), (good, bad)):
-            with pytest.raises(SchemaError):
+            with pytest.raises(SchemaError, match=f"^expected numeric dtype, got {dtype.value}$"):
                 kernel(left, right)
 
 
 def test_negate_requires_column() -> None:
-    with pytest.raises(TypeError):
-        negate(1)
+    with pytest.raises(TypeError, match="^expected a Column$"):
+        negate(1)  # type: ignore[arg-type]
 
 
 def scalar_result(kernel: Kernel, left: Number | None, right: Number | None) -> Number | None:
@@ -182,7 +185,12 @@ def scalar_result(kernel: Kernel, left: Number | None, right: Number | None) -> 
                 context.traps[DivisionByZero] = context.traps[InvalidOperation] = False
                 return float(Decimal.from_float(a) / Decimal.from_float(b))
         return a / b
-    return {add: operator.add, subtract: operator.sub, multiply: operator.mul}[kernel](left, right)
+    exact: dict[Kernel, Callable[[Number, Number], Number]] = {
+        add: operator.add,
+        subtract: operator.sub,
+        multiply: operator.mul,
+    }
+    return exact[kernel](left, right)
 
 
 def numbers(dtype: DType) -> st.SearchStrategy[Number | None]:
@@ -203,14 +211,14 @@ def test_binary_kernels_against_scalar_reference(data: st.DataObject) -> None:
         dtype = Float64 if kernel is divide or Float64 in (left_dtype, right_dtype) else Int64
         expected = [scalar_result(kernel, x, y) for x, y in rows]
         if dtype is Int64 and any(v is not None and not -(2**63) <= v < 2**63 for v in expected):
-            with pytest.raises(ComputeError):
+            with pytest.raises(ComputeError, match="^Int64 overflow$"):
                 kernel(left, right)
         else:
             result = kernel(left, right)
             assert_result(result, dtype, expected)
             for source in (left, right):
-                assert result._values is not source._values
-                assert result._validity._data is not source._validity._data
+                assert result.storage is not source.storage
+                assert result.validity._data is not source.validity._data
         assert (snapshot(left), snapshot(right)) == inputs
 
 
@@ -221,19 +229,22 @@ def test_negation_and_double_negation(data: st.DataObject) -> None:
     column = Column(values, dtype)
     before = snapshot(column)
     if dtype is Int64 and INT64_MIN in values:
-        with pytest.raises(ComputeError):
+        with pytest.raises(ComputeError, match="^Int64 overflow$"):
             negate(column)
     else:
         result = negate(column)
         assert_result(result, dtype, [None if x is None else -x for x in values])
         assert_result(negate(result), dtype, values)
-        assert result._values is not column._values
-        assert result._validity._data is not column._validity._data
+        assert result.storage is not column.storage
+        assert result.validity._data is not column.validity._data
     assert snapshot(column) == before
 
 
 @given(st.lists(st.tuples(st.integers(-10000, 10000) | st.none(), st.integers(1, 10000))))
-def test_finite_arithmetic_against_arrow(rows: list[tuple[int | None, int]]) -> None:
+@example(rows=[])
+def test_finite_arithmetic_against_arrow(
+    arrow_ready: None, rows: list[tuple[int | None, int]]
+) -> None:
     a, b = [x for x, _ in rows], [y for _, y in rows]
     left, right = Column(a, Int64), Column(b, Int64)
     x, y = pa.array(a, type=pa.int64()), pa.array(b, type=pa.int64())

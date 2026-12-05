@@ -3,17 +3,19 @@
 import os
 from array import array
 from dataclasses import dataclass
-from pathlib import Path
+from enum import Enum
+from itertools import chain
 from struct import Struct
-from tempfile import NamedTemporaryFile
-from typing import BinaryIO
+from typing import BinaryIO, Literal, NamedTuple
 from zlib import crc32
 
-from ..bitmap import Bitmap
-from ..column import Column, _CategoricalStorage, _Storage, _StringStorage
+from ..bitmap import Bitmap, packed_size
+from ..column import Column, InvariantViolation, _CategoricalStorage, _Storage, _StringStorage
 from ..dtype import Boolean, Categorical, DType, Float64, Int64, String
 from ..errors import CorruptedFileError, SchemaError
 from ..frame import DataFrame
+from ._atomic import Buffer, atomic_write
+from ._path import text_path
 
 _MAGIC = b"MF1\0"
 _VERSION = 1
@@ -29,8 +31,6 @@ _MAX_CELLS = 33_554_432
 _MAX_ENTRIES = 1_000_000
 _MAX_BUFFER = 64 << 20
 _MAX_FILE = 128 << 20
-
-type _Buffer = bytes | bytearray | memoryview
 
 
 def _supported_shape(rows: int, columns: int) -> bool:
@@ -56,11 +56,11 @@ def _encode_dictionary(entries: tuple[str, ...], name: str) -> bytearray:
     return result
 
 
-def _physical_buffers(column: Column, name: str) -> list[_Buffer]:
-    buffers: list[_Buffer] = []
+def _physical_buffers(column: Column, name: str) -> list[Buffer]:
+    buffers: list[Buffer] = []
     if column.null_count:
-        buffers.append(column._validity.to_bytes())
-    values = column._values
+        buffers.append(column.validity.to_bytes())
+    values = column.storage
     if isinstance(values, _StringStorage):
         buffers.extend((memoryview(values.offsets).cast("B"), memoryview(values.data)))
     elif isinstance(values, _CategoricalStorage):
@@ -74,27 +74,27 @@ def _physical_buffers(column: Column, name: str) -> list[_Buffer]:
     return buffers
 
 
-def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
+def _prepare(df: DataFrame) -> tuple[bytearray, list[Buffer]]:
     if not _supported_shape(*df.shape):
         raise SchemaError("DataFrame exceeds MF1 dimension limits")
-    metadata: list[tuple[bytes, list[_Buffer]]] = []
+    metadata: list[tuple[bytes, list[Buffer]]] = []
     header_size = _PREFIX.size
     payload_size = 0
     entries = 0
     for name, column in df._columns.items():
         encoded = _encode_text(name, "Column name")
-        if not 1 <= len(encoded) <= 65535:
-            raise SchemaError("MF1 column name must occupy 1 to 65535 UTF-8 bytes")
+        if len(encoded) > 65535:
+            raise SchemaError("MF1 column name must occupy 0 to 65535 UTF-8 bytes")
         if len(column) != df.height:
             raise SchemaError(f"Column {name!r}: length differs from frame height")
-        if isinstance(column._values, _CategoricalStorage):
-            entries += len(column._values.dictionary)
-            if entries > _MAX_ENTRIES:
-                raise SchemaError("MF1 dictionary entry limit exceeded")
         try:
             column.check_invariants()
-        except AssertionError as error:
+        except InvariantViolation as error:
             raise SchemaError(f"Column {name!r}: {error}") from error
+        if column.dtype is Categorical:
+            entries += len(column.categorical_storage().dictionary)
+            if entries > _MAX_ENTRIES:
+                raise SchemaError("MF1 dictionary entry limit exceeded")
         prefix = (
             _U16.pack(len(encoded))
             + encoded
@@ -111,7 +111,7 @@ def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
 
     offset = header_size + _U32.size
     header = bytearray(_PREFIX.pack(_MAGIC, _VERSION, *df.shape))
-    payload: list[_Buffer] = []
+    payload: list[Buffer] = []
     for prefix, buffers in metadata:
         header.extend(prefix)
         for buffer in buffers:
@@ -123,37 +123,52 @@ def _prepare(df: DataFrame) -> tuple[bytearray, list[_Buffer]]:
 
 
 def write_mf(df: DataFrame, path: str | os.PathLike[str]) -> None:
-    """Atomically replace path with the canonical MF1 encoding of df."""
+    """Atomically replace path with the canonical MF1 encoding of df.
+
+    Path must be a str or an os.PathLike returning str, otherwise raise TypeError.
+    Filesystem OSError subclasses propagate. Unrepresentable frames raise SchemaError.
+
+    On POSIX a new file gets the ordinary mode under the umask, and replacing a regular file
+    keeps its permission bits. Failures before replacement leave the destination unchanged.
+    If temporary-file cleanup also fails, the primary error carries a diagnostic note.
+    A missing destination directory is reported using the destination path. No fsync is used.
+    """
     if not isinstance(df, DataFrame):
         raise TypeError("df must be a DataFrame")
+    filename = text_path(path)
     header, payload = _prepare(df)
-    temporary = NamedTemporaryFile(dir=Path(path).parent, delete=False)
-    try:
-        with temporary:
-            temporary.write(header)
-            temporary.writelines(payload)
-            temporary.write(_MAGIC)
-        os.replace(temporary.name, path)
-    finally:
-        Path(temporary.name).unlink(missing_ok=True)
+    atomic_write(filename, chain((header,), payload, (_MAGIC,)), "MF1")
+
+
+class _BufferDescriptor(NamedTuple):
+    offset: int
+    length: int
+    checksum: int
 
 
 @dataclass(slots=True)
 class _ColumnMetadata:
     dtype: DType
     nullable: bool
-    descriptors: list[tuple[int, int, int]]
+    descriptors: list[_BufferDescriptor]
 
 
-def _lengths(dtype: DType, nullable: bool, rows: int) -> tuple[int | None, ...]:
-    packed = (rows + 7) // 8
+class _Length(Enum):
+    VARIABLE = "variable"
+
+
+type _ExpectedLength = int | Literal[_Length.VARIABLE]
+
+
+def _lengths(dtype: DType, nullable: bool, rows: int) -> tuple[_ExpectedLength, ...]:
+    packed = packed_size(rows)
     validity = (packed,) if nullable else ()
     if dtype is Boolean:
         return validity + (packed,)
     if dtype is String:
-        return validity + (4 * (rows + 1), None)
+        return validity + (4 * (rows + 1), _Length.VARIABLE)
     if dtype is Categorical:
-        return validity + (4 * rows, None)
+        return validity + (4 * rows, _Length.VARIABLE)
     return validity + (8 * rows,)
 
 
@@ -193,8 +208,8 @@ def _read_header(stream: BinaryIO, end: int) -> tuple[int, dict[str, _ColumnMeta
     for _ in range(width):
         (length,) = _U16.unpack(take(_U16.size))
         name = _text(take(length), "Column name")
-        if not name or name in columns:
-            raise CorruptedFileError(f"Empty or duplicate MF1 column name: {name!r}")
+        if name in columns:
+            raise CorruptedFileError(f"Duplicate MF1 column name: {name!r}")
         tag, flag = take(2)
         if tag not in _DTYPES:
             raise CorruptedFileError(f"Column {name!r}: unknown MF1 dtype tag {tag}")
@@ -202,7 +217,8 @@ def _read_header(stream: BinaryIO, end: int) -> tuple[int, dict[str, _ColumnMeta
             raise CorruptedFileError(f"Column {name!r}: invalid null flag")
         dtype = _DTYPES[tag]
         descriptors = [
-            _DESCRIPTOR.unpack(take(_DESCRIPTOR.size)) for _ in _lengths(dtype, bool(flag), rows)
+            _BufferDescriptor(*_DESCRIPTOR.unpack(take(_DESCRIPTOR.size)))
+            for _ in _lengths(dtype, bool(flag), rows)
         ]
         columns[name] = _ColumnMetadata(dtype, bool(flag), descriptors)
     (stored,) = _U32.unpack(_read_exact(stream, _U32.size, "header CRC"))
@@ -214,12 +230,12 @@ def _read_header(stream: BinaryIO, end: int) -> tuple[int, dict[str, _ColumnMeta
 def _validate_layout(columns: dict[str, _ColumnMetadata], rows: int, start: int, end: int) -> None:
     for name, meta in columns.items():
         sizes = _lengths(meta.dtype, meta.nullable, rows)
-        for (offset, length, _), expected in zip(meta.descriptors, sizes, strict=True):
-            if offset != start or length > min(_MAX_BUFFER, end - start):
+        for descriptor, expected in zip(meta.descriptors, sizes, strict=True):
+            if descriptor.offset != start or descriptor.length > min(_MAX_BUFFER, end - start):
                 raise CorruptedFileError(f"Column {name!r}: invalid buffer bounds")
-            if expected is not None and length != expected:
+            if expected is not _Length.VARIABLE and descriptor.length != expected:
                 raise CorruptedFileError(f"Column {name!r}: incorrect buffer length")
-            start += length
+            start += descriptor.length
     if start != end:
         raise CorruptedFileError("Unexpected MF1 payload size")
 
@@ -228,9 +244,9 @@ def _read_payload(stream: BinaryIO, columns: dict[str, _ColumnMetadata]) -> dict
     payload = {}
     for name, meta in columns.items():
         buffers = []
-        for _, length, checksum in meta.descriptors:
-            data = _read_exact(stream, length, f"buffer in column {name!r}")
-            if crc32(data) != checksum:
+        for descriptor in meta.descriptors:
+            data = _read_exact(stream, descriptor.length, f"buffer in column {name!r}")
+            if crc32(data) != descriptor.checksum:
                 raise CorruptedFileError(f"Column {name!r}: buffer CRC mismatch")
             buffers.append(data)
         payload[name] = buffers
@@ -290,38 +306,41 @@ def _decode(
             )
         else:
             values = physical
-    column = Column._from_storage(meta.dtype, values, validity)
     try:
-        column.check_invariants()
-    except AssertionError as error:
+        return Column.from_storage(meta.dtype, values, validity, verify=True)
+    except InvariantViolation as error:
         raise CorruptedFileError(f"Column {name!r}: {error}") from error
-    return column
 
 
-def read_mf(path: str | os.PathLike[str]) -> DataFrame:
-    """Read and validate a complete MF1 file, raising CorruptedFileError on failure."""
-    try:
-        with open(path, "rb") as stream:
-            size = os.fstat(stream.fileno()).st_size
-            if not _PREFIX.size + _U32.size + len(_MAGIC) <= size <= _MAX_FILE:
-                raise CorruptedFileError("Invalid MF1 file size")
-            end = size - len(_MAGIC)
-            rows, metadata = _read_header(stream, end - _U32.size)
-            start = stream.tell()
-            _validate_layout(metadata, rows, start, end)
-            stream.seek(end)
-            if stream.read(len(_MAGIC) + 1) != _MAGIC:
-                raise CorruptedFileError("Invalid MF1 trailing magic")
-            stream.seek(start)
-            payload = _read_payload(stream, metadata)
-    except OSError as error:
-        raise CorruptedFileError(f"Cannot read MF1 file: {error}") from error
+def _decode_mf(stream: BinaryIO, size: int) -> DataFrame:
+    """Decode one complete MF1 file from offset zero of a caller-owned seekable stream."""
+    if not _PREFIX.size + _U32.size + len(_MAGIC) <= size <= _MAX_FILE:
+        raise CorruptedFileError("Invalid MF1 file size")
+    end = size - len(_MAGIC)
+    rows, metadata = _read_header(stream, end - _U32.size)
+    start = stream.tell()
+    _validate_layout(metadata, rows, start, end)
+    stream.seek(end)
+    if stream.read(len(_MAGIC) + 1) != _MAGIC:
+        raise CorruptedFileError("Invalid MF1 trailing magic")
+    stream.seek(start)
+    payload = _read_payload(stream, metadata)
 
     columns = {}
     remaining_entries = _MAX_ENTRIES
     for name, meta in metadata.items():
         column = _decode(name, meta, payload.pop(name), rows, remaining_entries)
-        if isinstance(column._values, _CategoricalStorage):
-            remaining_entries -= len(column._values.dictionary)
+        if column.dtype is Categorical:
+            remaining_entries -= len(column.categorical_storage().dictionary)
         columns[name] = column
     return DataFrame._from_columns(columns, rows)
+
+
+def read_mf(path: str | os.PathLike[str]) -> DataFrame:
+    """Read a complete MF1 file from a str or an os.PathLike returning str.
+
+    Invalid path types raise TypeError. Filesystem OSError subclasses propagate.
+    Invalid MF1 data raise CorruptedFileError.
+    """
+    with open(text_path(path), "rb") as stream:
+        return _decode_mf(stream, os.fstat(stream.fileno()).st_size)

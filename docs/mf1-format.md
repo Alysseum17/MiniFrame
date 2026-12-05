@@ -11,7 +11,7 @@ All integers use little-endian byte order and the stated width. Fields and buffe
 | Payload | Every described buffer in column and descriptor order |
 | Trailer | The same four magic bytes, ending at EOF |
 
-Names must be nonempty and unique as decoded. Text is stored without Unicode normalization. Each descriptor contains a u64 absolute offset, u64 byte length and u32 CRC32 over exactly those buffer bytes. The first offset is immediately after the header checksum. Each subsequent offset is the previous offset plus its length, including for empty buffers. The final buffer ends at the trailer. Both checksum types use standard unsigned CRC-32 as computed by `zlib.crc32(data)`, including CRC 0 for empty input.
+Column names must be unique as decoded and may occupy zero to 65,535 UTF-8 bytes. Older version-1 readers that require nonempty names may reject files containing empty names. Text is stored without Unicode normalization. Each descriptor contains a u64 absolute offset, u64 byte length and u32 CRC32 over exactly those buffer bytes. The first offset is immediately after the header checksum. Each subsequent offset is the previous offset plus its length, including for empty buffers. The final buffer ends at the trailer. Both checksum types use standard unsigned CRC-32 as computed by `zlib.crc32(data)`, including CRC 0 for empty input.
 
 | Tag | DType | Buffers after optional validity |
 | --- | --- | --- |
@@ -29,10 +29,28 @@ A dictionary starts with a u32 entry count. Each entry is a u32 byte length foll
 
 ## Implementation limits and errors
 
-Both APIs support at most 8,388,608 rows, 4,096 columns, 33,554,432 cells, 65,535 UTF-8 bytes per name, and 1,000,000 dictionary entries summed across columns. A buffer can occupy at most 64 MiB and the entire file at most 128 MiB. These limits also apply to zero-width or zero-height shapes as applicable.
+Both APIs support at most 8,388,608 rows, 4,096 columns, 33,554,432 cells, 65,535 UTF-8 bytes per name, and 1,000,000 dictionary entries summed across columns. Each buffer can occupy at most 64 MiB and the entire file at most 128 MiB. The maxima are inclusive and apply to zero-width and zero-height shapes where relevant. The file-size budget counts the preamble, all column metadata and descriptors, the header CRC, every payload buffer and the trailer. Each column's dictionary contributes its full entry count, including unused entries and values also present in other columns' dictionaries.
 
-The reader checks the actual file size, the entire descriptor layout and the checksums before constructing columns. Malformed data, exceeded limits and filesystem read failures raise `CorruptedFileError`. The original filesystem exception is available as the cause. The writer raises `SchemaError` for unrepresentable frames (including empty names and unencodable text) and propagates filesystem errors. It closes a temporary file in the destination directory before atomically replacing the destination.
+Both `read_mf` and `write_mf` accept `str` paths and `os.PathLike` objects returning `str`. Integer descriptors, `bytes` paths and path-like objects returning `bytes` raise `TypeError`. Both APIs propagate filesystem `OSError` subclasses. A missing destination directory raises `FileNotFoundError` with the requested destination as its filename and the original temporary-file creation error as its cause. Invalid MF1 data, including truncated data and exceeded limits, raise `CorruptedFileError`. Unrepresentable frames raise `SchemaError` on write.
+
+## Reading files
+
+`read_mf` opens the file in binary mode, obtains its size with `fstat` on the open descriptor, and closes the file after decoding. The internal decoder takes a seekable binary stream at offset zero and its declared size. It works with files and `io.BytesIO` and leaves closure to the caller.
+
+The decoder checks the size, then reads the bounded header and checks its CRC. It validates all buffer lengths and offsets against the declared size and format limits before reading payload buffers. It checks the trailer and EOF, verifies each payload CRC, and validates the decoded column storage even with debug checks disabled. A successful read that returns too few bytes signals truncation. If a storage invariant fails, the decoder chains the original `InvariantViolation` into `CorruptedFileError`. Unexpected programming exceptions propagate.
 
 Version 1 stores complete, uncompressed frames on the engine's supported little-endian platforms. CRC32 detects accidental corruption. An author able to change data and recompute its checksums can produce a different valid frame.
 
-For a longer deterministic run of the MF1 properties and mutation cases, run `HYPOTHESIS_PROFILE=ci uv run pytest tests/test_mf_format.py`.
+Corruption and fuzz tests exercise the same decoder with `io.BytesIO`. The exhaustive truncation and byte-replacement sweep is included in the mutation-test configuration. For a longer deterministic run of the MF1 tests, run `HYPOTHESIS_PROFILE=ci uv run pytest tests/test_mf_format.py`.
+
+## Writing files
+
+The writer exclusively creates a randomly named temporary file in the destination directory. It writes the header, each payload buffer and the trailer separately, flushes buffered bytes, applies any preserved permission bits, and closes the file before committing with `os.replace`. A short write raises `OSError` with `EIO` before replacement. A filesystem failure such as `ENOSPC` propagates even if the failing call wrote part of its data.
+
+A failure before replacement leaves an existing destination's bytes and permissions intact and leaves a previously absent destination absent. The writer closes the temporary file and attempts to remove it if one was created. If closing or unlinking also raises, the primary exception carries a note describing the secondary failure. An unlink failure or a killed process can leave a temporary file behind. A retry starts with a new exclusive temporary file and writes the same canonical bytes. Successful replacement needs no separate unlink.
+
+The PP5 regression matrix injects errors at metadata lookup, creation, the header, each payload buffer, the trailer, flush, permission changes, close, replacement and cleanup. It checks immediate errors, partial writes with `ENOSPC`, short write counts, and retries with both new and existing destinations.
+
+On POSIX, a new file gets mode 0666 restricted by the process umask, as with an ordinary `open`. Replacing an existing regular file keeps its nine permission bits whatever the umask is, and the temporary file is accessible only to its owner until all data is written. Special mode bits, ownership, ACLs, extended attributes, timestamps and links are not preserved. On other platforms no permissions are preserved.
+
+Atomic replacement is not power-loss durability. The writer never calls `fsync`, so an intact destination survives a failure of the process, but the contents after a power loss are not guaranteed.

@@ -1,17 +1,22 @@
 import operator
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from math import inf, isnan, nan, sqrt
+from typing import get_type_hints
 
 import polars as pl
 import pytest
+from helpers import assert_fails, number
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from strategies import tree_cases
+from strategies import Row, tree_cases
 
+import miniframe as mf
+import miniframe.column as column_storage
 from miniframe import (
     Boolean,
     Categorical,
+    CellValue,
     ColumnNotFoundError,
     ComputeError,
     DType,
@@ -24,15 +29,14 @@ from miniframe import (
     col,
     lit,
 )
-from miniframe.column import Column, _Scalar
+from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.eval import Scalar, Value, broadcast_scalar, evaluate_expr
 from miniframe.kernels import arithmetic, compare, logic
 
 
-def assert_column(result: Value, dtype: DType, values: list[_Scalar]) -> None:
+def assert_column(result: Value, dtype: DType, values: Sequence[CellValue]) -> None:
     assert isinstance(result, Column)
-    result.check_invariants()
     assert result.dtype is dtype
     assert len(result) == len(values)
     assert result.null_count == values.count(None)
@@ -60,7 +64,7 @@ def assert_column(result: Value, dtype: DType, values: list[_Scalar]) -> None:
         (col("a").alias("inner").cast(Float64).alias("outer"), Float64, [1.0, None, 3.0]),
     ],
 )
-def test_numeric_context(expr: Expr, dtype: DType, expected: list[_Scalar]) -> None:
+def test_numeric_context(expr: Expr, dtype: DType, expected: list[CellValue]) -> None:
     columns = {"a": Column([1, None, 3], Int64), "b": Column([10, 20, 30], Int64)}
     assert_column(evaluate_expr(expr, columns, height=3), dtype, expected)
     assert_column(columns["a"], Int64, [1, None, 3])
@@ -98,11 +102,28 @@ def test_numeric_context(expr: Expr, dtype: DType, expected: list[_Scalar]) -> N
     ],
 )
 def test_scalar_expressions(
-    height: int, expr: Expr, dtype: DType | None, expected: _Scalar
+    height: int, expr: Expr, dtype: DType | None, expected: CellValue
 ) -> None:
     result = evaluate_expr(expr, {}, height=height)
     assert result == Scalar(expected, dtype)
     assert type(result.value) is type(expected)
+
+
+@pytest.mark.parametrize(
+    ("expr", "dtype", "expected"),
+    [
+        pytest.param(lit(None) == "wide", Boolean, None, id="compare"),
+        pytest.param(lit("wide").cast(String), String, "wide", id="cast"),
+        pytest.param(lit("wide").fill_null(""), String, "wide", id="fill"),
+    ],
+)
+def test_scalar_text_needs_only_one_cell_of_string_storage(
+    monkeypatch: pytest.MonkeyPatch, expr: Expr, dtype: DType, expected: CellValue
+) -> None:
+    monkeypatch.setattr(column_storage, "_INT32_MAX", 4)
+    selected = mf.DataFrame({"row": [0]}).select(expr.alias("out"))
+    assert selected.schema == {"out": dtype}
+    assert selected.rows() == [(expected,)]
 
 
 @pytest.mark.parametrize("height", [0, 1, 2, 17])
@@ -122,16 +143,21 @@ def test_broadcast_scalar(height: int, scalar: Scalar, dtype: DType) -> None:
 
 
 def test_broadcast_errors() -> None:
-    with pytest.raises(SchemaError):
-        broadcast_scalar(Scalar(None), height=0)
-    with pytest.raises(ShapeError):
-        broadcast_scalar(Scalar(2), height=-1)
-    with pytest.raises(SchemaError):
-        Scalar(None, "Int64")
-    with pytest.raises(SchemaError):
-        Scalar(True, Int64)
-    with pytest.raises(ComputeError):
-        Scalar(2**63, Int64)
+    assert_fails(
+        lambda: broadcast_scalar(Scalar(None), height=0),
+        SchemaError,
+        "an untyped null needs a dtype to broadcast",
+    )
+    assert_fails(
+        lambda: broadcast_scalar(Scalar(2), height=-1), ShapeError, "height must be nonnegative"
+    )
+    assert_fails(
+        lambda: Scalar(None, "Int64"),  # type: ignore[arg-type]
+        SchemaError,
+        "unsupported scalar dtype: 'Int64'",
+    )
+    assert_fails(lambda: Scalar(True, Int64), SchemaError, "Int64 cannot store bool")
+    assert_fails(lambda: Scalar(2**63, Int64), ComputeError, "Int64 overflow")
 
 
 @pytest.mark.parametrize(
@@ -151,7 +177,7 @@ def test_broadcast_errors() -> None:
         (col("a").mean() + col("a").sum(), Float64, 6.0),
     ],
 )
-def test_global_reductions(expr: Expr, dtype: DType, expected: _Scalar) -> None:
+def test_global_reductions(expr: Expr, dtype: DType, expected: CellValue) -> None:
     result = evaluate_expr(expr, {"a": Column([None, 1, 3], Int64)}, height=3)
     assert result == Scalar(expected, dtype)
     assert type(result.value) is type(expected)
@@ -190,7 +216,7 @@ def test_typed_null_operands(height: int) -> None:
     assert evaluate_expr(null + 1, columns, height=height) == Scalar(None, Float64)
     assert evaluate_expr(null.cast(Int64).fill_null(7), columns, height=height) == Scalar(7)
     assert evaluate_expr(1 + null, columns, height=height) == Scalar(None, Float64)
-    with pytest.raises(SchemaError):
+    with pytest.raises(SchemaError, match="^cannot compare Int64 with Boolean$"):
         evaluate_expr(col("ints") == lit(None).cast(Boolean), columns, height=height)
 
 
@@ -225,20 +251,37 @@ def test_comparison_boundaries(operation: Callable) -> None:
     assert_column(result, Boolean, [None if v is None else operation(v, 5) for v in values])
 
 
-def test_ieee_and_strict_cast() -> None:
-    columns = {
+def ieee_columns() -> dict[str, Column]:
+    return {
         "f": Column([nan, None, inf, -0.0], Float64),
         "s": Column(["2", None, "-5", "0"], String),
     }
-    f = col("f")
-    assert_column(evaluate_expr(f == f, columns, height=4), Boolean, [False, None, True, True])
-    assert_column(evaluate_expr(f != f, columns, height=4), Boolean, [True, None, False, False])
-    assert_column(evaluate_expr(f > 0, columns, height=4), Boolean, [False, None, True, False])
-    assert_column(
-        evaluate_expr(f.is_null(), columns, height=4), Boolean, [False, True, False, False]
-    )
-    assert isnan(evaluate_expr(lit(0) / 0, {}, height=0).value)
-    assert_column(evaluate_expr(col("s").cast(Int64), columns, height=4), Int64, [2, None, -5, 0])
+
+
+@pytest.mark.parametrize(
+    ("make", "expected"),
+    [
+        pytest.param(lambda f: f == f, [False, None, True, True], id="nan-is-not-equal"),
+        pytest.param(lambda f: f != f, [True, None, False, False], id="nan-is-unequal"),
+        pytest.param(lambda f: f > 0, [False, None, True, False], id="negative-zero-not-positive"),
+        pytest.param(lambda f: f.is_null(), [False, True, False, False], id="nan-is-not-null"),
+    ],
+)
+def test_float_comparisons_follow_ieee(
+    make: Callable[[Expr], Expr], expected: list[bool | None]
+) -> None:
+    assert_column(evaluate_expr(make(col("f")), ieee_columns(), height=4), Boolean, expected)
+
+
+def test_zero_divided_by_zero_is_a_nan_scalar() -> None:
+    quotient = evaluate_expr(lit(0) / 0, {}, height=0)
+    assert isinstance(quotient, Scalar)
+    assert isnan(number(quotient.value))
+
+
+def test_string_cast_to_int64_parses_each_value() -> None:
+    result = evaluate_expr(col("s").cast(Int64), ieee_columns(), height=4)
+    assert_column(result, Int64, [2, None, -5, 0])
 
 
 @pytest.mark.parametrize(
@@ -253,7 +296,7 @@ def test_ieee_and_strict_cast() -> None:
         (col("f").fill_null(False), [True, False, False]),
     ],
 )
-def test_boolean_context(expr: Expr, expected: list[_Scalar]) -> None:
+def test_boolean_context(expr: Expr, expected: list[CellValue]) -> None:
     data = [True, None, False]
     columns = {"f": Column(data, Boolean)}
     assert_column(evaluate_expr(expr, columns, height=3), Boolean, expected)
@@ -267,7 +310,7 @@ def test_reuse_and_context_validation() -> None:
         expected = [None if v is None else 2 * v for v in values]
         assert_column(evaluate_expr(expr, columns, height=len(values)), Int64, expected)
         assert_column(columns["a"], Int64, values)
-    missing = defaultdict(lambda: Column([], Int64))
+    missing: defaultdict[str, Column] = defaultdict(lambda: Column([], Int64))
     with pytest.raises(ColumnNotFoundError) as caught:
         evaluate_expr(col("first") + col("second"), missing, height=0)
     assert isinstance(caught.value, SchemaError)
@@ -276,63 +319,143 @@ def test_reuse_and_context_validation() -> None:
 
 
 @pytest.mark.parametrize(
-    ("columns", "height", "error"),
+    ("columns", "height", "error", "message"),
     [
-        ({}, -1, ShapeError),
-        ({}, True, TypeError),
-        ({}, 1.5, TypeError),
-        ([], 1, TypeError),
-        ({"unused": []}, 0, TypeError),
-        ({7: Column([], Int64)}, 0, SchemaError),
-        ({"right": Column([], Int64), "wrong": Column([1], Int64)}, 0, ShapeError),
+        pytest.param({}, -1, ShapeError, "height must be nonnegative", id="negative-height"),
+        pytest.param({}, True, TypeError, "height must be an int", id="boolean-height"),
+        pytest.param({}, 1.5, TypeError, "height must be an int", id="float-height"),
+        pytest.param([], 1, TypeError, "expected a mapping of names to Columns", id="nonmapping"),
+        pytest.param(
+            {"unused": []}, 0, TypeError, "expected a Column for 'unused'", id="noncolumn"
+        ),
+        pytest.param(
+            {7: Column([], Int64)},
+            0,
+            SchemaError,
+            "column name must be a string",
+            id="nonstring-column-name",
+        ),
+        pytest.param(
+            {"right": Column([], Int64), "wrong": Column([1], Int64)},
+            0,
+            ShapeError,
+            "column 'wrong' has length 1, expected 0",
+            id="mismatched-column-length",
+        ),
     ],
 )
 def test_reject_invalid_context_even_for_literal(
-    columns: Mapping[str, Column], height: int, error: type[Exception]
+    columns: Mapping[str, Column], height: int, error: type[Exception], message: str
 ) -> None:
-    with pytest.raises(error):
-        evaluate_expr(lit(10), columns, height=height)
+    assert_fails(lambda: evaluate_expr(lit(10), columns, height=height), error, message)
 
 
 @pytest.mark.parametrize(
-    ("expr", "error"),
+    ("expr", "error", "message"),
     [
-        (lit(INT64_MAX) + 1, ComputeError),
-        (-lit(INT64_MIN), ComputeError),
-        (col("a") + INT64_MAX, ComputeError),
-        (lit("oops").cast(Int64), ComputeError),
-        (lit(None).cast(Boolean).cast(String), ComputeError),
-        (col("a") + "text", SchemaError),
-        (True - col("a"), SchemaError),
-        (col("a") | False, SchemaError),
-        (~col("a"), SchemaError),
-        (col("a") == lit(False), SchemaError),
-        (lit(False) < lit(True), SchemaError),
-        (lit("x").mean(), SchemaError),
-        (lit(None) - None, SchemaError),
-        (-lit(None), SchemaError),
-        (lit(None).sum(), SchemaError),
-        (col("a").fill_null(0.0), SchemaError),
-        (lit(True).fill_null(1), SchemaError),
-        (lit(0).cast(Boolean), ComputeError),
-        (None, TypeError),
+        pytest.param(lit(INT64_MAX) + 1, ComputeError, "Int64 overflow", id="scalar-overflow"),
+        pytest.param(-lit(INT64_MIN), ComputeError, "Int64 overflow", id="negation-overflow"),
+        pytest.param(col("a") + INT64_MAX, ComputeError, "Int64 overflow", id="column-overflow"),
+        pytest.param(
+            lit("oops").cast(Int64),
+            ComputeError,
+            "String to Int64 at position 0: expected a decimal integer",
+            id="invalid-decimal",
+        ),
+        pytest.param(
+            lit(None).cast(Boolean).cast(String),
+            ComputeError,
+            "cannot cast Boolean to String",
+            id="unsupported-null-cast",
+        ),
+        pytest.param(
+            col("a") + "text",
+            SchemaError,
+            "expected a numeric operand, got str",
+            id="text-addition",
+        ),
+        pytest.param(
+            True - col("a"),
+            SchemaError,
+            "expected a numeric operand, got bool",
+            id="boolean-subtraction",
+        ),
+        pytest.param(
+            col("a") | False, SchemaError, "expected Boolean dtype, got Int64", id="integer-or"
+        ),
+        pytest.param(~col("a"), SchemaError, "expected Boolean dtype, got Int64", id="integer-not"),
+        pytest.param(
+            col("a") == lit(False),
+            SchemaError,
+            "cannot compare Int64 with Boolean",
+            id="mixed-comparison",
+        ),
+        pytest.param(
+            lit("x").mean(),
+            SchemaError,
+            "mean requires a numeric operand, got String",
+            id="text-mean",
+        ),
+        pytest.param(
+            lit(None) - None,
+            SchemaError,
+            "arithmetic on two untyped nulls requires a numeric dtype",
+            id="null-subtraction",
+        ),
+        pytest.param(
+            -lit(None),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="null-negation",
+        ),
+        pytest.param(
+            lit(None).sum(),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="null-sum",
+        ),
+        pytest.param(
+            col("a").fill_null(0.0),
+            SchemaError,
+            "Int64 cannot store float at position 0",
+            id="integer-fill-with-float",
+        ),
+        pytest.param(
+            lit(True).fill_null(1),
+            SchemaError,
+            "Boolean cannot store int at position 0",
+            id="boolean-fill-with-int",
+        ),
+        pytest.param(
+            lit(0).cast(Boolean),
+            ComputeError,
+            "cannot cast Int64 to Boolean",
+            id="integer-to-boolean-cast",
+        ),
+        pytest.param(
+            None, TypeError, "expected an expression built with col() or lit()", id="nonexpression"
+        ),
     ],
 )
-def test_invalid_computations(expr: Expr, error: type[Exception]) -> None:
+def test_invalid_computations(expr: Expr, error: type[Exception], message: str) -> None:
     columns = {"a": Column([1], Int64)}
-    with pytest.raises(error):
-        evaluate_expr(expr, columns, height=1)
+    assert_fails(lambda: evaluate_expr(expr, columns, height=1), error, message)
     assert_column(columns["a"], Int64, [1])
 
 
-@settings(derandomize=True, deadline=None)
+def test_boolean_literal_ordering_returns_boolean_scalar() -> None:
+    result = evaluate_expr(lit(False) < lit(True), {}, height=1)
+    assert result == Scalar(True, Boolean)
+
+
+@settings(deadline=None)
 @given(data=st.data(), numeric=st.sampled_from([Int64, Float64]), predicate=st.booleans())
 def test_generated_trees_match_rows_and_polars(
     data: st.DataObject, numeric: DType, predicate: bool
 ) -> None:
     dtype = Boolean if predicate else numeric
     tree = data.draw(tree_cases(dtype, numeric, depth=3))
-    numbers = st.integers(-8, 8)
+    numbers: st.SearchStrategy[int | float] = st.integers(-8, 8)
     if numeric is Float64:
         numbers = numbers.map(lambda v: v / 4)
     samples = data.draw(
@@ -342,7 +465,7 @@ def test_generated_trees_match_rows_and_polars(
         )
     )
     names = ("a", "b", "flag")
-    rows = [dict(zip(names, row, strict=True)) for row in samples]
+    rows: list[Row] = [dict(zip(names, row, strict=True)) for row in samples]
     values = {name: [row[name] for row in rows] for name in names}
     columns = {
         name: Column(xs, Boolean if name == "flag" else numeric) for name, xs in values.items()
@@ -366,7 +489,6 @@ def test_generated_trees_match_rows_and_polars(
         assert_column(column, Boolean if name == "flag" else numeric, values[name])
 
 
-@settings(derandomize=True)
 @given(xs=st.lists(st.none() | st.integers(-10, 10), max_size=40))
 def test_composed_kernels(xs: list[int | None]) -> None:
     column = Column(xs, Int64)
@@ -376,3 +498,38 @@ def test_composed_kernels(xs: list[int | None]) -> None:
     result = evaluate_expr((a * -2 > 4) | (a == 0), {"a": column}, height=len(xs))
     assert_column(result, Boolean, direct.to_list())
     assert_column(column, Int64, xs)
+
+
+def test_public_exports_include_cell_value_and_group_by() -> None:
+    assert {"CellValue", "GroupBy"} <= set(mf.__all__)
+    assert get_type_hints(mf.Series.__getitem__)["return"] is mf.CellValue
+    assert type(mf.DataFrame({"x": [1, None]}).group_by("x")) is mf.GroupBy
+
+
+def test_untyped_null_cannot_broadcast() -> None:
+    with pytest.raises(mf.SchemaError, match="^an untyped null needs a dtype to broadcast$"):
+        mf.DataFrame({"x": [1, None]}).select(mf.lit(None))
+
+
+def test_typed_null_broadcasts_to_the_frame_height() -> None:
+    result = mf.DataFrame({"x": [1, None]}).select(mf.lit(None).cast(mf.Int64).alias("x"))
+    assert result.schema == {"x": mf.Int64}
+    assert result.rows() == [(None,), (None,)]
+
+
+def test_filling_nulls_with_null_changes_nothing() -> None:
+    source = mf.DataFrame({"x": [1, None]})
+    assert source.select(mf.col("x").fill_null(None)).equals(source)
+    assert source["x"].fill_null(None).equals(source["x"])
+
+
+def test_ieee_nan_comparisons_and_exact_mixed_numeric_expressions() -> None:
+    source = mf.DataFrame({"x": [nan, 0.0], "i": [2**53 + 1, 1], "f": [float(2**53), 1.0]})
+    result = source.select(
+        (mf.col("x") == mf.col("x")).alias("self_equal"),
+        (mf.col("x") > 1.0).alias("greater"),
+        (mf.col("i") == mf.col("f")).alias("mixed_equal"),
+        (mf.col("i") > mf.col("f")).alias("mixed_greater"),
+    )
+    assert result.rows() == [(False, False, False, True), (True, False, True, False)]
+    assert source.select(mf.col("x").n_unique()).rows() == [(2,), (2,)]

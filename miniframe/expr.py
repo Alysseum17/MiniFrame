@@ -1,26 +1,26 @@
-"""Immutable expression syntax and output metadata."""
+"""Immutable expression syntax, structural traversal, and output metadata."""
 
-from dataclasses import dataclass
-from typing import Literal
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from typing import Literal, cast
 
-from .column import _Scalar
-from .dtype import Boolean, DType, Float64, Int64, String
+from .dtype import CellValue, DType, Int64, scalar_dtype
 from .errors import ComputeError, SchemaError, ShapeError
-from .kernels.aggregate import _AggregateOp
+from .kernels.aggregate import AggregateOp
 from .ops import window
 
 type _Arithmetic = Literal["add", "sub", "mul", "div"]
 type _Comparison = Literal["eq", "ne", "lt", "le", "gt", "ge"]
 type _BinaryOp = _Arithmetic | _Comparison | Literal["and", "or"]
 type _UnaryOp = Literal["neg", "not", "is_null", "is_not_null"]
-type _Operand = Expr | _Scalar
+type _Operand = Expr | CellValue
 
 
 @dataclass(frozen=True, slots=True)
 class Scalar:
     """Internal evaluation value. Only a bare null may lack a dtype."""
 
-    value: _Scalar
+    value: CellValue
     dtype: DType | None = None
 
     def __post_init__(self) -> None:
@@ -28,7 +28,7 @@ class Scalar:
         if dtype is None:
             if self.value is None:
                 return
-            dtype = {int: Int64, float: Float64, bool: Boolean, str: String}.get(type(self.value))
+            dtype = scalar_dtype(self.value)
             if dtype is None:
                 raise TypeError(f"unsupported scalar type: {type(self.value).__name__}")
             object.__setattr__(self, "dtype", dtype)
@@ -51,34 +51,34 @@ class Expr:
     def __add__(self, other: _Operand) -> Expr:
         return _Binary("add", self, _as_expr(other))
 
-    def __radd__(self, other: _Scalar) -> Expr:
+    def __radd__(self, other: CellValue) -> Expr:
         return _Binary("add", lit(other), self)
 
     def __sub__(self, other: _Operand) -> Expr:
         return _Binary("sub", self, _as_expr(other))
 
-    def __rsub__(self, other: _Scalar) -> Expr:
+    def __rsub__(self, other: CellValue) -> Expr:
         return _Binary("sub", lit(other), self)
 
     def __mul__(self, other: _Operand) -> Expr:
         return _Binary("mul", self, _as_expr(other))
 
-    def __rmul__(self, other: _Scalar) -> Expr:
+    def __rmul__(self, other: CellValue) -> Expr:
         return _Binary("mul", lit(other), self)
 
     def __truediv__(self, other: _Operand) -> Expr:
         return _Binary("div", self, _as_expr(other))
 
-    def __rtruediv__(self, other: _Scalar) -> Expr:
+    def __rtruediv__(self, other: CellValue) -> Expr:
         return _Binary("div", lit(other), self)
 
     def __neg__(self) -> Expr:
         return _Unary("neg", self)
 
-    def __eq__(self, other: _Operand) -> Expr:
+    def __eq__(self, other: _Operand) -> Expr:  # type: ignore[override]
         return _Binary("eq", self, _as_expr(other))
 
-    def __ne__(self, other: _Operand) -> Expr:
+    def __ne__(self, other: _Operand) -> Expr:  # type: ignore[override]
         return _Binary("ne", self, _as_expr(other))
 
     def __lt__(self, other: _Operand) -> Expr:
@@ -96,13 +96,13 @@ class Expr:
     def __and__(self, other: _Operand) -> Expr:
         return _Binary("and", self, _as_expr(other))
 
-    def __rand__(self, other: _Scalar) -> Expr:
+    def __rand__(self, other: CellValue) -> Expr:
         return _Binary("and", lit(other), self)
 
     def __or__(self, other: _Operand) -> Expr:
         return _Binary("or", self, _as_expr(other))
 
-    def __ror__(self, other: _Scalar) -> Expr:
+    def __ror__(self, other: CellValue) -> Expr:
         return _Binary("or", lit(other), self)
 
     def __invert__(self) -> Expr:
@@ -116,8 +116,8 @@ class Expr:
         """Mark valid positions with True in a fully valid Boolean result."""
         return _Unary("is_not_null", self)
 
-    def fill_null(self, value: _Scalar) -> Expr:
-        """Replace nulls with a scalar accepted by the operand's dtype."""
+    def fill_null(self, value: CellValue) -> Expr:
+        """Replace nulls with a compatible scalar. None leaves the operand unchanged."""
         return _Fill(self, Scalar(value))
 
     def cast(self, dtype: DType) -> Expr:
@@ -128,10 +128,10 @@ class Expr:
 
     def alias(self, name: str) -> Expr:
         """Name this expression's output in its execution context."""
-        return _Alias(self, _name(name))
+        return _Alias(self, check_name(name))
 
     def sum(self) -> Expr:
-        """Sum valid numeric values, returning a typed zero for an empty sample."""
+        """Sum valid numeric values, checking only the final exact Int64 total for overflow."""
         return _Aggregate("sum", self)
 
     def mean(self) -> Expr:
@@ -139,11 +139,11 @@ class Expr:
         return _Aggregate("mean", self)
 
     def min(self) -> Expr:
-        """Select the least valid numeric or text value, ordering NaN last."""
+        """Select the least valid value, preserving the first tie."""
         return _Aggregate("min", self)
 
     def max(self) -> Expr:
-        """Select the greatest valid numeric or text value, ordering NaN last."""
+        """Select the greatest valid value, preserving the first tie."""
         return _Aggregate("max", self)
 
     def count(self) -> Expr:
@@ -155,7 +155,7 @@ class Expr:
         return _Aggregate("len", self)
 
     def n_unique(self) -> Expr:
-        """Count distinct logical values, counting null once when present."""
+        """Count distinct values, counting null and NaN once each when present."""
         return _Aggregate("n_unique", self)
 
     def std(self) -> Expr:
@@ -175,44 +175,67 @@ class Expr:
         return _Aggregate("last", self)
 
     def rolling_sum(self, window_size: int, min_periods: int | None = None) -> Expr:
-        """Sum valid values in the trailing window, requiring window_size by default."""
-        return _Rolling("sum", self, window_size, window.periods(window_size, min_periods))
+        """Sum valid trailing values. The default minimum is the window size.
+
+        Check Int64 overflow only for emitted totals.
+        """
+        return _Rolling(
+            "sum", self, window_size, window.resolve_min_periods(window_size, min_periods)
+        )
 
     def rolling_mean(self, window_size: int, min_periods: int | None = None) -> Expr:
-        return _Rolling("mean", self, window_size, window.periods(window_size, min_periods))
+        """Average valid trailing values as Float64, with the minimum rule of rolling_sum."""
+        return _Rolling(
+            "mean", self, window_size, window.resolve_min_periods(window_size, min_periods)
+        )
 
     def rolling_min(self, window_size: int, min_periods: int | None = None) -> Expr:
-        return _Rolling("min", self, window_size, window.periods(window_size, min_periods))
+        """Take the smallest valid trailing value under the ordering of the min aggregate."""
+        return _Rolling(
+            "min", self, window_size, window.resolve_min_periods(window_size, min_periods)
+        )
 
     def rolling_max(self, window_size: int, min_periods: int | None = None) -> Expr:
-        return _Rolling("max", self, window_size, window.periods(window_size, min_periods))
+        """Take the largest valid trailing value under the ordering of the max aggregate."""
+        return _Rolling(
+            "max", self, window_size, window.resolve_min_periods(window_size, min_periods)
+        )
 
     def cum_sum(self) -> Expr:
+        """Sum each non-null prefix and check Int64 overflow at each emitted result."""
         return _Cumulative("sum", self)
 
     def cum_min(self) -> Expr:
+        """Emit the smallest valid value so far at each non-null row. Null rows stay null."""
         return _Cumulative("min", self)
 
     def cum_max(self) -> Expr:
+        """Emit the largest valid value so far at each non-null row. Null rows stay null."""
         return _Cumulative("max", self)
 
     def rank(self, method: window.RankMethod = "average", descending: bool = False) -> Expr:
-        """Rank valid rows from one, breaking ordinal ties in original row order."""
+        """Rank valid rows from one. Average returns Float64, other methods Int64.
+
+        Null rows stay null. Ordinal ties follow original row order.
+        """
         window.validate_rank(method, descending)
         return _Rank(self, method, descending)
 
     def shift(self, n: int) -> Expr:
-        """Move values n rows forward (backward for negative n), padding with null."""
+        """Move values later for positive n and earlier for negative n, filling gaps with null."""
         window.validate_shift(n)
         return _Shift(self, n)
 
     def over(self, *keys: str | Expr) -> Expr:
-        """Compute a root reduction per key and broadcast it to the group's input rows."""
-        root = self
-        while isinstance(root, _Alias):
-            root = root.operand
-        if not isinstance(root, _Aggregate):
-            raise ShapeError("over requires a root aggregation")
+        """Evaluate a root aggregation or window independently within each partition.
+
+        Aggregates broadcast their result. Cumulative, rolling, rank and shift operations
+        return one value per row in input order. Nested over is disallowed, and keys
+        cannot contain an aggregation or over.
+        """
+        root = without_aliases(self)
+        if not isinstance(root, (_Aggregate, _Cumulative, _Rolling, _Rank, _Shift)):
+            raise ShapeError("over requires a root aggregation or window operation")
         if not keys:
             raise ValueError("over requires at least one grouping key")
         if any(not isinstance(key, (str, Expr)) for key in keys):
@@ -264,7 +287,7 @@ class _Alias(Expr):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _Aggregate(Expr):
-    op: _AggregateOp
+    op: AggregateOp
     operand: Expr
 
 
@@ -272,8 +295,8 @@ class _Aggregate(Expr):
 class _Rolling(Expr):
     op: window.RollingOp
     operand: Expr
-    size: int
-    minimum: int
+    window_size: int
+    min_periods: int
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -295,13 +318,19 @@ class _Shift(Expr):
     n: int
 
 
+type _Window = _Cumulative | _Rolling | _Rank | _Shift
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class _Over(Expr):
-    operand: _Aggregate
+    operand: _Aggregate | _Window
     keys: tuple[Expr, ...]
 
 
-def _name(name: str) -> str:
+_ROW_LOCAL = (_ColumnRef, _Literal, _Alias, _Binary, _Unary, _Fill, _Cast)
+
+
+def check_name(name: str) -> str:
     if type(name) is not str:
         raise SchemaError("column name must be a string")
     return name
@@ -309,11 +338,11 @@ def _name(name: str) -> str:
 
 def col(name: str) -> Expr:
     """Reference a named column in a future execution context."""
-    return _ColumnRef(_name(name))
+    return _ColumnRef(check_name(name))
 
 
-def lit(value: _Scalar) -> Expr:
-    """Describe a built-in scalar, including an untyped null."""
+def lit(value: CellValue) -> Expr:
+    """Describe a built-in scalar. Use lit(None).cast(dtype) to materialize a null column."""
     return _Literal(Scalar(value))
 
 
@@ -321,15 +350,12 @@ def _as_expr(value: _Operand) -> Expr:
     return value if isinstance(value, Expr) else lit(value)
 
 
-def _first_column(expr: Expr) -> str | None:
+def child_expressions(expr: Expr) -> tuple[Expr, ...]:
     match expr:
-        case _ColumnRef(name):
-            return name
-        case _Literal():
-            return None
+        case _ColumnRef() | _Literal():
+            return ()
         case _Binary(_, left, right):
-            first = _first_column(left)
-            return _first_column(right) if first is None else first
+            return left, right
         case (
             _Unary()
             | _Fill()
@@ -341,27 +367,82 @@ def _first_column(expr: Expr) -> str | None:
             | _Rank()
             | _Shift()
         ):
-            return _first_column(expr.operand)
+            return (expr.operand,)
         case _Over(operand, keys):
-            for child in (operand, *keys):
-                name = _first_column(child)
-                if name is not None:
-                    return name
-            return None
+            return operand, *keys
         case _:
             raise TypeError("expected an expression built with col() or lit()")
+
+
+def with_children(expr: Expr, children: tuple[Expr, ...]) -> Expr:
+    """Rebuild a node around new operands given in child_expressions order, reusing it if unchanged."""
+    if all(new is old for new, old in zip(children, child_expressions(expr), strict=True)):
+        return expr
+    match expr:
+        case _Binary(op):
+            return _Binary(op, *children)
+        case _Over():
+            operand, *keys = children
+            return _Over(cast(_Aggregate | _Window, operand), tuple(keys))
+        case (
+            _Unary()
+            | _Fill()
+            | _Cast()
+            | _Alias()
+            | _Aggregate()
+            | _Rolling()
+            | _Cumulative()
+            | _Rank()
+            | _Shift()
+        ):
+            return replace(expr, operand=children[0])
+        case _:
+            raise TypeError("expected an expression with operands")
+
+
+def walk(expr: Expr) -> Iterator[Expr]:
+    """Yield the tree in preorder, following operands from left to right."""
+    pending = [expr]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(reversed(child_expressions(node)))
 
 
 def output_name(expr: Expr) -> str:
     """Use the outer alias, first source name in operand order, or 'literal'."""
     if isinstance(expr, _Alias):
         return expr.name
-    name = _first_column(expr)
-    return "literal" if name is None else name
+    return next((node.name for node in walk(expr) if isinstance(node, _ColumnRef)), "literal")
 
 
-def is_root_aggregation(expr: Expr) -> bool:
-    """Whether evaluation ends in a reduction, ignoring surrounding aliases."""
+def without_aliases(expr: Expr) -> Expr:
     while isinstance(expr, _Alias):
         expr = expr.operand
-    return isinstance(expr, _Aggregate)
+    return expr
+
+
+def root_aggregation(expr: Expr) -> _Aggregate | None:
+    """Return the reduction an expression ends in, looking through surrounding aliases."""
+    expr = without_aliases(expr)
+    return expr if isinstance(expr, _Aggregate) else None
+
+
+def is_row_local(expr: Expr) -> bool:
+    """Whether every output row depends only on the same input row.
+
+    Only node kinds known to be row-local qualify, so an unfamiliar node never does.
+    """
+    return all(isinstance(node, _ROW_LOCAL) for node in walk(expr))
+
+
+def contains_over(expr: Expr) -> bool:
+    return any(isinstance(node, _Over) for node in walk(expr))
+
+
+def contains_group_context(expr: Expr) -> bool:
+    return any(isinstance(node, (_Aggregate, _Over)) for node in walk(expr))
+
+
+def referenced_columns(expr: Expr) -> set[str]:
+    return {node.name for node in walk(expr) if isinstance(node, _ColumnRef)}

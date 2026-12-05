@@ -9,15 +9,15 @@ from typing import cast
 
 from ..bitmap import Bitmap
 from ..column import Column
-from ..dtype import INT64_MAX, INT64_MIN, DType, Float64, Int64
+from ..dtype import INT64_MAX, INT64_MIN, CellValue, DType, Float64, Int64, scalar_dtype
 from ..errors import ComputeError, SchemaError
 
 type _Number = int | float
-type _Operand = Column | int | float | None
+type _Operand = Column | CellValue
 type _Operation = Callable[[_Number, _Number], _Number]
 
 
-def _checked_int64(value: int) -> int:
+def checked_int64(value: int) -> int:
     if not INT64_MIN <= value <= INT64_MAX:
         raise ComputeError("Int64 overflow")
     return value
@@ -29,19 +29,21 @@ def _numeric_dtype(operand: _Operand) -> DType | None:
             raise SchemaError(f"expected numeric dtype, got {operand.dtype.value}")
         return operand.dtype
     if type(operand) is int:
-        _checked_int64(operand)
+        checked_int64(operand)
         return Int64
     if type(operand) is float:
         return Float64
     if operand is None:
         return None
+    if scalar_dtype(operand) is not None:
+        raise SchemaError(f"expected a numeric operand, got {type(operand).__name__}")
     raise TypeError(f"expected a numeric Column, int, float or None, got {type(operand).__name__}")
 
 
-def _values(operand: Column | _Number, length: int) -> Iterable[_Number]:
+def _values(operand: Column | int | float | bool | str, length: int) -> Iterable[_Number]:
     if isinstance(operand, Column):
-        return cast("array[int] | array[float]", operand._values)
-    return repeat(operand, length)
+        return operand.numeric_storage()
+    return repeat(cast(_Number, operand), length)
 
 
 def _divide(left: _Number, right: _Number) -> float:
@@ -62,19 +64,20 @@ def _binary(left: _Operand, right: _Operand, operation: _Operation) -> Column:
     length = len(column)
     typecode = "q" if dtype is Int64 else "d"
     if left is None or right is None:
-        return column._with_storage(array(typecode, [0]) * length, Bitmap(length), dtype=dtype)
+        return column.with_storage(array(typecode, [0]) * length, Bitmap(length), dtype=dtype)
 
     if isinstance(left, Column) and isinstance(right, Column):
-        validity = left._validity & right._validity
+        validity = left.validity & right.validity
     else:
-        validity = column._validity.slice(0, length)
-    values = array(typecode, [0]) * length
+        validity = column.validity.slice(0, length)
     pairs = zip(_values(left, length), _values(right, length), strict=True)
-    for i, (a, b) in enumerate(pairs):
-        if validity.get(i):
-            result = operation(a, b)
-            values[i] = _checked_int64(cast(int, result)) if dtype is Int64 else result
-    return column._with_storage(values, validity, dtype=dtype)
+    results = (operation(a, b) if validity.get(i) else 0 for i, (a, b) in enumerate(pairs))
+    values = (
+        array("q", (checked_int64(cast(int, v)) for v in results))
+        if dtype is Int64
+        else array("d", results)
+    )
+    return column.with_storage(values, validity, dtype=dtype)
 
 
 def add(left: _Operand, right: _Operand) -> Column:
@@ -102,9 +105,12 @@ def negate(column: Column) -> Column:
     if not isinstance(column, Column):
         raise TypeError("expected a Column")
     dtype = _numeric_dtype(column)
-    validity = column._validity.slice(0, len(column))
-    values = array("q" if dtype is Int64 else "d", [0]) * len(column)
-    for i, value in enumerate(_values(column, len(column))):
-        if validity.get(i):
-            values[i] = _checked_int64(-cast(int, value)) if dtype is Int64 else -value
-    return column._with_storage(values, validity)
+    validity = column.validity.slice(0, len(column))
+    values: array[int] | array[float]
+    if dtype is Int64:
+        values = array("q", (checked_int64(-v) for v in column.int64_storage()))
+    else:
+        values = array(
+            "d", (-v if validity.get(i) else 0.0 for i, v in enumerate(column.float64_storage()))
+        )
+    return column.with_storage(values, validity)

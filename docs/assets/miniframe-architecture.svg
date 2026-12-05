@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="950" viewBox="0 0 1360 950" font-family="DejaVu Sans, Verdana, sans-serif">
+  <rect width="1360" height="950" fill="#ffffff"/>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#5b6570"/>
+    </marker>
+  </defs>
+
+  <rect x="40" y="30" width="900" height="150" rx="12" fill="#f3f6f9" stroke="#1f3a5f" stroke-width="2.5"/>
+  <text x="68" y="68" font-size="20" font-weight="bold" fill="#1f3a5f">1  PUBLIC API</text>
+  <rect x="68" y="88" width="196" height="72" rx="10" fill="#1f3a5f"/>
+  <text x="166" y="132" font-size="22" font-weight="bold" fill="#ffffff" text-anchor="middle">DataFrame</text>
+  <rect x="282" y="88" width="196" height="72" rx="10" fill="#1f3a5f"/>
+  <text x="380" y="132" font-size="22" font-weight="bold" fill="#ffffff" text-anchor="middle">Series</text>
+  <rect x="496" y="88" width="196" height="72" rx="10" fill="#1f3a5f"/>
+  <text x="594" y="132" font-size="22" font-weight="bold" fill="#ffffff" text-anchor="middle">Expr  col() lit()</text>
+  <rect x="710" y="88" width="208" height="72" rx="10" fill="#4a6a91"/>
+  <text x="814" y="122" font-size="22" font-weight="bold" fill="#ffffff" text-anchor="middle">LazyFrame†</text>
+  <text x="814" y="146" font-size="14" fill="#ffffff" text-anchor="middle">collect / explain</text>
+
+  <rect x="980" y="30" width="340" height="150" rx="12" fill="#f3f6f9" stroke="#5b6570" stroke-width="2.5"/>
+  <text x="1006" y="68" font-size="20" font-weight="bold" fill="#5b6570">IO</text>
+  <rect x="1006" y="88" width="148" height="72" rx="10" fill="#5b6570"/>
+  <text x="1080" y="122" font-size="19" font-weight="bold" fill="#ffffff" text-anchor="middle">MF1</text>
+  <text x="1080" y="146" font-size="14" fill="#ffffff" text-anchor="middle">CRC32, layout</text>
+  <rect x="1168" y="88" width="132" height="72" rx="10" fill="#5b6570"/>
+  <text x="1234" y="122" font-size="19" font-weight="bold" fill="#ffffff" text-anchor="middle">CSV</text>
+  <text x="1234" y="146" font-size="14" fill="#ffffff" text-anchor="middle">RFC 4180</text>
+  <line x1="980" y1="124" x2="944" y2="124" stroke="#5b6570" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="1150" y="205" font-size="15" fill="#5b6570" text-anchor="middle">читає й повертає DataFrame,</text>
+  <text x="1150" y="225" font-size="15" fill="#5b6570" text-anchor="middle">будує Column з буферів</text>
+  <path d="M 1300 180 L 1300 840 L 1276 840" fill="none" stroke="#5b6570" stroke-width="2.5" stroke-dasharray="8 6" marker-end="url(#arrow)"/>
+
+  <line x1="490" y1="180" x2="490" y2="264" stroke="#5b6570" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <rect x="40" y="270" width="1230" height="170" rx="12" fill="#f3f6f9" stroke="#2a7f8c" stroke-width="2.5"/>
+  <text x="68" y="308" font-size="20" font-weight="bold" fill="#2a7f8c">2  ВИРАЗИ ТА ПЛАНУВАННЯ</text>
+  <rect x="68" y="328" width="370" height="92" rx="10" fill="#2a7f8c"/>
+  <text x="253" y="368" font-size="22" font-weight="bold" fill="#ffffff" text-anchor="middle">Expr AST</text>
+  <text x="253" y="396" font-size="15" fill="#ffffff" text-anchor="middle">immutable, типи виводяться статично</text>
+  <rect x="460" y="328" width="370" height="92" rx="10" fill="#2a7f8c"/>
+  <text x="645" y="368" font-size="22" font-weight="bold" fill="#ffffff" text-anchor="middle">Evaluator</text>
+  <text x="645" y="396" font-size="15" fill="#ffffff" text-anchor="middle">select / with_columns / agg / over</text>
+  <rect x="852" y="328" width="396" height="92" rx="10" fill="#5fa3ad"/>
+  <text x="1050" y="368" font-size="22" font-weight="bold" fill="#ffffff" text-anchor="middle">Plan + Optimizer†</text>
+  <text x="1050" y="396" font-size="15" fill="#ffffff" text-anchor="middle">згортання, predicate / projection pushdown</text>
+
+  <line x1="655" y1="440" x2="655" y2="474" stroke="#5b6570" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <rect x="40" y="480" width="1230" height="170" rx="12" fill="#f3f6f9" stroke="#2a7f8c" stroke-width="2.5"/>
+  <text x="68" y="518" font-size="20" font-weight="bold" fill="#2a7f8c">3  ОПЕРАТОРИ (алгоритмічне ядро)</text>
+  <rect x="68" y="538" width="222" height="92" rx="10" fill="#2a7f8c"/>
+  <text x="179" y="578" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">Null-kernels</text>
+  <text x="179" y="606" font-size="15" fill="#ffffff" text-anchor="middle">Kleene, валідність</text>
+  <rect x="306" y="538" width="222" height="92" rx="10" fill="#2a7f8c"/>
+  <text x="417" y="578" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">Sort</text>
+  <text x="417" y="606" font-size="15" fill="#ffffff" text-anchor="middle">stable merge sort</text>
+  <rect x="544" y="538" width="222" height="92" rx="10" fill="#2a7f8c"/>
+  <text x="655" y="578" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">Join</text>
+  <text x="655" y="606" font-size="15" fill="#ffffff" text-anchor="middle">hash join</text>
+  <rect x="782" y="538" width="222" height="92" rx="10" fill="#2a7f8c"/>
+  <text x="893" y="578" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">GroupBy</text>
+  <text x="893" y="606" font-size="15" fill="#ffffff" text-anchor="middle">hash partition</text>
+  <rect x="1020" y="538" width="228" height="92" rx="10" fill="#2a7f8c"/>
+  <text x="1134" y="578" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">Window</text>
+  <text x="1134" y="606" font-size="15" fill="#ffffff" text-anchor="middle">deque, rank, cum</text>
+
+  <line x1="655" y1="650" x2="655" y2="684" stroke="#5b6570" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <rect x="40" y="690" width="1230" height="170" rx="12" fill="#f3f6f9" stroke="#1f3a5f" stroke-width="2.5"/>
+  <text x="68" y="728" font-size="20" font-weight="bold" fill="#1f3a5f">4  СХОВИЩЕ (колонкове, іммутабельне)</text>
+  <rect x="68" y="748" width="280" height="92" rx="10" fill="#1f3a5f"/>
+  <text x="208" y="788" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">Column</text>
+  <text x="208" y="816" font-size="15" fill="#ffffff" text-anchor="middle">values + validity bitmap</text>
+  <rect x="366" y="748" width="280" height="92" rx="10" fill="#1f3a5f"/>
+  <text x="506" y="788" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">Bitmap</text>
+  <text x="506" y="816" font-size="15" fill="#ffffff" text-anchor="middle">LSB, popcount, AND/OR</text>
+  <rect x="664" y="748" width="280" height="92" rx="10" fill="#1f3a5f"/>
+  <text x="804" y="788" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">DType</text>
+  <text x="804" y="816" font-size="15" fill="#ffffff" text-anchor="middle">Int64 Float64 Bool Str Cat</text>
+  <rect x="962" y="748" width="286" height="92" rx="10" fill="#1f3a5f"/>
+  <text x="1105" y="788" font-size="21" font-weight="bold" fill="#ffffff" text-anchor="middle">Dictionary</text>
+  <text x="1105" y="816" font-size="15" fill="#ffffff" text-anchor="middle">categorical</text>
+
+  <text x="40" y="900" font-size="15" fill="#5b6570">Стрілки вниз: верхній шар викликає нижчий. IO стоїть поряд із публічним API: читає й записує DataFrame і будує Column.</text>
+  <text x="40" y="926" font-size="15" fill="#5b6570">† обране розширення понад MVP, реалізоване. Sort-merge join існує лише як тестовий оракул і в ядро не входить.</text>
+</svg>
