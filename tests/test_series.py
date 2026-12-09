@@ -1,7 +1,8 @@
 import operator
 from collections.abc import Callable, Iterator, Sequence
+from enum import StrEnum
 from math import inf, nan
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from helpers import assert_separate_buffers, column_of
@@ -635,3 +636,63 @@ def test_repr_reads_only_preview_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Column, "get", counted)
     assert repr(series).endswith("values=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ...])")
     assert read == list(range(10))
+
+
+class SeriesLabel(StrEnum):
+    A = "a"
+
+
+class TextLabel(str):
+    pass
+
+
+class HookedLabel(str):
+    def __eq__(self, other: object) -> bool:
+        raise AssertionError("label equality must not be used")
+
+    def __hash__(self) -> int:
+        raise AssertionError("label hashing must not be used")
+
+
+class UnhashableLabel(str):
+    __hash__: Any = None
+
+
+STRING_SUBCLASSES = [
+    pytest.param(SeriesLabel.A, id="str-enum"),
+    pytest.param(TextLabel("a"), id="subclass"),
+    pytest.param(HookedLabel("a"), id="hooked-subclass"),
+    pytest.param(UnhashableLabel("a"), id="unhashable-subclass"),
+]
+
+
+@pytest.mark.parametrize("name", ["", "a", "猫 🙂", " "])
+def test_series_names_are_built_in_strings(name: str) -> None:
+    series = Series(name, [1])
+    assert type(series.name) is str and series.name == name
+
+
+@pytest.mark.parametrize("name", STRING_SUBCLASSES)
+def test_series_names_reject_string_subclasses(name: str) -> None:
+    with pytest.raises(SchemaError) as failure:
+        Series(name, [1])
+    assert type(failure.value) is SchemaError
+    assert str(failure.value) == "Series name must be a built-in str"
+
+
+@pytest.mark.parametrize("name", [1, None, b"a", ["a"], 1.5])
+def test_series_names_that_are_not_strings_keep_their_message(name: object) -> None:
+    with pytest.raises(SchemaError, match="^Series name must be a string$"):
+        Series(cast(str, name), [1])
+
+
+@pytest.mark.parametrize("cell", STRING_SUBCLASSES)
+@pytest.mark.parametrize("dtype", [String, Categorical])
+def test_text_cells_must_be_built_in_strings(cell: str, dtype: DType) -> None:
+    kind = type(cell).__name__
+    with pytest.raises(SchemaError, match=f"^cannot infer dtype from {kind}$"):
+        Series("x", [None, cell])
+    with pytest.raises(SchemaError, match=f"^{dtype.value} cannot store {kind} at position 1$"):
+        Series("x", ["a", cell], dtype)
+    with pytest.raises(SchemaError, match=f"^{dtype.value} cannot store {kind} at position 0$"):
+        DataFrame({"a": [cell]}, schema={"a": dtype})

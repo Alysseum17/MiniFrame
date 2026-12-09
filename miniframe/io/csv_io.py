@@ -236,7 +236,9 @@ def read_csv(
 
     Unquoted fields equal to a null marker are null. Quoted fields are literal, and quoting does
     not affect inference. A blank record is one empty unquoted field. An empty file yields the
-    schema's typed empty columns.
+    schema's typed empty columns. Reading a file from write_csv(df, path, null_value=null_value)
+    with schema=df.schema and null_values=(null_value,) restores every logical value except NaN
+    payloads, since the writer takes one null_value and the reader a sequence of null_values.
 
     Invalid argument types raise TypeError. Invalid schemas and duplicate header names raise
     SchemaError. Records of the wrong width raise ShapeError. Malformed quoting, invalid UTF-8

@@ -1,8 +1,9 @@
 """Deterministic text for logical plans and expressions, without evaluation."""
 
 from collections.abc import Iterable
+from math import isfinite
 
-from ..dtype import scalar_dtype
+from ..dtype import CellValue, scalar_dtype
 from ..expr import (
     Expr,
     _Aggregate,
@@ -54,13 +55,23 @@ _SYMBOLS: dict[_BinaryOp, str] = {
 }
 
 
+def _format_value(value: CellValue) -> str:
+    """Write a scalar, spelling NaN and infinities as float('nan'), float('inf') or float('-inf')."""
+    if type(value) is float and not isfinite(value):
+        return f"float('{value!r}')"
+    return repr(value)
+
+
 def format_expr(expr: Expr) -> str:
-    """Write an expression in the syntax of the public API."""
+    """Write an expression in the syntax of the public API.
+
+    The text is a deterministic diagnostic description of the expression, not a serialization.
+    """
     match expr:
         case _ColumnRef(name):
             return f"col({name!r})"
         case _Literal(scalar):
-            text = f"lit({scalar.value!r})"
+            text = f"lit({_format_value(scalar.value)})"
             if scalar.dtype is None or scalar.dtype is scalar_dtype(scalar.value):
                 return text
             return f"{text}.cast({scalar.dtype.value})"
@@ -73,7 +84,7 @@ def format_expr(expr: Expr) -> str:
         case _Unary(op, operand):
             return f"{format_expr(operand)}.{op}()"
         case _Fill(operand, replacement):
-            return f"{format_expr(operand)}.fill_null({replacement.value!r})"
+            return f"{format_expr(operand)}.fill_null({_format_value(replacement.value)})"
         case _Cast(operand, dtype):
             return f"{format_expr(operand)}.cast({dtype.value})"
         case _Alias(operand, name):

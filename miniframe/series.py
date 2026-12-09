@@ -29,6 +29,8 @@ def build_column(values: Iterable[object], dtype: DType | None) -> Column:
     """Build a column from an ordered iterable of cells, inferring an omitted dtype."""
     if isinstance(values, (Set, str, bytes, bytearray)):
         raise TypeError("expected a sequence")
+    if isinstance(values, memoryview) and values.ndim != 1:
+        raise TypeError("expected a sequence")
     try:
         iterator = iter(values)
     except TypeError as error:
@@ -46,15 +48,20 @@ class Series:
     Without an explicit dtype, the first non-null built-in int, float, bool, or str
     determines the dtype. All remaining non-null values must have that same type.
 
-    Values may be any ordered iterable, including a one-shot iterator. Mappings supply
-    their keys in iteration order. Set-like collections, str, bytes, bytearray, and
-    non-iterable scalars raise TypeError.
+    Values may be any ordered iterable, including a one-shot iterator and a one-dimensional
+    memoryview. Mappings supply their keys in iteration order. Set-like collections, str, bytes,
+    bytearray, memoryviews of any other dimension, and non-iterable scalars raise TypeError.
+    Cells are never converted, so third-party scalars such as numpy.int64 raise SchemaError.
+
+    The name must be a built-in str, so that every Series name is a valid column name.
     """
 
     __slots__ = ("_name", "_column")
 
     def __init__(self, name: str, values: Iterable[object], dtype: DType | None = None) -> None:
-        if not isinstance(name, str):
+        if type(name) is not str:
+            if issubclass(type(name), str):
+                raise SchemaError("Series name must be a built-in str")
             raise SchemaError("Series name must be a string")
         self._column = build_column(values, dtype)
         self._name = name

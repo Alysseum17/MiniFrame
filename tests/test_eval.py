@@ -1,6 +1,7 @@
 import operator
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from math import inf, isnan, nan, sqrt
 from typing import get_type_hints
 
@@ -671,3 +672,49 @@ def test_group_operand_metadata_rejects_nested_over() -> None:
         ShapeError,
         "over cannot be nested inside a grouped aggregate",
     )
+
+
+FILL_FRAMES = [
+    pytest.param(mf.DataFrame({"k": [0, 0], "f": [1.5, None]}), id="nullable"),
+    pytest.param(mf.DataFrame({"k": [0, 0], "f": [1.5, -0.0]}), id="without-nulls"),
+    pytest.param(mf.DataFrame(schema={"k": Int64, "f": Float64}), id="typed-empty"),
+]
+
+
+@pytest.mark.parametrize("frame", FILL_FRAMES)
+@pytest.mark.parametrize(
+    ("replacement", "kind"),
+    [pytest.param(1, "int", id="int"), pytest.param(True, "bool", id="bool")],
+)
+def test_float_fill_requires_a_float_replacement(
+    frame: mf.DataFrame, replacement: CellValue, kind: str
+) -> None:
+    message = f"Float64 cannot store {kind} at position 0"
+    fill = col("f").fill_null(replacement)
+    calls: list[Callable[[], object]] = [
+        lambda: frame.select(fill),
+        lambda: frame.with_columns(fill.alias("g")),
+        lambda: frame.group_by("k").agg(fill.sum().alias("total")),
+        lambda: frame.select(fill.sum().over("k")),
+        lambda: frame["f"].fill_null(replacement),
+    ]
+    unused = frame.lazy().with_columns(fill.alias("unused")).select("k")
+    calls += [partial(unused.collect, optimize=False), partial(unused.collect, optimize=True)]
+    for call in calls:
+        assert_fails(call, SchemaError, message, frame)
+
+
+@pytest.mark.parametrize("frame", FILL_FRAMES)
+def test_float_fill_accepts_floats_and_null(frame: mf.DataFrame) -> None:
+    source = frame["f"].to_list()
+    expected = [1.0 if value is None else value for value in source]
+    for result in (
+        frame.select(col("f").fill_null(1.0)),
+        frame.lazy().select(col("f").fill_null(1.0)).collect(optimize=False),
+        frame.lazy().select(col("f").fill_null(1.0)).collect(optimize=True),
+    ):
+        assert result.schema == {"f": Float64}
+        assert list(map(repr, result["f"].to_list())) == list(map(repr, expected))
+    assert frame.select(col("f").fill_null(None))["f"].to_list() == source
+    filled = frame["f"].fill_null(-0.0).to_list()
+    assert [repr(value) for value in filled] == [repr(-0.0 if v is None else v) for v in source]

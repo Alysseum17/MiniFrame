@@ -690,6 +690,26 @@ def positional_access(db: duckdb.DuckDBPyConnection) -> None:
     )
 
 
+def strict_fill_replacement(db: duckdb.DuckDBPyConnection) -> None:
+    values: list[float | None] = [1.5, None]
+    frame = mf.DataFrame({"f": values})
+    for replacement in (1, True):
+        with pytest.raises(mf.SchemaError) as failure:
+            frame.select(col("f").fill_null(replacement))
+        kind = type(replacement).__name__
+        assert str(failure.value) == f"Float64 cannot store {kind} at position 0"
+    assert frame.select(col("f").fill_null(1.0))["f"].to_list() == [1.5, 1.0]
+    polars = pl.DataFrame({"f": values}).select(pl.col("f").fill_null(1))
+    assert polars.schema == {"f": pl.Float64} and polars["f"].to_list() == [1.5, 1.0]
+    assert pd.Series(values, dtype="Float64").fillna(1).to_list() == [1.5, 1.0]
+    expect_sql(
+        db,
+        "select coalesce(f, 1) from (values (1, 1.5::double), (2, null)) t(i, f) order by i",
+        [(1.5,), (1.0,)],
+        types=["DOUBLE"],
+    )
+
+
 DEVIATIONS: tuple[tuple[str, Callable[[duckdb.DuckDBPyConnection], None]], ...] = (
     ("deviation-01-null-join-keys", null_join_keys),
     ("deviation-02-null-grouping-keys", null_grouping_keys),
@@ -709,6 +729,7 @@ DEVIATIONS: tuple[tuple[str, Callable[[duckdb.DuckDBPyConnection], None]], ...] 
     ("deviation-16-mixed-numeric-comparison", mixed_numeric_comparison),
     ("deviation-17-partitioned-windows", partitioned_windows),
     ("deviation-18-positional-access", positional_access),
+    ("deviation-19-strict-fill-replacement", strict_fill_replacement),
 )
 
 

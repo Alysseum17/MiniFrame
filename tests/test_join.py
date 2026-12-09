@@ -575,3 +575,57 @@ def test_join_accepts_exactly_the_documented_modes() -> None:
         else:
             accepted.add(how)
     assert accepted == documented
+
+
+JOIN_LEFT = DataFrame({"k": [1, 2, None, 2], "l": ["a", "b", "c", "d"]})
+JOIN_RIGHT = DataFrame({"k": [2, 3, 1], "r": [20, 30, 10]})
+INVALID_OTHERS = [
+    pytest.param(None, id="none"),
+    pytest.param(1, id="int"),
+    pytest.param("frame", id="str"),
+    pytest.param([JOIN_RIGHT], id="list"),
+    pytest.param(JOIN_RIGHT["k"], id="series"),
+    pytest.param(object(), id="object"),
+]
+
+
+@pytest.mark.parametrize("other", [*INVALID_OTHERS, pytest.param(JOIN_RIGHT.lazy(), id="lazy")])
+def test_eager_join_accepts_only_a_frame(other: object) -> None:
+    assert_fails(
+        lambda: JOIN_LEFT.join(cast(DataFrame, other), on="k"),
+        TypeError,
+        "other must be a DataFrame",
+        JOIN_LEFT,
+        JOIN_RIGHT,
+    )
+
+
+@pytest.mark.parametrize("other", INVALID_OTHERS)
+def test_lazy_join_rejects_other_operands_when_building(other: object) -> None:
+    assert_fails(
+        lambda: JOIN_LEFT.lazy().join(cast(DataFrame, other), on="k"),
+        TypeError,
+        "other must be a LazyFrame or a DataFrame",
+        JOIN_LEFT,
+        JOIN_RIGHT,
+    )
+
+
+@pytest.mark.parametrize(
+    "join",
+    [
+        pytest.param(lambda: JOIN_LEFT.join(JOIN_RIGHT, on="k", how="left"), id="eager"),
+        pytest.param(
+            lambda: JOIN_LEFT.lazy().join(JOIN_RIGHT.lazy(), on="k", how="left").collect(),
+            id="lazy-lazy",
+        ),
+        pytest.param(
+            lambda: JOIN_LEFT.lazy().join(JOIN_RIGHT, on="k", how="left").collect(optimize=False),
+            id="lazy-frame",
+        ),
+    ],
+)
+def test_supported_join_operands_give_the_same_rows(join: Callable[[], DataFrame]) -> None:
+    result = join()
+    assert result.schema == {"k": Int64, "l": String, "r": Int64}
+    assert result.rows() == [(1, "a", 10), (2, "b", 20), (None, "c", None), (2, "d", 20)]

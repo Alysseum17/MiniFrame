@@ -215,6 +215,73 @@ def test_empty_frame_collects_to_an_empty_frame() -> None:
     assert DataFrame().lazy().collect().shape == (0, 0)
 
 
+@pytest.mark.parametrize(
+    ("build", "height"),
+    [
+        pytest.param(lambda f: f.select(), 6, id="select"),
+        pytest.param(lambda f: f.drop(*SCHEMA), 6, id="drop-all"),
+        pytest.param(lambda f: f.with_columns((col("i") * 2).alias("d")).select(), 6, id="pruned"),
+        pytest.param(lambda f: f.filter(col("i") > 1).select(), 3, id="filtered"),
+        pytest.param(lambda f: f.select().select().tail(2), 2, id="repeated"),
+        pytest.param(lambda f: f.head(0).select(), 0, id="typed-empty"),
+    ],
+)
+def test_zero_column_results_keep_their_height_in_every_mode(build: Pipeline, height: int) -> None:
+    before = frame_snapshot(DF)
+    assert build(DF).shape == (height, 0)
+    query = build(DF.lazy())
+    for optimize in (False, True):
+        result = query.collect(optimize=optimize)
+        assert (result.shape, result.rows()) == ((height, 0), [()] * height)
+    assert frame_snapshot(DF) == before
+
+
+@pytest.mark.parametrize(
+    ("build", "schema"),
+    [
+        pytest.param(
+            lambda f: f.select("k", (col("i") * 2).alias("d")),
+            {"k": String, "d": Int64},
+            id="projection",
+        ),
+        pytest.param(
+            lambda f: f.group_by("k").agg(col("f").mean().alias("m"), col("i").len().alias("n")),
+            {"k": String, "m": Float64, "n": Int64},
+            id="grouped",
+        ),
+        pytest.param(
+            lambda f: f.select(
+                col("i").cum_sum().alias("c"),
+                col("f").rank("average").over("k").alias("r"),
+                col("i").rolling_mean(2, 1).alias("w"),
+            ),
+            {"c": Int64, "r": Float64, "w": Float64},
+            id="windows",
+        ),
+    ],
+)
+@pytest.mark.parametrize("source", [DF, DF.head(0)], ids=["rows", "empty"])
+def test_collected_frames_give_the_schema_of_a_lazy_query(
+    build: Pipeline, schema: dict[str, DType], source: DataFrame
+) -> None:
+    query = build(source.lazy())
+    for optimize in (False, True):
+        result = query.collect(optimize=optimize)
+        assert (result.schema, result.columns) == (schema, list(schema))
+
+
+def test_lazy_frames_do_not_claim_a_schema_before_collection() -> None:
+    query = DF.lazy().select((col("k") + 1).alias("bad"))
+    assert not hasattr(query, "schema") and not hasattr(query, "columns")
+    for optimize in (False, True):
+        assert_fails(
+            partial(query.collect, optimize=optimize),
+            SchemaError,
+            "expected numeric dtype, got String",
+            DF,
+        )
+
+
 def test_public_types_and_source_identity() -> None:
     query = DF.lazy()
     assert type(query) is LazyFrame
@@ -1160,6 +1227,72 @@ VSTACK
 )
 def test_explain_expressions(expr: Expr, text: str) -> None:
     assert DataFrame().lazy().select(expr).explain() == f"SELECT [{text}]\n  SOURCE [] rows=0"
+
+
+@pytest.mark.parametrize(
+    ("expr", "text"),
+    [
+        pytest.param(lit(nan), "lit(float('nan'))", id="nan"),
+        pytest.param(lit(inf), "lit(float('inf'))", id="inf"),
+        pytest.param(lit(-inf), "lit(float('-inf'))", id="negative-inf"),
+        pytest.param(lit(0.0), "lit(0.0)", id="zero"),
+        pytest.param(lit(-0.0), "lit(-0.0)", id="negative-zero"),
+        pytest.param(lit(1e300), "lit(1e+300)", id="large-finite"),
+        pytest.param(lit(-2.5), "lit(-2.5)", id="finite"),
+        pytest.param(lit("nan"), "lit('nan')", id="text-nan"),
+        pytest.param(lit("-inf"), "lit('-inf')", id="text-inf"),
+        pytest.param(lit(None).cast(Float64), "lit(None).cast(Float64)", id="typed-null"),
+        pytest.param(lit(nan).cast(Int64), "lit(float('nan')).cast(Int64)", id="cast"),
+        pytest.param(col("f").fill_null(nan), "col('f').fill_null(float('nan'))", id="fill"),
+        pytest.param(
+            col("f").fill_null(-inf).alias("g"),
+            "col('f').fill_null(float('-inf')).alias('g')",
+            id="fill-alias",
+        ),
+        pytest.param(col("f").fill_null("inf"), "col('f').fill_null('inf')", id="fill-text"),
+        pytest.param(
+            (col("f") + inf) * -col("f").fill_null(nan),
+            "((col('f') + lit(float('inf'))) * (-col('f').fill_null(float('nan'))))",
+            id="nested",
+        ),
+        pytest.param(
+            lit(-inf).max().over("k").alias("m"),
+            "lit(float('-inf')).max().over(col('k')).alias('m')",
+            id="over",
+        ),
+    ],
+)
+def test_explain_writes_nonfinite_floats_unambiguously(expr: Expr, text: str) -> None:
+    query = DataFrame().lazy().select(expr)
+    for optimize in (False, True):
+        assert query.explain(optimize=optimize) == f"SELECT [{text}]\n  SOURCE [] rows=0"
+
+
+def test_explain_of_a_failing_query_with_nonfinite_values_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("expression evaluated by explain")
+
+    source = DataFrame({"s": ["oops"]})
+    query = source.lazy().with_columns(
+        col("s").cast(Int64).alias("i"), (lit(1.0) / 0).alias("t"), lit(nan).alias("n")
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr("miniframe.frame.evaluate_expr", fail)
+        plain = query.explain(optimize=False)
+        optimized = query.explain(optimize=True)
+    assert plain == (
+        "WITH_COLUMNS [col('s').cast(Int64).alias('i'), (lit(1.0) / lit(0)).alias('t'), "
+        "lit(float('nan')).alias('n')]\n  SOURCE ['s': String] rows=1"
+    )
+    assert optimized == (
+        "WITH_COLUMNS [col('s').cast(Int64).alias('i'), lit(float('inf')).alias('t'), "
+        "lit(float('nan')).alias('n')]\n  SOURCE ['s': String] rows=1"
+    )
+    assert_fails(
+        query.collect, ComputeError, "String to Int64 at position 0: expected a decimal integer"
+    )
 
 
 @dataclass(frozen=True)

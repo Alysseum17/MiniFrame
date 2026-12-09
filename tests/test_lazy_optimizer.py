@@ -74,9 +74,11 @@ def assert_agreement(build: Pipeline, df: DataFrame = DF) -> None:
         pytest.param(lit(INT64_MAX) - 1 + 1, f"lit({INT64_MAX})", Int64, INT64_MAX, id="exact-int"),
         pytest.param(lit(0.5) + 1, "lit(1.5)", Float64, 1.5, id="mixed"),
         pytest.param(lit(1) / lit(2), "lit(0.5)", Float64, 0.5, id="divide"),
-        pytest.param(lit(1) / lit(0), "lit(inf)", Float64, inf, id="infinity"),
-        pytest.param(lit(1) / lit(-0.0), "lit(-inf)", Float64, -inf, id="negative-infinity"),
-        pytest.param(lit(0) / lit(0), "lit(nan)", Float64, nan, id="nan"),
+        pytest.param(lit(1) / lit(0), "lit(float('inf'))", Float64, inf, id="infinity"),
+        pytest.param(
+            lit(1) / lit(-0.0), "lit(float('-inf'))", Float64, -inf, id="negative-infinity"
+        ),
+        pytest.param(lit(0) / lit(0), "lit(float('nan'))", Float64, nan, id="nan"),
         pytest.param(-lit(0.0), "lit(-0.0)", Float64, -0.0, id="negative-zero"),
         pytest.param(lit(-0.0) + 0.0, "lit(0.0)", Float64, 0.0, id="positive-zero"),
         pytest.param(lit(2) < lit(2.5), "lit(True)", Boolean, True, id="numeric-comparison"),

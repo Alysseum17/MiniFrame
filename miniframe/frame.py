@@ -42,10 +42,14 @@ class DataFrame:
     creates typed empty columns in schema order.
 
     Each input follows the Series rules: an ordered iterable of cells, never a set, text, bytes
-    or a scalar.
+    or a scalar. Column names must be built-in str values.
+
+    A frame is not a sequence of rows or columns: iteration, membership and len() raise
+    TypeError. Use rows(), columns, height, width, shape or frame[name] instead.
     """
 
     __slots__ = ("_columns", "_height")
+    __iter__ = None
 
     def __init__(
         self,
@@ -171,7 +175,11 @@ class DataFrame:
         return columns
 
     def select(self, *exprs: str | Expr) -> Self:
-        """Project expressions in order, broadcasting scalars to the input height."""
+        """Project expressions in order, broadcasting scalars to the input height.
+
+        Expressions are evaluated from left to right, so the first failing one decides the error.
+        Selecting no expressions keeps the height and gives a frame without columns.
+        """
         return self._from_columns(self._project(exprs), self.height)
 
     def with_columns(self, *exprs: str | Expr) -> Self:

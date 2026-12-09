@@ -57,7 +57,15 @@ assert restored.rows() == df.rows()
 
 `write_csv` writes nulls as the unquoted `null_value` and quotes empty strings and values
 spelled like it. CSV stores no dtypes, so an exact round trip needs the full schema and the
-same marker. The destination is replaced atomically.
+same marker: read with `schema=df.schema, null_values=(null_value,)`. The writer takes one
+`null_value` and the reader a sequence of `null_values`.
+
+Both `write_csv` and `write_mf` write a temporary file in the destination directory and then
+replace the destination atomically; they never write into an existing file. On POSIX the
+directory's permissions govern replacement, so a mode-0444 file in a writable directory is
+replaced and keeps mode 0444. A `PermissionError` from creating the temporary file or from the
+replacement names the requested path and keeps the original error, with the temporary path, as
+its `__cause__`. An empty path raises `FileNotFoundError` before any file is created.
 
 ## Lazy queries
 
@@ -76,7 +84,10 @@ print(query.explain())
 assert query.collect().rows() == [("Lviv", 40), ("Kyiv", 60)]
 ```
 
-`explain` prints the plan without evaluating it.
+`explain` prints the plan without evaluating it. It is a diagnostic description, not a
+serialization format, and writes NaN and infinities as `float('nan')`, `float('inf')` and
+`float('-inf')`. A LazyFrame has no `schema` or `columns`: use `query.collect().schema`, which
+runs the query and can raise its deferred error.
 
 ```text
 SELECT ['city', 'double']
@@ -127,6 +138,22 @@ SELECT ['id', col('amount').alias('total')]
     SELECT ['id', 'amount']
       SOURCE ['id': Int64, 'amount': Int64, 'note': String] rows=2
 ```
+
+## API contracts
+
+- Cells and names use exact built-in types. Column names, Series names and String or Categorical
+  cells must be `str`, not a subclass such as a `StrEnum` member. `fill_null` on Float64 needs
+  `1.0`; `fill_null(1)` raises `SchemaError`, unlike Polars.
+- Column values are any ordered iterable of supported built-in cells, including one-shot iterators
+  and one-dimensional memoryviews. Values are never converted, so a NumPy array or a nullable pandas
+  column raises `SchemaError`; pass `.tolist()` instead. Other memoryviews raise `TypeError`.
+- A DataFrame is not a sequence: iteration, `in` and `len()` raise `TypeError`. Use `rows()`,
+  `columns`, `height`, `width`, `shape` and `df[name]`. A frame keeps its height without columns,
+  so `df.select().shape == (df.height, 0)`, while `DataFrame()` is `(0, 0)`.
+- `select` and `with_columns` evaluate expressions from left to right and report the first
+  failure. `group_by(...).agg` checks every expression's schema before computing any value.
+- `DataFrame.join` takes a DataFrame. `LazyFrame.join` takes a LazyFrame or a DataFrame and checks
+  the operand when the plan is built.
 
 ## Documentation
 
