@@ -319,6 +319,78 @@ def test_equals_contract() -> None:
         hash(left)
 
 
+def test_equals_without_null_equality_accepts_matching_valid_values() -> None:
+    assert Series("x", [1, 2]).equals(Series("x", [1, 2]), null_equal=False) is True
+
+
+def test_equals_without_null_equality_rejects_matching_nulls() -> None:
+    nulls = Series("x", [None], Int64)
+    assert nulls.equals(Series("x", [None], Int64), null_equal=False) is False
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "with_nulls", "without_nulls"),
+    [
+        pytest.param([1, 2], [1, 3], False, False, id="unequal-valid"),
+        pytest.param([None, None], [None, None], True, False, id="null-only"),
+        pytest.param([1, None], [1, None], True, False, id="mixed"),
+        pytest.param([1, None], [1, 2], False, False, id="one-sided-null"),
+        pytest.param([], [], True, True, id="typed-empty"),
+    ],
+)
+def test_equals_null_flag_matrix(
+    left: list[CellValue], right: list[CellValue], with_nulls: bool, without_nulls: bool
+) -> None:
+    a, b = Series("x", left, Int64), Series("x", right, Int64)
+    for flag, expected in ((True, with_nulls), (False, without_nulls)):
+        assert a.equals(b, null_equal=flag) is expected
+        assert b.equals(a, null_equal=flag) is expected
+
+
+@pytest.mark.parametrize(
+    ("dtype", "left", "right", "with_nulls", "without_nulls"),
+    [
+        pytest.param(Float64, [nan, 1.5], [nan, 1.5], True, True, id="matching-nan"),
+        pytest.param(Float64, [nan], [1.0], False, False, id="nan-against-number"),
+        pytest.param(Float64, [-0.0, None], [0.0, None], True, False, id="signed-zero"),
+        pytest.param(Boolean, [True, False], [True, False], True, True, id="boolean"),
+        pytest.param(Boolean, [False, None], [False, None], True, False, id="boolean-null"),
+        pytest.param(Boolean, [False, None], [True, None], False, False, id="boolean-unequal"),
+        pytest.param(String, ["", "猫"], ["", "猫"], True, True, id="string"),
+        pytest.param(String, ["", None], ["", None], True, False, id="string-null"),
+        pytest.param(String, [None], [""], False, False, id="null-against-empty-text"),
+        pytest.param(Categorical, ["a", "猫"], ["a", "猫"], True, True, id="categorical"),
+        pytest.param(Categorical, [None, "a"], [None, "a"], True, False, id="categorical-null"),
+    ],
+)
+def test_equals_null_flag_across_dtypes(
+    dtype: DType,
+    left: list[CellValue],
+    right: list[CellValue],
+    with_nulls: bool,
+    without_nulls: bool,
+) -> None:
+    a, b = Series("x", left, dtype), Series("x", right, dtype)
+    for flag, expected in ((True, with_nulls), (False, without_nulls)):
+        assert a.equals(b, null_equal=flag) is expected
+        assert b.equals(a, null_equal=flag) is expected
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(Series("y", [1, 2]), id="name"),
+        pytest.param(Series("x", [1.0, 2.0]), id="dtype"),
+        pytest.param(Series("x", [1, 2, 2]), id="length"),
+    ],
+)
+@pytest.mark.parametrize("flag", [True, False])
+def test_equals_metadata_mismatch_ignores_null_flag(other: Series, flag: bool) -> None:
+    series = Series("x", [1, 2])
+    assert series.equals(other, null_equal=flag) is False
+    assert other.equals(series, null_equal=flag) is False
+
+
 @pytest.mark.parametrize(
     ("dtype", "scalars"),
     [

@@ -277,40 +277,76 @@ def test_header_structure(offset: int, replacement: bytes, message: str) -> None
     rejected(changed_header(offset, replacement), message)
 
 
-@pytest.mark.parametrize(
-    ("offset", "message"),
-    [
-        pytest.param(GOLDEN_HEADER_CRC, "Header CRC mismatch", id="header-crc"),
-        pytest.param(GOLDEN_VALUES, "Column 'b': buffer CRC mismatch", id="values-crc"),
-        pytest.param(GOLDEN_VALIDITY, "Column 'b': buffer CRC mismatch", id="validity-crc"),
-        pytest.param(GOLDEN_FOOTER + 1, "Invalid MF1 trailing magic", id="trailing-magic"),
-    ],
-)
-def test_corrupted_golden_file_checks(offset: int, message: str) -> None:
+GOLDEN_FLIP_CASES: list[tuple[str, int, str]] = [
+    ("header-crc", GOLDEN_HEADER_CRC, "Header CRC mismatch"),
+    ("values-crc", GOLDEN_VALUES, "Column 'b': buffer CRC mismatch"),
+    ("validity-crc", GOLDEN_VALIDITY, "Column 'b': buffer CRC mismatch"),
+    ("trailing-magic", GOLDEN_FOOTER + 1, "Invalid MF1 trailing magic"),
+]
+GOLDEN_EXTENSION_CASES: list[tuple[str, bytes]] = [
+    ("past-footer", GOLDEN + b"!"),
+    ("before-footer", GOLDEN[:-MAGIC_SIZE] + b"!" + GOLDEN[-MAGIC_SIZE:]),
+]
+GOLDEN_FLIPS = [
+    pytest.param(offset, message, id=name) for name, offset, message in GOLDEN_FLIP_CASES
+]
+GOLDEN_EXTENSIONS = [pytest.param(extended, id=name) for name, extended in GOLDEN_EXTENSION_CASES]
+
+
+def flipped(offset: int) -> bytes:
     sample = bytearray(GOLDEN)
     sample[offset] ^= 1
-    rejected(sample, message)
+    return bytes(sample)
 
 
-@pytest.mark.parametrize(
-    "extended",
-    [
-        pytest.param(GOLDEN + b"!", id="past-footer"),
-        pytest.param(GOLDEN[:-MAGIC_SIZE] + b"!" + GOLDEN[-MAGIC_SIZE:], id="before-footer"),
-    ],
-)
-def test_extra_bytes_outside_declared_buffers(extended: bytes) -> None:
-    rejected(extended, "Unexpected MF1 payload size")
-
-
-def test_empty_buffer_still_requires_valid_crc() -> None:
+def empty_buffer_with_bad_crc() -> bytes:
+    """An empty buffer whose stored CRC is 1, under a header CRC that is correct."""
     empty = bytearray(wire(0, [(b"i", 1, 0, [b""])]))
     descriptor = NAME_OFFSET + len(b"i") + 2
     buffer_crc = descriptor + 2 * U64_SIZE
     header_crc = descriptor + DESCRIPTOR_SIZE
     pack_into("<I", empty, buffer_crc, 1)
     pack_into("<I", empty, header_crc, crc32(empty[:header_crc]))
-    rejected(empty, "Column 'i': buffer CRC mismatch")
+    return bytes(empty)
+
+
+@pytest.mark.parametrize(("offset", "message"), GOLDEN_FLIPS)
+def test_corrupted_golden_file_checks(offset: int, message: str) -> None:
+    rejected(flipped(offset), message)
+
+
+@pytest.mark.parametrize("extended", GOLDEN_EXTENSIONS)
+def test_extra_bytes_outside_declared_buffers(extended: bytes) -> None:
+    rejected(extended, "Unexpected MF1 payload size")
+
+
+def test_empty_buffer_still_requires_valid_crc() -> None:
+    rejected(empty_buffer_with_bad_crc(), "Column 'i': buffer CRC mismatch")
+
+
+@pytest.mark.parametrize(
+    ("sample", "message"),
+    [
+        *(
+            pytest.param(flipped(offset), message, id=name)
+            for name, offset, message in GOLDEN_FLIP_CASES
+        ),
+        *(
+            pytest.param(extended, "Unexpected MF1 payload size", id=name)
+            for name, extended in GOLDEN_EXTENSION_CASES
+        ),
+        pytest.param(empty_buffer_with_bad_crc(), "Column 'i': buffer CRC mismatch", id="empty"),
+    ],
+)
+def test_public_reader_rejects_checksum_footer_and_size_corruption(
+    tmp_path: Path, sample: bytes, message: str
+) -> None:
+    path = tmp_path / "corrupted.mf"
+    path.write_bytes(sample)
+    with pytest.raises(mf.CorruptedFileError) as error:
+        mf.read_mf(path)
+    assert str(error.value) == message
+    assert path.read_bytes() == sample
 
 
 @pytest.mark.parametrize(

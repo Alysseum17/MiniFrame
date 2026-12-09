@@ -59,13 +59,13 @@ For H6, compare class, message, phase and input snapshot. For H7, validate schem
 | EF-034 | §§9, 14, 16–17, C-level blind spots | Complexity | High | P04 | DONE | Document what line/instruction events miss and retain lower-level counters where useful. Show distinct methods detect C-level list copying and membership with the same results. | The six replays separate Python scans, native membership and native copying. S53 and S54 stayed near 2× in the supplementary instruction gates and failed their dedicated checks. [P04 evidence](#p04-verification). | Pending human-reviewed commit |
 | EF-035 | §§1, 9, 14, 17, Appendix B S53 | Complexity | High | P04 | DONE | Add opt-in CSV runtime growth check with fixed width, independent result checks, files prepared outside timing, repeated samples and recorded conditions. Show clean linear-like vs S53 quadratic-like growth. | The opt-in 40,000/160,000-row CSV gate passed at 4.119×. Paired clean/faulted ratios were 3.585× and 16.944× with independently verified whole outputs. [Raw samples and command](#opt-in-csv-timing). | Pending human-reviewed commit |
 | EF-036 | §§1, 9, 14, 16–17, Appendix B S54 | Complexity | High | P04 | DONE | Count normalized key comparisons as distinct cardinality grows. Preserve first-row order and null/NaN/zero semantics for applicable unique/count paths. Define expected O(nk) key work and materialization costs, then show S54 fails. | Normalized single-key comparisons grew from 500 to 1,000 on clean unique and separate n_unique paths. S54 raised unique comparisons to 250,000 and 1,000,000 with correct output. Composite normalization also verified. [Replay](#instructor-replay). | Pending human-reviewed commit |
-| EF-037 | §§2, 9–10, 17, `tree_cases` and grouped oracle | Oracle independence | High | P05 | TODO | Add independently translated contextual generated expressions for aggregate, shift, cumulative, rolling, rank, over and nested compositions. Check interleaved keys, nulls, empties and shape against Polars or a standalone context model. Preserve PP1 as a separate equivalence check. | `tests/strategies.py::tree_cases` is row-local with seven operators. `test_generated_trees_match_rows_and_polars`, `test_grouped_expressions_match_polars`, `general_trees`. Cover the instructor's six example forms and nesting. Preserve deviations. | Baseline `2364f59` |
-| EF-038 | §§2, 10, generator reach | Randomized testing | High | P05 | TODO | Measure context/operator, depth, dtype, group/key and effective window reach on diagnostic seeds. Preserve normal randomness, shrinking and rare-case examples. | Instructor sampled 2,000 per generator, saw general-tree depth 9 and 1,833 multi-key join samples. `tests/strategies.py`, `test_expression_fuzz.py`, window and join strategies. See EF-037, EF-074. | Baseline `2364f59` |
-| EF-039 | §3, `test_float_identity_and_numeric_limits` | Test traceability | High | P05 | PARTIAL | Confirm every former cast assertion still holds, including physical Float64 identity, exact Int64 round-trip limits and negative-zero-to-int conversion. | P00 source mapping from `c74832d:tests/test_cast.py:84` to `test_float64_identity_cast_preserves_every_bit`, `test_exact_int64_values_round_trip_through_float64`, `test_negative_zero_casts_to_int64_zero`. Preserve exact bits and named control evidence. | Original `c74832d`. Baseline `2364f59` |
-| EF-040 | §3, `test_ieee_and_strict_cast` | Test traceability | High | P05 | PARTIAL | Verify preservation of NaN equality/inequality, signed-zero ordering, null predicate, scalar 0/0 and strict String-to-Int64 projection. | P00 source mapping from `c74832d:tests/test_eval.py:228` to four `test_float_comparisons_follow_ieee` cases, `test_zero_divided_by_zero_is_a_nan_scalar`, `test_string_cast_to_int64_parses_each_value`. | Original `c74832d`. Baseline `2364f59` |
-| EF-041 | §3, `test_over_all_reductions` | Test traceability | High | P05 | PARTIAL | Verify all eleven partitioned reductions, typed empties, aliases, composite NaN/zero keys, computed null key and unchanged inputs. Keep independent expected group values and check whether expected values need decoupling from Series reads. | P00 source mapping from `c74832d:tests/test_window.py:294` to `test_over_reduction_matches_each_partition` and `test_over_a_computed_null_key`. See EF-037. | Original `c74832d`. Baseline `2364f59` |
-| EF-042 | §3, `test_checksums_footer_and_extra_bytes` | Test traceability | High | P05 | PARTIAL | Confirm header/value/validity CRC, trailer, two extra-byte placements and CRC on empty buffers still reach the intended corruption checks. | P00 source mapping from `c74832d:tests/test_mf_format.py:220` to `test_corrupted_golden_file_checks`, `test_extra_bytes_outside_declared_buffers`, `test_empty_buffer_still_requires_valid_crc`. Verify stream and public path coverage. | Original `c74832d`. Baseline `2364f59` |
-| EF-043 | §§1, 13, 17, Appendix D mutant 30 | Mutation gap | High | P05 | TODO | Test valid-only equality with `null_equal=False` and null-only inequality, plus mixed/empty/NaN/zero and DataFrame delegation where applicable. Prove both decisive cases pass clean and detect the exact Appendix D change. | `Series.equals`, `test_series.py`, `test_frame.py`. Historical mutation campaign excludes `series.py`. | Baseline `2364f59` |
+| EF-037 | §§2, 9–10, 17, `tree_cases` and grouped oracle | Oracle independence | High | P05 | DONE | Add independently translated contextual generated expressions for aggregate, shift, cumulative, rolling, rank, over and nested compositions. Check interleaved keys, nulls, empties and shape against Polars or a standalone context model. Preserve PP1 as a separate equivalence check. | `tests/contextual.py` generates typed neutral trees from a test-side contract table and translates them to MiniFrame and to Polars. `tests/contextual_reference.py` evaluates them per context with plain group lists and sliced windows. `test_contextual_oracles.py` checks select, with_columns and agg in eager, plain and optimized modes, the six report forms and 11 nested forms. `tree_cases`, PP4 and PP1 are unchanged. All eight independent faults were detected by the new module. F2, F3, F4 and F6 passed PP1 in all three runs, and F5 passed PP1 in one of three runs. F1, F7 and F8 failed PP1. [P05 evidence](#p05-verification). | Pending human-reviewed commit |
+| EF-038 | §§2, 10, generator reach | Randomized testing | High | P05 | DONE | Measure context/operator, depth, dtype, group/key and effective window reach on diagnostic seeds. Preserve normal randomness, shrinking and rare-case examples. | `tests/contextual_reach.py` samples the property's own strategy 2,000 times on seeds 20261209–20261212. The initial gaps were fixed structurally. In the final diagnostic a window drops a row in 45.6% of the 160 rolling trees, over appears in 24.2% of trees and 47.0% of trees reach Polars with a contextual node. The dev and ci profiles are unchanged. [P05 reach](#generator-reach). | Pending human-reviewed commit |
+| EF-039 | §3, `test_float_identity_and_numeric_limits` | Test traceability | High | P05 | DONE | Confirm every former cast assertion still holds, including physical Float64 identity, exact Int64 round-trip limits and negative-zero-to-int conversion. | All six assertions of `c74832d:tests/test_cast.py:84–94` map to the three current tests with identical inputs. The removed `check_invariants()` calls are covered by the suite-wide `DEBUG_INVARIANTS`. Ownership is stronger in `test_conversion_matrix_and_ownership`. Nothing needed restoring. [Trace](#historical-test-traceability). | Original `c74832d`. Pending human-reviewed commit |
+| EF-040 | §3, `test_ieee_and_strict_cast` | Test traceability | High | P05 | DONE | Verify preservation of NaN equality/inequality, signed-zero ordering, null predicate, scalar 0/0 and strict String-to-Int64 projection. | All six assertions of `c74832d:tests/test_eval.py:228–241` map to the same inputs in four `test_float_comparisons_follow_ieee` cases, `test_zero_divided_by_zero_is_a_nan_scalar` and `test_string_cast_to_int64_parses_each_value`. The 0/0 check now also requires a Scalar. Nothing needed restoring. [Trace](#historical-test-traceability). | Original `c74832d`. Pending human-reviewed commit |
+| EF-041 | §3, `test_over_all_reductions` | Test traceability | High | P05 | DONE | Verify all eleven partitioned reductions, typed empties, aliases, composite NaN/zero keys, computed null key and unchanged inputs. Keep independent expected group values and check whether expected values need decoupling from Series reads. | All 11 reductions, the typed empty frame, composite NaN/±0/Categorical keys and the computed null key are preserved. Expected values had been read back through `df[...].to_list()`. They now come from the literal inputs again. Snapshot checks now cover both tests, and the output name `out` is asserted. [Trace](#historical-test-traceability). | Original `c74832d`. Pending human-reviewed commit |
+| EF-042 | §3, `test_checksums_footer_and_extra_bytes` | Test traceability | High | P05 | DONE | Confirm header/value/validity CRC, trailer, two extra-byte placements and CRC on empty buffers still reach the intended corruption checks. | All seven historical corruptions keep their offsets and exact messages. The current replacements only reached `_decode_mf`, while the original used `read_mf(path)`. `test_public_reader_rejects_checksum_footer_and_size_corruption` restores the public file-path route for all seven. [Trace](#historical-test-traceability). | Original `c74832d`. Pending human-reviewed commit |
+| EF-043 | §§1, 13, 17, Appendix D mutant 30 | Mutation gap | High | P05 | DONE | Test valid-only equality with `null_equal=False` and null-only inequality, plus mixed/empty/NaN/zero and DataFrame delegation where applicable. Prove both decisive cases pass clean and detect the exact Appendix D change. | Two separate decisive tests, a null-flag matrix across five dtypes, metadata mismatches and `DataFrame.equals` delegation were added. Production was not changed. Manual replay of the exact change: clean 23 passed. Each decisive test failed on its own assertion (exit 1), and 7 matrix cases failed. This is not a mutation campaign and not a new mutation score. [Replay](#appendix-d-manual-replay). | Pending human-reviewed commit |
 
 ## API decisions
 
@@ -514,6 +514,151 @@ All verification was local. The default test run continued to exclude the benchm
 The reported combined percentage decreased by about 0.07 percentage points before rounding. P01 and P02 changed the production denominator, including the grouped metadata validator and deferred-error handling. Matching the current uncovered locations to baseline source identified three newly uncovered statements and two branch arcs in `expr_schema.py` at the unknown-node and unmatched-dispatch exits. The supported expression builders produce known nodes and valid unary operators. Group evaluation walks the tree before metadata analysis. One further newly uncovered statement and arc are the non-`Scalar` fallback in `lazy/optimizer.py::_fold_node`. The guarded fold candidates use literal operands and their successful evaluator paths return a `Scalar`. These locations were inspected in the integration result. The coverage configuration and exclusions are the same, and the 90% gate passed with 3,857 tests.
 
 The remaining instructor replay gate and full mutation campaign stay at their later checkpoints.
+
+## P05 verification
+
+P05 started on clean `dev` at `4c6cb3938b9ead98226771d93ca9e2f671f1fa6b` with P00–P04 committed and no working-tree changes. The production tree is unchanged by P05. Everything below is new targeted evidence. No mutmut command, mutation campaign, sabotage campaign, benchmark run or CI-profile coverage run was executed. The 3,857-test and 99.26% coverage figures above remain the P04 checkpoint.
+
+### Oracle kinds
+
+| Kind | What it establishes | Where |
+| --- | --- | --- |
+| Row-local independent model | The value of each row from that row alone. It cannot express a node that reads other rows of its context. | PP4 `row_trees`, `tree_cases` in `test_generated_trees_match_rows_and_polars`, both unchanged |
+| Whole-context independent model | The value of every node computed on the rows of its context: the frame in select, one group in agg and over. Groups come from dictionaries of key tuples and windows from list slices. Sums use exact integers and fractions as design doc 8.5 states. | `tests/contextual_reference.py` |
+| External differential | Polars 2.1.0 on the shared value domain, with explicit adaptations only where the register documents a difference | `to_polars` in `tests/contextual.py` |
+| Metamorphic | Agreement of two forms of one engine, such as agg and a per-group select. A defect shared by both forms passes. | PP1 `test_evaluation_contexts_agree`, `test_partition_equivalence`, unchanged |
+| Eager, plain lazy and optimized equivalence | The three execution modes agree. A kernel defect gives the same wrong value in all three. | `check_case` runs all three modes and compares each with the independent expectation |
+
+### Contextual generator
+
+`tests/contextual.py` holds a neutral `Node`. Each node carries an operation, its logical dtype, its scalar or column shape, its children and parameters: literal, fill value, window width, `min_periods`, shift, rank method and direction, and over keys. A `Signature` table restates the public type rules of design doc 4.5, 5.2 and 8.5. The generator never calls `result_dtype`, `grouped_operand_types`, `reduction_spec` or any other production validator. The recursive generator draws a window kind (cumulative, rolling, rank, shift) before its dtype variant and prefers row-local operations for Boolean nodes. Over is never placed inside another over operand or a grouped aggregate. `to_miniframe` uses only the public `Expr` API. `to_polars` translates the same node independently. The Python model is a third consumer of the same description.
+
+The generated operations are `+ - * /`, unary minus, the six comparisons including String with Categorical, Kleene `& | ~`, `is_null`, `is_not_null`, `fill_null` and five casts. Contextual operations are all 11 reductions, `cum_sum/min/max`, `rolling_sum/mean/min/max` with widths 1–5 and `min_periods` of None or 0..width, shifts of −4..4, and all five rank methods in both directions. Over uses single, composite and computed (`col("a").is_null()`) keys. Frames have 0–12 rows with explicit dtypes. The columns are String and Int64 keys with nulls, two Int64 columns, Float64, Boolean, String and Categorical. Each column is mixed, valid, all-null or constant. Key tuples come from a pool of 2–5, so groups repeat and interleave.
+
+| Domain | Values | Oracles |
+| --- | --- | --- |
+| Shared | Integers −4..4, Float64 multiples of 0.5, no division | Python model, then Polars |
+| Exceptional | Adds ±2^62, NaN, ±inf, −0.0 and division | Python model only, including `ComputeError("Int64 overflow")` |
+
+The Polars translation adapts only where the documented contract requires it. Deviations 09 and 17 make MiniFrame spread a scalar operand of a reduction or window over its context, so the translation wraps it in `pl.repeat(x, pl.len())`. That works in select, `group_by().agg()` and over. Counts, lengths, distinct counts and non-average ranks are UInt32 in Polars and Int64 by contract, so those nodes are cast explicitly. A scalar root in select is repeated to the frame height as design doc 4.5 states. The Polars comparison treats −0.0 as 0.0. Without division, the sign of zero is observable only through MiniFrame's first-tie rule (deviation 11), which the Python model checks exactly. Float64 values agree with Polars to `rel_tol=1e-9`. With the Python model they match exactly by sign and NaN class, except below `std` or `var`, where `rel_tol=1e-12` covers differences in the final rounding of the square root. No difference was excluded after it was observed, and no new deviation was found or registered.
+
+### Context and fault coverage
+
+`check_case` derives the expected ordered schema, height, width and every value from the input data and the neutral tree. The MiniFrame result is never used to shape the expectation. Each case runs select, with_columns or `group_by(keys).agg` in eager, plain lazy and optimized lazy modes. It checks frame consistency and a logical and physical input snapshot taken before and after. Agg expectations check first-occurrence group order and the first row's key values. Over expectations check group membership and scatter back to input positions. Shared-domain cases also compare with Polars. The tests in `test_contextual_oracles.py` are:
+
+| Test | Collected items × dev examples | Content |
+| --- | ---: | --- |
+| `test_generated_contextual_trees_match_independent_oracles` | 4 × 100 | select or with_columns and agg, in both domains |
+| `test_pinned_contextual_forms` | 136 × 1 | 17 forms × 2 contexts × interleaved, singleton, empty and all-null frames |
+| `test_pinned_grouped_forms` | 48 × 1 | 6 aggregate-rooted forms × 2 key sets × 4 frames |
+| `test_generated_invalid_contextual_structures` | 5 × 100 | Nested over in window over and in aggregate over, over in agg, non-aggregate agg root, non-window over root |
+| `test_generated_non_numeric_reductions` | 7 × 100 | Exact `SchemaError` for numeric reductions, `cum_sum` and rolling sum and mean on Boolean, String and Categorical |
+| `test_reference_model_matches_hand_computed_values` | 1 × 1 | Hand-computed values for the interleaved frame |
+
+The pinned forms are the six report forms: `cum_sum`, `shift(1)`, `sum().over`, `max().over`, `cum_sum().over` and `rolling_sum(2, 1).over`. Eleven nested forms follow: arithmetic before rolling, arithmetic after a window, a cumulative result reduced in a group, a shift of a derived value, a reduction of a window, a reduced value compared with a row, two contextual subtrees combined, a scalar spread before a reduction and into a window, a computed null key, and average ranks with ties. The last one keeps the F6 counterexample, which only the generated property found in the first fault run. Invalid expectations come from the documented `ShapeError` and `SchemaError` messages and are checked in all three modes. Polars is not used for them because it accepts nested over (deviation 10).
+
+### Generator reach
+
+Reproduce the diagnostic with:
+
+```sh
+uv run --locked python tests/contextual_reach.py --samples 2000 --seed 20261209
+```
+
+It draws `contextual_cases` 500 times for each of select/shared, select/exceptional, agg/shared and agg/exceptional, with local seeds 20261209–20261212, using `Phase.generate` and no database. It evaluates only the Python model, to count windows and failing values. Repeated runs gave identical output. The dev profile (100 examples) and ci profile (500) remain random with shrinking.
+
+| Measure over 2,000 sampled trees | Initial | Final |
+| --- | ---: | ---: |
+| Depth 2 / 3 / 4 / 5 / 6 | 39.5 / 21.4 / 17.4 / 12.6 / 0.6% | 23.0 / 32.0 / 22.9 / 17.9 / 0.9% |
+| Trees with two or more nested contextual levels | 45.8% | 65.7% |
+| Window anywhere / over anywhere | 38.1% / 13.9% | 50.9% / 24.2% |
+| Row-local operation anywhere | 19.8% | 31.4% |
+| Rolling width 1 among rolling nodes | 46.3% | Widths 1–5 each 13–25% |
+| Key sets with one group / interleaved groups | 46.3% / 28.8% | 26.0% / 50.8% |
+| Polars comparison with a contextual node | 43.9% | 47.0% |
+
+The initial run showed shallow trees, Hypothesis's bias toward width 1 and a single group, rare over, and window kinds outnumbered by their dtype variants. Window widths, levels, root dtypes and the window kind are now drawn from ordered sets, key pools hold at least two tuples, and over has a fair weight. Nothing is filtered, assumed or excluded after generation.
+
+Final distributions: depth 1 3.2%. Node counts of 2, 3, 4 and 5 take 22.4%, 29.6%, 19.1% and 14.8%, and the largest has 15 nodes. Each of the 11 reductions appears in 3.7–17.6% of trees. Shift 22.2%, rank 8.9%, `cum_*` 7.1–9.3% each, `rolling_*` 0.9–3.1% each. Row-local kinds per tree: arithmetic 9.7%, cast 8.7%, comparison 6.1%, `fill_null` 5.5%, Kleene logic 3.6%, negation 3.6%, null predicate 1.1%. Division appears in 0.2% of trees, all in the exceptional domain. Root families: aggregate 59.9%, over 14.5%. Common nesting chains: aggregate over a window in 15.2% of trees, aggregate over an aggregate in 9.2%, over an aggregate in 8.1%. 610 reduction nodes and 399 window nodes receive a scalar operand that must be spread over the context.
+
+Frame heights: 0 (10.8%), 1 (11.6%), 2 (12.3%), 3–11 (46.5%) and 12 (18.7%). 65.8% of frames have an all-null operand column and 62.4% a partly null one. Of the 1,506 evaluated key sets, 32.7% are composite, 4.4% computed, 54.2% contain a null-key group, 34.4% contain a singleton group and 50.8% interleave. Group counts are 0 (11.7%), 1 (26.0%), 2 (42.4%), 3 (12.9%), 4 (5.3%) and 5 (1.7%).
+
+160 trees contain a rolling node. In 88.8% a window is partial and in 45.6% a window drops a row. In the earlier run with the same seeds, before Boolean nodes preferred row-local operations, the figures were 139 trees, 92.8% and 61.9%. Expected outcomes: 1,000 shared cases with values, 990 exceptional cases with values, and 10 with `ComputeError("Int64 overflow")`. The property compares 47.0% of trees with Polars and the Python model through a contextual node, and 47.5% with the Python model only. Row-local-only trees are 5.5%. Invalid structures are generated by the separate kind-parametrized properties, so every invalid kind runs in every run.
+
+Limitations: comparisons, logic and null predicates reach 1–6% of contextual trees. PP4 and `tree_cases` remain their dense row-local coverage. Categorical is not ordered in the generated domain, and casts that can fail are left to PP4 and the cast matrix. Numeric edge cases of each reduction remain with PP2 and PP3.
+
+### Appendix D manual replay
+
+This is a manual replay of one surviving mutant from the instructor's campaign, not a mutation run. It was not part of any frozen student campaign and does not change any mutation score. The tree was a scratch copy of `miniframe/`, `tests/` and `pyproject.toml`, and the imported package path was verified. The command was `env PYTHONPATH=$PWD /home/alysseum17/MiniFrame/.venv/bin/python -B -m pytest -q -p no:cacheprovider -rf <nodes>`, with nodes under `tests/test_series.py` unless a path is given.
+
+| Step | Selection | Result |
+| --- | --- | --- |
+| Clean control | The two decisive tests, `test_equals_null_flag_matrix`, `test_equals_null_flag_across_dtypes`, `test_frame.py::test_frame_equality_delegates_the_null_flag`, `test_equals_contract` | 23 passed, exit 0 |
+| Fault applied | `series.py:154` becomes `elif left != right or (left is not None and not null_equal):`. A direct probe returned False for valid-only and True for null-only. | |
+| Valid-only | `test_equals_without_null_equality_accepts_matching_valid_values` | 1 failed: `assert False is True`, exit 1 |
+| Null-only | `test_equals_without_null_equality_rejects_matching_nulls` | 1 failed: `assert True is False`, exit 1 |
+| Matrix | Matrix, dtype and frame-delegation tests, `test_equals_contract` | 7 failed, 14 passed, exit 1. Failures: null-only, matching NaN, Boolean, String, Categorical and frame valid-only and null-only. `test_equals_contract` passed, which confirms the original gap. |
+| Restore | `cmp` with the working tree | Identical |
+
+### Historical test traceability
+
+The original functions were read with `git show c74832d:<path>`. Both the historical and current helpers check dtype, null count, length, NaN class and exact values, plus the sign of zero for Float64 expectations. The historical helpers also called `check_invariants()`. Every Column storage initialization does so under `DEBUG_INVARIANTS = True`, which `tests/conftest.py` sets for the whole suite.
+
+| Original assertion | Current test (all in the original's file) | Protection |
+| --- | --- | --- |
+| `test_cast.py:85–88`: Float64 identity cast of `[nan, inf, -inf, -0.0, 0.0, None]`, values and signs | `test_float64_identity_cast_preserves_every_bit` | Equivalent |
+| `test_cast.py:89`: identical value bytes | Same test, through `float64_storage()` | Equivalent. Buffer ownership is stronger in `test_conversion_matrix_and_ownership` |
+| `test_cast.py:90–92`: `INT64_MIN`, 2^53−1, 2^53, 2^53+2, `INT64_MAX−1023` to Float64 | `test_exact_int64_values_round_trip_through_float64` | Equivalent |
+| `test_cast.py:93`: back to the same Int64 values | Same test | Equivalent |
+| `test_cast.py:94`: `[-0.0, None]` to Int64 gives `[0, None]` | `test_negative_zero_casts_to_int64_zero` | Equivalent |
+| `test_eval.py:234–239`: `f == f`, `f != f`, `f > 0`, `f.is_null()` over `[nan, None, inf, -0.0]` | `test_float_comparisons_follow_ieee` with the same inputs: nan-is-not-equal, nan-is-unequal, negative-zero-not-positive, nan-is-not-null | Equivalent |
+| `test_eval.py:240`: `lit(0) / 0` at height 0 is NaN | `test_zero_divided_by_zero_is_a_nan_scalar` | Stronger: it also requires a Scalar |
+| `test_eval.py:241`: `["2", None, "-5", "0"]` cast to Int64 | `test_string_cast_to_int64_parses_each_value` | Equivalent |
+| `test_window.py:301–338`: 11 reductions of `col("x") * 2` over `(col("k"), "c")`, with NaN, ±0 and null keys and Categorical labels, aliases inside and outside over, and expected values from literal lists | `test_over_reduction_matches_each_partition[*]` | **Restored.** Expected values had been read back through `df[...].to_list()` and now come from the literal lists. The NaN-aware comparison now also checks the sign of zero. The output name `out` is now asserted. |
+| `test_window.py:339`: typed empty frame for each reduction | Same test, `df.head(0)` | Equivalent |
+| `test_window.py:340`: `lit(1).sum().over(col("x").is_null())` | `test_over_a_computed_null_key` | **Restored** with an unchanged-input snapshot |
+| `test_window.py:341–342`: input unchanged | `df.equals(reduction_partitions())` | Stronger: a logical and physical `frame_snapshot` is added |
+| `test_mf_format.py:222–230`: flipped bit at 59, 64, 63 and 66 gives header CRC, values CRC, validity CRC and trailing-magic errors | `test_corrupted_golden_file_checks` with the same offsets as named constants | Equivalent through `_decode_mf` |
+| `test_mf_format.py:231–232`: a byte after or before the footer gives "Unexpected MF1 payload size" | `test_extra_bytes_outside_declared_buffers` | Equivalent through `_decode_mf` |
+| `test_mf_format.py:233–236`: empty buffer with CRC 1 under a correct header CRC (offsets 35 and 39) | `test_empty_buffer_still_requires_valid_crc` | Equivalent through `_decode_mf` |
+| All seven above were checked through `mf.read_mf(path)` | `test_public_reader_rejects_checksum_footer_and_size_corruption[*]` | **Restored** for the public file-path route, including that the file stays unchanged |
+
+The exact messages show that each corruption reaches its intended check. The decoder checks the header CRC, then the declared layout and payload size, then the trailing magic, and only then the buffer CRCs. Each expected message therefore means the earlier checks passed, and a failure at an earlier stage would carry a different message.
+
+### Independent contextual faults
+
+These faults are separate from the instructor's sabotage IDs and from P10. Each one ran on a fresh copy under `/tmp/claude-1000/s/144795070008/scratchpad/faults` with the dev profile. The runner verified the import path, applied each listed edit exactly once and compiled it. It ran the new module and then the PP1 metamorphic tests `test_grouped_context.py::test_evaluation_contexts_agree` and `test_partitioned_window.py::test_partition_equivalence`, and removed the copy afterwards. The runner used the same pytest prefix as the replay. The clean control gave 201 passed and 3 passed, both exit 0. The table shows the final run against the final tests. Two earlier runs on development versions of the generator gave the same exits.
+
+| Fault (one edit) | New module, final run | Generated property, three runs | PP1 metamorphic, three runs |
+| --- | --- | --- | --- |
+| F1 `Partition.scatter` appends group results in group order | 10 failed, exit 1. Pinned window-over forms on interleaved keys. | Failed in run 2 | Failed (`test_partition_equivalence`) |
+| F2 `shift` uses `i + n` | 9 failed, exit 1 | Failed in all three | Passed in all three |
+| F3 rolling total removes the leaving row one step late (`i > window_size`) | 9 failed, exit 1 | Failed in runs 1 and 2 | Passed in all three |
+| F4 rolling total requires `count > min_periods` | 13 failed, exit 1 | Failed in all three | Passed in all three |
+| F5 `_reduce` spreads a scalar operand to height 1 | 4 failed, exit 1. All are pinned scalar-spread forms. | Failed in runs 1 and 2 | Failed in runs 2 and 3, through the row-local fast path |
+| F6 average rank uses `(start + end) / 2` | 5 failed, exit 1 | Failed in all three | Passed in all three |
+| F7 null key components become one group per row | 43 failed, exit 1 | Failed in all three | Failed |
+| F8 direct over evaluates the window on the whole frame and takes the group rows | 11 failed, exit 1 | Failed in runs 2 and 3 | Failed (`test_partition_equivalence`) |
+
+Every failure printed `(row, actual, expected)` mismatches from the value assertions. None was an import, syntax or setup error. F2, F3, F4 and F6 pass every PP1 check, because select, agg and over share the faulty kernel, and they give the same wrong values in eager, plain lazy and optimized modes. Only the independent expectations reject them. Generated detection depends on the random examples of each run. The pinned forms are the deterministic guard.
+
+### P05 commands
+
+All commands ran on CPython 3.14.10 with the locked environment.
+
+| Scope | Command | Exit | Result |
+| --- | --- | ---: | --- |
+| New module, dev | `uv run --locked pytest -q tests/test_contextual_oracles.py` | 0 | 201 passed in 17.03s |
+| Affected modules, dev | `uv run --locked pytest -q tests/test_contextual_oracles.py tests/test_expression_properties.py tests/test_eval.py tests/test_metamorphic.py tests/test_expression_fuzz.py tests/test_grouped_context.py tests/test_partitioned_window.py tests/test_window.py tests/test_reduction_contract.py tests/test_oracle_deviations.py tests/test_series.py tests/test_frame.py tests/test_cast.py tests/test_mf_format.py` | 0 | 1828 passed in 84.69s |
+| Affected randomized modules, ci | `env HYPOTHESIS_PROFILE=ci uv run --locked pytest -q tests/test_contextual_oracles.py tests/test_series.py tests/test_frame.py tests/test_window.py tests/test_mf_format.py` | 0 | 1034 passed in 109.69s |
+| Verbatim H6/H7 | Appendix B blocks extracted to scratch `harness/test_h6.py` and `test_h7.py`, run with `PYTHONPATH` set to the repository | 0 | 17 passed in 0.23s |
+| Full dev | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q` | 0 | 4093 passed in 122.04s |
+| Reach diagnostic | `uv run --locked python tests/contextual_reach.py --samples 2000 --seed 20261209` | 0 | Distributions above |
+
+| Ruff | `uv run --locked ruff check .` | 0 | All checks passed! |
+| Formatting | `uv run --locked ruff format --check .` | 0 | 90 files already formatted |
+| Mypy | `uv run --locked mypy miniframe tests` | 0 | Success: no issues found in 82 source files |
+| Whitespace | `git diff --check` | 0 | Clean |
 
 ## Report coverage
 

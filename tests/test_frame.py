@@ -601,6 +601,25 @@ def test_frame_equality_normalizes_nan_and_signed_zero() -> None:
     assert DataFrame({"f": [-0.0, nan]}).equals(DataFrame({"f": [0.0, float("nan")]}))
 
 
+@pytest.mark.parametrize(
+    ("data", "with_nulls", "without_nulls"),
+    [
+        pytest.param({"a": [1, 2], "s": ["x", ""]}, True, True, id="valid-only"),
+        pytest.param({"a": [None, None]}, True, False, id="null-only"),
+        pytest.param({"a": [1, 2], "b": [None, None]}, True, False, id="one-null-column"),
+        pytest.param({"a": []}, True, True, id="typed-empty"),
+    ],
+)
+def test_frame_equality_delegates_the_null_flag(
+    data: dict[str, list[CellValue]], with_nulls: bool, without_nulls: bool
+) -> None:
+    schema = {name: String if name == "s" else Int64 for name in data}
+    left, right = DataFrame(data, schema=schema), DataFrame(data, schema=schema)
+    for flag, expected in ((True, with_nulls), (False, without_nulls)):
+        assert left.equals(right, null_equal=flag) is expected
+        assert right.equals(left, null_equal=flag) is expected
+
+
 def canonical(value: object) -> object:
     return "NaN" if isinstance(value, float) and isnan(value) else value
 
