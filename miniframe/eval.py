@@ -34,6 +34,7 @@ from .expr import (
     is_row_local,
     referenced_columns,
 )
+from .expr_schema import grouped_operand_types
 from .kernels import aggregate, arithmetic, compare, logic
 from .kernels.cast import cast_column
 from .ops import window
@@ -194,7 +195,9 @@ def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> 
                     tuple(_as_column(visit(key), height) for key in keys), height
                 )
                 if isinstance(operand, _Aggregate):
-                    [reduced] = evaluate_grouped({"over": operand}, columns, partition).values()
+                    [reduced] = evaluate_grouped(
+                        {"over": operand}, columns, partition, validate_schema=False
+                    ).values()
                     return partition.broadcast(reduced)
                 return _window_within_groups(operand, columns, partition)
             case _Aggregate(op, operand):
@@ -254,7 +257,11 @@ def _reduce_within_groups(
 
 
 def evaluate_grouped(
-    reductions: Mapping[str, _Aggregate], columns: Mapping[str, Column], partition: Partition
+    reductions: Mapping[str, _Aggregate],
+    columns: Mapping[str, Column],
+    partition: Partition,
+    *,
+    validate_schema: bool = True,
 ) -> dict[str, Column]:
     """Reduce every expression within each group, with one output row per group.
 
@@ -265,6 +272,10 @@ def evaluate_grouped(
     """
     if any(contains_over(reduction) for reduction in reductions.values()):
         raise ShapeError("over cannot be nested inside a grouped aggregate")
+    if validate_schema:
+        grouped_operand_types(
+            reductions.values(), {name: column.dtype for name, column in columns.items()}
+        )
     local: dict[str, tuple[AggregateOp, Column]] = {}
     contextual: dict[str, _Aggregate] = {}
     for name, reduction in reductions.items():

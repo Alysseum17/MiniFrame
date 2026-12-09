@@ -9,7 +9,7 @@ from typing import cast
 
 from ..bitmap import Bitmap
 from ..column import Column
-from ..dtype import INT64_MAX, INT64_MIN, CellValue, DType, Float64, Int64, scalar_dtype
+from ..dtype import INT64_MAX, INT64_MIN, Boolean, CellValue, DType, Float64, Int64, scalar_dtype
 from ..errors import ComputeError, SchemaError
 
 type _Number = int | float
@@ -23,10 +23,22 @@ def checked_int64(value: int) -> int:
     return value
 
 
+def require_numeric_dtype(dtype: DType, *, raw_scalar: bool = False) -> None:
+    if dtype.is_numeric:
+        return
+    if raw_scalar:
+        name = "bool" if dtype is Boolean else "str"
+        raise SchemaError(f"expected a numeric operand, got {name}")
+    raise SchemaError(f"expected numeric dtype, got {dtype.value}")
+
+
+def result_dtype(left: DType | None, right: DType | None, *, divide: bool) -> DType:
+    return Float64 if divide or Float64 in (left, right) else Int64
+
+
 def _numeric_dtype(operand: _Operand) -> DType | None:
     if isinstance(operand, Column):
-        if not operand.dtype.is_numeric:
-            raise SchemaError(f"expected numeric dtype, got {operand.dtype.value}")
+        require_numeric_dtype(operand.dtype)
         return operand.dtype
     if type(operand) is int:
         checked_int64(operand)
@@ -35,8 +47,8 @@ def _numeric_dtype(operand: _Operand) -> DType | None:
         return Float64
     if operand is None:
         return None
-    if scalar_dtype(operand) is not None:
-        raise SchemaError(f"expected a numeric operand, got {type(operand).__name__}")
+    if (dtype := scalar_dtype(operand)) is not None:
+        require_numeric_dtype(dtype, raw_scalar=True)
     raise TypeError(f"expected a numeric Column, int, float or None, got {type(operand).__name__}")
 
 
@@ -60,7 +72,7 @@ def _binary(left: _Operand, right: _Operand, operation: _Operation) -> Column:
     if not isinstance(column, Column):
         raise TypeError("at least one operand must be a Column")
     left_dtype, right_dtype = _numeric_dtype(left), _numeric_dtype(right)
-    dtype = Float64 if operation is _divide or Float64 in (left_dtype, right_dtype) else Int64
+    dtype = result_dtype(left_dtype, right_dtype, divide=operation is _divide)
     length = len(column)
     typecode = "q" if dtype is Int64 else "d"
     if left is None or right is None:

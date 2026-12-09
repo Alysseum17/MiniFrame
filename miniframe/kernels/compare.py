@@ -31,6 +31,11 @@ def comparable(left: DType, right: DType) -> bool:
     )
 
 
+def check_comparable(left: DType, right: DType) -> None:
+    if not comparable(left, right):
+        raise SchemaError(f"cannot compare {left.value} with {right.value}")
+
+
 def _reader(operand: _Operand) -> Callable[[int], CellValue]:
     if isinstance(operand, Column):
         if operand.dtype.is_numeric:
@@ -49,8 +54,7 @@ def _compare(
     if left is None or right is None:
         return column.with_storage(Bitmap(length), Bitmap(length), dtype=Boolean)
     a, b = _operand_dtype(left), _operand_dtype(right)
-    if not comparable(a, b):
-        raise SchemaError(f"cannot compare {a.value} with {b.value}")
+    check_comparable(a, b)
 
     if isinstance(left, Column) and isinstance(right, Column):
         validity = left.validity & right.validity

@@ -251,7 +251,10 @@ class _ColumnRef(Expr):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _Literal(Expr):
+    """A scalar with its pre-fold null/Boolean evidence for grouped type diagnostics."""
+
     scalar: Scalar
+    value_known: bool = True
 
 
 @dataclass(frozen=True, slots=True, eq=False)

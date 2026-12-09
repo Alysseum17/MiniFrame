@@ -511,3 +511,291 @@ def test_h1_window_inside_agg_restarts_in_each_group() -> None:
         col("a").shift(1).first().alias("previous"),
     )
     assert result.rows() == [("x", 3, None), ("y", 30, None)]
+
+
+def assert_group_error(
+    frame: DataFrame,
+    keys: tuple[str | Expr, ...],
+    exprs: tuple[Expr, ...],
+    error: type[Exception],
+    message: str,
+    mode: str,
+) -> None:
+    if mode == "eager":
+        assert_fails(lambda: frame.group_by(*keys).agg(*exprs), error, message, frame)
+    else:
+        query = frame.lazy().group_by(*keys).agg(*exprs)
+        assert_fails(lambda: query.collect(optimize=mode == "optimized"), error, message, frame)
+
+
+@pytest.mark.parametrize("mode", ["eager", "plain", "optimized"])
+@pytest.mark.parametrize("data_first", [False, True], ids=["schema-first", "data-first"])
+@pytest.mark.parametrize(
+    ("invalid", "compute", "error", "message"),
+    [
+        pytest.param(
+            col("s").cum_sum().max(),
+            (col("i") * 2).sum(),
+            SchemaError,
+            "sum requires a numeric operand, got String",
+            id="cumulative-and-product",
+        ),
+        pytest.param(
+            col("zz").sum(),
+            (col("i") + col("i")).sum(),
+            ColumnNotFoundError,
+            "column not found: 'zz'",
+            id="missing-and-addition",
+        ),
+        pytest.param(
+            col("s").cum_sum().max(),
+            col("s").cast(Int64).sum(),
+            SchemaError,
+            "sum requires a numeric operand, got String",
+            id="cumulative-and-cast",
+        ),
+        pytest.param(
+            col("s").sum(),
+            (col("i") * 2).sum(),
+            SchemaError,
+            "sum requires a numeric operand, got String",
+            id="sum-and-product",
+        ),
+        pytest.param(
+            col("s").sum(),
+            col("i").sum(),
+            SchemaError,
+            "sum requires a numeric operand, got String",
+            id="sum-and-final-overflow",
+        ),
+    ],
+)
+def test_group_schema_errors_precede_operand_computation(
+    invalid: Expr, compute: Expr, error: type[Exception], message: str, data_first: bool, mode: str
+) -> None:
+    frame = DataFrame({"k": [0, 0], "i": [2**62, 2**62], "s": ["a", "b"]})
+    bad, data = invalid.alias("invalid"), compute.alias("data")
+    exprs = (data, bad) if data_first else (bad, data)
+    assert_group_error(frame, ("k",), exprs, error, message, mode)
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["left", "right"])
+@pytest.mark.parametrize(
+    ("bad", "data", "error", "message"),
+    [
+        pytest.param(
+            col("s").rolling_mean(2),
+            col("i").cum_sum(),
+            SchemaError,
+            "mean requires a numeric operand, got String",
+            id="contextual-windows",
+        ),
+        pytest.param(
+            col("s").shift(1) - 1,
+            col("i").sum(),
+            SchemaError,
+            "expected numeric dtype, got String",
+            id="column-arithmetic",
+        ),
+        pytest.param(
+            col("i") + True,
+            col("s").cast(Int64),
+            SchemaError,
+            "expected a numeric operand, got bool",
+            id="scalar-arithmetic",
+        ),
+        pytest.param(
+            col("i").rank() == "s",
+            col("i").sum(),
+            SchemaError,
+            "cannot compare Float64 with String",
+            id="rank-comparison",
+        ),
+        pytest.param(
+            ~col("s").first(),
+            col("i").rolling_sum(2),
+            SchemaError,
+            "expected Boolean dtype, got String",
+            id="nested-not",
+        ),
+        pytest.param(
+            col("i").last().fill_null(False),
+            col("s").cast(Int64),
+            SchemaError,
+            "Int64 cannot store bool at position 0",
+            id="nested-fill",
+        ),
+        pytest.param(
+            lit(None) + None,
+            col("s").cast(Int64),
+            SchemaError,
+            "arithmetic on two untyped nulls requires a numeric dtype",
+            id="null-arithmetic",
+        ),
+        pytest.param(
+            lit(None).shift(1),
+            col("i").cum_sum(),
+            SchemaError,
+            "an untyped null needs a dtype to broadcast",
+            id="null-window",
+        ),
+        pytest.param(
+            col("absent").shift(-1).rank("dense"),
+            col("s").cast(Int64).min(),
+            ColumnNotFoundError,
+            "column not found: 'absent'",
+            id="deep-reference",
+        ),
+        pytest.param(
+            col("absent").min(),
+            col("i").cast(Boolean),
+            ColumnNotFoundError,
+            "column not found: 'absent'",
+            id="forbidden-cast-sibling",
+        ),
+    ],
+)
+def test_group_schema_error_in_sibling_subtree(
+    bad: Expr, data: Expr, error: type[Exception], message: str, reverse: bool
+) -> None:
+    frame = DataFrame({"k": [None, 1, None], "i": [2**62, 0, 2**62], "s": ["bad", None, "x"]})
+    expr = ((bad + data) if reverse else (data + bad)).first().alias("out")
+    for mode in ("eager", "plain", "optimized"):
+        assert_group_error(frame, ("k",), (expr,), error, message, mode)
+
+
+def test_group_schema_errors_follow_argument_and_dependency_order() -> None:
+    frame = DataFrame(schema={"k": Int64, "s": String})
+    invalid = col("s").cum_sum().max()
+    missing = col("missing")
+    for mode in ("eager", "plain", "optimized"):
+        for exprs in [(invalid, missing.min()), ((invalid + missing).first(),)]:
+            assert_group_error(
+                frame,
+                ("k",),
+                exprs,
+                SchemaError,
+                "sum requires a numeric operand, got String",
+                mode,
+            )
+        for exprs in [(missing.min(), invalid), ((missing + invalid).first(),)]:
+            assert_group_error(
+                frame, ("k",), exprs, ColumnNotFoundError, "column not found: 'missing'", mode
+            )
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_forbidden_group_cast_preserves_compute_error(empty: bool) -> None:
+    frame = DataFrame({"k": [1], "s": ["bad"], "i": [2**62]})
+    if empty:
+        frame = frame.head(0)
+    forbidden = col("i").cast(Boolean)
+    for mode in ("eager", "plain", "optimized"):
+        for exprs in [
+            ((col("i") * 2).sum().alias("data"), forbidden.first()),
+            (forbidden.sum(),),
+            ((forbidden | col("s").cast(Boolean)).first(),),
+        ]:
+            assert_group_error(
+                frame, ("k",), exprs, ComputeError, "cannot cast Int64 to Boolean", mode
+            )
+
+
+def test_group_validation_keeps_key_select_and_over_error_order() -> None:
+    frame = DataFrame({"k": [0], "i": [2**62], "s": ["x"]})
+    data, bad = col("i") * 2, col("s").cum_sum()
+    for mode in ("eager", "plain", "optimized"):
+        assert_group_error(
+            frame, (data.alias("key"),), (bad.max(),), ComputeError, "Int64 overflow", mode
+        )
+    assert_fails(lambda: frame.select(data, bad), ComputeError, "Int64 overflow", frame)
+    assert_fails(
+        lambda: frame.select(bad, data),
+        SchemaError,
+        "sum requires a numeric operand, got String",
+        frame,
+    )
+    assert_fails(
+        lambda: frame.select((data + bad).max().over("k")), ComputeError, "Int64 overflow", frame
+    )
+
+
+@given(
+    rows=st.lists(
+        st.tuples(st.sampled_from([None, 0, 1]), st.sampled_from([None, 0, 2**62])), max_size=8
+    ),
+    data_kind=st.sampled_from(["multiply", "cumulative", "nested-sum", "cast"]),
+    invalid_kind=st.sampled_from(["missing", "sum", "boolean"]),
+    nested=st.booleans(),
+    reverse=st.booleans(),
+    composite=st.booleans(),
+)
+def test_generated_group_schema_errors_precede_value_failures(
+    rows: list[tuple[int | None, int | None]],
+    data_kind: str,
+    invalid_kind: str,
+    nested: bool,
+    reverse: bool,
+    composite: bool,
+) -> None:
+    frame = DataFrame(
+        {
+            "k": [k for k, _ in rows],
+            "i": [i for _, i in rows],
+            "s": [None if i is None else "bad" for _, i in rows],
+        },
+        schema={"k": Int64, "i": Int64, "s": String},
+    )
+    keys: tuple[str | Expr, ...] = ("k", col("i").rank().alias("rank")) if composite else ("k",)
+    data = {
+        "multiply": col("i") * 2,
+        "cumulative": col("i").cum_sum(),
+        "nested-sum": col("i").sum(),
+        "cast": col("s").cast(Int64),
+    }[data_kind]
+    bad, error, message = {
+        "missing": (
+            col("missing").rolling_max(2),
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+        ),
+        "sum": (col("s").sum(), SchemaError, "sum requires a numeric operand, got String"),
+        "boolean": (col("i") | False, SchemaError, "expected Boolean dtype, got Int64"),
+    }[invalid_kind]
+    left, right = (bad, data) if reverse else (data, bad)
+    exprs = (
+        ((left + right).first().alias("out"),)
+        if nested
+        else (left.max().alias("left"), right.min().alias("right"))
+    )
+    for mode in ("eager", "plain", "optimized"):
+        assert_group_error(frame, keys, exprs, error, message, mode)
+
+
+@pytest.mark.parametrize(
+    ("operand", "message"),
+    [
+        pytest.param(lit(True) & None, "expected numeric dtype, got Boolean", id="known-null"),
+        pytest.param(lit(False) & None, "expected a numeric operand, got bool", id="known-false"),
+        pytest.param(
+            ((lit(1) + 1) == 2) & None,
+            "expected a numeric operand, got bool",
+            id="null-decided-by-arithmetic",
+        ),
+    ],
+)
+def test_group_scalar_diagnostics_survive_constant_folding(operand: Expr, message: str) -> None:
+    frame = DataFrame({"k": [1], "i": [1]})
+    expr = (col("i") + operand).first().alias("out")
+    for mode in ("eager", "plain", "optimized"):
+        assert_group_error(frame, ("k",), (expr,), SchemaError, message, mode)
+
+
+@pytest.mark.parametrize("value", [None, "x"])
+def test_group_scalar_diagnostic_is_independent_of_group_values(value: str | None) -> None:
+    frame = DataFrame({"k": [0], "i": [1], "s": [value]}, schema={"s": String})
+    expr = (col("i") + col("s").first()).first().alias("out")
+    for mode in ("eager", "plain", "optimized"):
+        assert_group_error(
+            frame, ("k",), (expr,), SchemaError, "expected a numeric operand, got str", mode
+        )

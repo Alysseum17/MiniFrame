@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from typing import Final, Literal, cast, get_args
 
 from ..column import Column
-from ..dtype import CellValue, Float64, Int64
+from ..dtype import CellValue, DType, Float64, Int64
 from ..kernels.aggregate import Extreme, RemovableAccumulator, _distinct_key, reduction_spec
 from .join import gather
 from .sort import argsort
@@ -27,6 +27,10 @@ def resolve_min_periods(window_size: int, min_periods: int | None) -> int:
     if not 0 <= min_periods <= window_size:
         raise ValueError("min_periods must be between zero and window_size")
     return min_periods
+
+
+def rank_dtype(method: RankMethod) -> DType:
+    return Float64 if method == "average" else Int64
 
 
 def validate_rank(method: RankMethod, descending: bool) -> None:
@@ -125,7 +129,7 @@ def rank(column: Column, method: RankMethod, descending: bool) -> Column:
         for position in range(start, end):
             ranks[order[position]] = position + 1 if method == "ordinal" else tied
         start = end
-    return Column(ranks, Float64 if method == "average" else Int64)
+    return Column(ranks, rank_dtype(method))
 
 
 def shift(column: Column, n: int) -> Column:

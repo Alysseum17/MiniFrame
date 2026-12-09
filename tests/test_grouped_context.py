@@ -6,11 +6,12 @@ from typing import get_args
 
 import polars as pl
 import pytest
-from helpers import column_of
+from helpers import assert_fails, column_of
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from strategies import frame_snapshot, result_value
 
+import miniframe.eval as evaluation
 import miniframe.expr as syntax
 from miniframe import (
     Boolean,
@@ -844,3 +845,24 @@ def test_selected_reduction_repeats_on_every_row_unlike_polars() -> None:
     oracle = pl.DataFrame({name: df[name].to_list() for name in df.columns})
     assert df.select(A.sum())["a"].to_list() == [33] * 4
     assert oracle.select(P.sum())["a"].to_list() == [33]
+
+
+def test_invalid_group_schemas_do_not_access_operands(monkeypatch: pytest.MonkeyPatch) -> None:
+    df = sample()
+    partition = Partition.from_keys([column_of(df["k"])], df.height)
+    good, bad = root_aggregation((A + 1).sum()), root_aggregation(col("k").rolling_mean(2).max())
+    assert good is not None and bad is not None
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("aggregate data accessed before schema rejection")
+
+    with monkeypatch.context() as patch:
+        for method in ("get", "take", "numeric_storage", "int64_storage", "boolean_storage"):
+            patch.setattr(Column, method, unexpected)
+        for method in ("evaluate_expr", "_gather_group", "reduce_groups", "broadcast_scalar"):
+            patch.setattr(evaluation, method, unexpected)
+        assert_fails(
+            lambda: evaluate_grouped({"good": good, "bad": bad}, df._columns, partition),
+            SchemaError,
+            "mean requires a numeric operand, got String",
+        )

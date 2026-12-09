@@ -26,6 +26,7 @@ from ..expr import (
     referenced_columns,
     with_children,
 )
+from ..expr_schema import grouped_operand_types
 from .plan import (
     Drop,
     DropNulls,
@@ -67,7 +68,10 @@ def _fold_node(expr: Expr) -> Expr:
         result = evaluate_expr(expr, {}, height=1)
     except ComputeError, SchemaError:
         return expr
-    return _Literal(result) if isinstance(result, Scalar) else expr
+    if not isinstance(result, Scalar):
+        return expr
+    known_null = result.value is None and grouped_operand_types((expr,), {})[0].known_null
+    return _Literal(result, value_known=known_null)
 
 
 def fold_constants(expr: Expr) -> Expr:
