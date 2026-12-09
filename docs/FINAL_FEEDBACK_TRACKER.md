@@ -52,13 +52,13 @@ For H6, compare class, message, phase and input snapshot. For H7, validate schem
 
 | ID | Report reference | Category | Priority | Owner | Status | Required action and acceptance | Evidence, files and dependencies | Commit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| EF-033 | §§2, 9, 14, 16–17, S59–61 | Complexity | High | P04 | TODO | Measure whole-path CPython instructions at growing sizes. Include generator/comprehension work, growing join input, window and group cardinality, correct outputs, monitoring cleanup and coverage compatibility. Verify S59–61 fail the bound and S55 remains a positive control. See EF-094–EF-096 for separate cost gates. | `tests/test_complexity.py`, `sys.monitoring`, `hash_join_pairs`, `_rolling_total`, `Partition.from_keys`. Document design §§8.4, 11.2–11.3. | Baseline `2364f59` |
-| EF-094 | §§9, 14, 17, S59 post-lookup rescan | Complexity | High | P04 | TODO | Scale both join inputs while keeping output linear in input size. Demonstrate the added full right rescan fails the whole-call work bound with unchanged left-major pair order. | Clean and S59 controls for `hash_join_pairs`, `test_complexity.py`. Instructor ratios 3.40 faulty and about 2 clean. See EF-033, S55. | Baseline `2364f59` |
-| EF-095 | §§9, 14, 17, S60 per-row window rescan | Complexity | High | P04 | TODO | Scale the rolling window with n and test exact emitted sums. Demonstrate the scan fails the whole-path bound despite unchanged accumulator update counts. | Clean and S60 controls for `_rolling_total`, `test_complexity.py`. Instructor used window n/4 and measured 3.90 faulty. See EF-033. | Baseline `2364f59` |
-| EF-096 | §§9, 14, 17, S61 per-row groups rescan | Complexity | High | P04 | TODO | Scale the distinct group count with n and check group order and membership. Demonstrate the added group scan fails the work bound while key comparison checks still pass. | Clean and S61 controls for `Partition.from_keys`, `test_complexity.py`. Instructor used n/10 groups and measured 3.08 faulty. See EF-033. | Baseline `2364f59` |
-| EF-034 | §§9, 14, 16–17, C-level blind spots | Complexity | High | P04 | TODO | Document what line/instruction events miss and retain lower-level counters where useful. Show distinct methods detect C-level list copying and membership with the same results. | Instructor instruction ratios for S53/S54 remained near linear. Demonstrate EF-035 and EF-036. No absolute runtime gate in ordinary suite. | Baseline `2364f59` |
-| EF-035 | §§1, 9, 14, 17, Appendix B S53 | Complexity | High | P04 | TODO | Add opt-in CSV runtime growth check with fixed width, independent result checks, files prepared outside timing, repeated samples and recorded conditions. Show clean linear-like vs S53 quadratic-like growth. | `csv_io._collect_cells`, `tests/benchmarks/test_runtime_benchmarks.py`. Instructor 40k/160k, best of three, ratio <8. Existing scale benchmark uses one size. EF-034. | Baseline `2364f59` |
-| EF-036 | §§1, 9, 14, 16–17, Appendix B S54 | Complexity | High | P04 | TODO | Count normalized key comparisons as distinct cardinality grows. Preserve first-row order and null/NaN/zero semantics for applicable unique/count paths. Define expected O(nk) key work and materialization costs, then show S54 fails. | `distinct_indices`, `CountedKey`, `Comparisons`. Appendix B uses ≤4n and ≤3× growth. `test_complexity.py`, design §§8, 11. See EF-034, EF-060. | Baseline `2364f59` |
+| EF-033 | §§2, 9, 14, 16–17, S59–61 | Complexity | High | P04 | DONE | Measure whole-path CPython instructions at growing sizes. Include generator/comprehension work, growing join input, window and group cardinality, correct outputs, monitoring cleanup and coverage compatibility. Verify S59–61 fail the bound and S55 remains a positive control. See EF-094–EF-096 for separate cost gates. | `test_instruction_growth.py` checks join, partition, grouped aggregation, rolling, stable sort, unique and CSV at two sizes. The 22 counts matched with CPython monitoring and branch coverage active. [P04 evidence](#p04-verification). | Pending human-reviewed commit |
+| EF-094 | §§9, 14, 17, S59 post-lookup rescan | Complexity | High | P04 | DONE | Scale both join inputs while keeping output linear in input size. Demonstrate the added full right rescan fails the whole-call work bound with unchanged left-major pair order. | Both inputs double and ordered output grows from 2,000 to 4,000 pairs. S59 raised instruction growth to 3.860× for pairs and 3.443× for public join while the original key counter passed. [Replay](#instructor-replay). | Pending human-reviewed commit |
+| EF-095 | §§9, 14, 17, S60 per-row window rescan | Complexity | High | P04 | DONE | Scale the rolling window with n and test exact emitted sums. Demonstrate the scan fails the whole-path bound despite unchanged accumulator update counts. | Width grows from 250 to 500 with n. S60 preserved the expected rolling sums and four old update-count cases while raising the instruction ratio to 3.907×. [Replay](#instructor-replay). | Pending human-reviewed commit |
+| EF-096 | §§9, 14, 17, S61 per-row groups rescan | Complexity | High | P04 | DONE | Scale the distinct group count with n and check group order and membership. Demonstrate the added group scan fails the work bound while key comparison checks still pass. | Groups grow from 100 to 200. S61 preserved partition membership, first rows and grouped values. Instruction growth was 3.174× for partition and 2.835× for grouped aggregation while both narrow counters passed. [Replay](#instructor-replay). | Pending human-reviewed commit |
+| EF-034 | §§9, 14, 16–17, C-level blind spots | Complexity | High | P04 | DONE | Document what line/instruction events miss and retain lower-level counters where useful. Show distinct methods detect C-level list copying and membership with the same results. | The six replays separate Python scans, native membership and native copying. S53 and S54 stayed near 2× in the supplementary instruction gates and failed their dedicated checks. [P04 evidence](#p04-verification). | Pending human-reviewed commit |
+| EF-035 | §§1, 9, 14, 17, Appendix B S53 | Complexity | High | P04 | DONE | Add opt-in CSV runtime growth check with fixed width, independent result checks, files prepared outside timing, repeated samples and recorded conditions. Show clean linear-like vs S53 quadratic-like growth. | The opt-in 40,000/160,000-row CSV gate passed at 4.119×. Paired clean/faulted ratios were 3.585× and 16.944× with independently verified whole outputs. [Raw samples and command](#opt-in-csv-timing). | Pending human-reviewed commit |
+| EF-036 | §§1, 9, 14, 16–17, Appendix B S54 | Complexity | High | P04 | DONE | Count normalized key comparisons as distinct cardinality grows. Preserve first-row order and null/NaN/zero semantics for applicable unique/count paths. Define expected O(nk) key work and materialization costs, then show S54 fails. | Normalized single-key comparisons grew from 500 to 1,000 on clean unique and separate n_unique paths. S54 raised unique comparisons to 250,000 and 1,000,000 with correct output. Composite normalization also verified. [Replay](#instructor-replay). | Pending human-reviewed commit |
 | EF-037 | §§2, 9–10, 17, `tree_cases` and grouped oracle | Oracle independence | High | P05 | TODO | Add independently translated contextual generated expressions for aggregate, shift, cumulative, rolling, rank, over and nested compositions. Check interleaved keys, nulls, empties and shape against Polars or a standalone context model. Preserve PP1 as a separate equivalence check. | `tests/strategies.py::tree_cases` is row-local with seven operators. `test_generated_trees_match_rows_and_polars`, `test_grouped_expressions_match_polars`, `general_trees`. Cover the instructor's six example forms and nesting. Preserve deviations. | Baseline `2364f59` |
 | EF-038 | §§2, 10, generator reach | Randomized testing | High | P05 | TODO | Measure context/operator, depth, dtype, group/key and effective window reach on diagnostic seeds. Preserve normal randomness, shrinking and rare-case examples. | Instructor sampled 2,000 per generator, saw general-tree depth 9 and 1,833 multi-key join samples. `tests/strategies.py`, `test_expression_fuzz.py`, window and join strategies. See EF-037, EF-074. | Baseline `2364f59` |
 | EF-039 | §3, `test_float_identity_and_numeric_limits` | Test traceability | High | P05 | PARTIAL | Confirm every former cast assertion still holds, including physical Float64 identity, exact Int64 round-trip limits and negative-zero-to-int conversion. | P00 source mapping from `c74832d:tests/test_cast.py:84` to `test_float64_identity_cast_preserves_every_bit`, `test_exact_int64_values_round_trip_through_float64`, `test_negative_zero_casts_to_int64_zero`. Preserve exact bits and named control evidence. | Original `c74832d`. Baseline `2364f59` |
@@ -194,15 +194,15 @@ Tests for M rows are documented examples from the project's adapted Patch 21 rep
 | S50 | group by: partial sums are bounds-checked | Caught | E | `test_groupby::test_group_sum_checks_only_the_final_total` | P10 | Pending |
 | S51 | `vstack` ignores the column order | Caught | E | `test_frame::test_vstack_requires_identical_ordered_schema[different-column-order]` | P10 | Pending |
 | S52 | `unique`, `drop_nulls`: an empty `subset` means all columns | Caught | E | `test_frame::test_unique_treats_nans_and_zero_signs_as_one_key` | P10 | Pending |
-| S53 | `csv_io`: each row copies each column list | Missed | E | None in graded suite. Appendix B growth check | P04, EF-035 | Pending |
-| S54 | `distinct_indices` tracks seen keys in a list, so `unique` is quadratic | Missed | E | None in graded suite. Appendix B growth check | P04, EF-036 | Pending |
-| S55 | hash join: the hash index is a list scanned linearly | Caught | E | `test_complexity::test_hash_join_key_comparison_growth` | P10 | Pending |
+| S53 | `csv_io`: each row copies each column list | Missed | E | None in graded suite. Appendix B growth check | P04, EF-035 | Verbatim P04 replay failed the opt-in timing bound at 16.944×. All six outputs matched. [Samples](#opt-in-csv-timing). Pending human-reviewed commit |
+| S54 | `distinct_indices` tracks seen keys in a list, so `unique` is quadratic | Missed | E | None in graded suite. Appendix B growth check | P04, EF-036 | Verbatim P04 replay failed normalized equality bounds with correct outputs. Separate n_unique and instruction controls passed. [Replay](#instructor-replay). Pending human-reviewed commit |
+| S55 | hash join: the hash index is a list scanned linearly | Caught | E | `test_complexity::test_hash_join_key_comparison_growth` | P04 positive control, P10 | Verbatim P04 positive control failed both whole-join selections and the original key-comparison test. [Replay](#instructor-replay). Pending human-reviewed commit |
 | S56 | `DataFrame` with an explicit schema skips `build_column`, so a set is accepted | Caught | E | `test_frame::test_constructors_reject_scalar_and_unordered_values[explicit-set-DataFrame]` | P10 | Pending |
 | S57 | `comparable()`: Boolean compares with numbers in the kernel and in the optimizer | Caught | E | `test_compare::test_null_scalar_and_validation[eq]` | P10 | Pending |
 | S58 | `lazy/schema`: every comparison counts as safe | Missed | E | Appendix C applied verbatim. Clean exit 0 with four passing nodes. Faulted exit 1 with three hidden SchemaErrors and one compatible control passing. [Exact P03 replay](#instructor-s58-replay). | P03, EF-029–EF-031 | Caught in P03. Pending human-reviewed commit |
-| S59 | hash join: after the lookup, the right side is scanned again | Missed | E | None in graded suite. §9 instruction probe | P04, EF-094 | Pending |
-| S60 | `rolling_sum`: a scan of the window per row | Missed | E | None in graded suite. §9 instruction probe | P04, EF-095 | Pending |
-| S61 | `Partition`: a scan of the group list per row | Missed | E | None in graded suite. §9 instruction probe | P04, EF-096 | Pending |
+| S59 | hash join: after the lookup, the right side is scanned again | Missed | E | None in graded suite. §9 instruction probe | P04, EF-094 | Verbatim P04 replay failed both instruction bounds with correct pair order and a passing key-comparison control. [Replay](#instructor-replay). Pending human-reviewed commit |
+| S60 | `rolling_sum`: a scan of the window per row | Missed | E | None in graded suite. §9 instruction probe | P04, EF-095 | Verbatim P04 replay failed instruction growth with correct sums and four passing add/remove controls. [Replay](#instructor-replay). Pending human-reviewed commit |
+| S61 | `Partition`: a scan of the group list per row | Missed | E | None in graded suite. §9 instruction probe | P04, EF-096 | Verbatim P04 replay failed instruction growth for partition and grouped aggregation. Both narrow controls passed. [Replay](#instructor-replay). Pending human-reviewed commit |
 | S62 | `Extreme.finish` returns `+0.0` for a float zero | Caught | E | `test_groupby::test_partition_properties` | P10 | Pending |
 | S63 | `lazy/schema`: `Int64 / Int64` is typed Int64 | Caught | E | `test_lazy_optimizer::test_inferred_dtype_matches_successful_projection[divide]` | P10 | Pending |
 | S64 | `Column.get` skips the index check | Caught | E | `test_column::test_invalid_get_and_take_indices` | P10 | Pending |
@@ -395,6 +395,125 @@ The recorded commands used `UV_CACHE_DIR=/tmp/miniframe-p03.El95eBYJ/cache` wher
 | Whitespace | `git diff --check` | 0 | Clean (0.008 s) |
 
 Full CI-profile coverage belongs to P04. P10 owns the remaining instructor replay gate, and the release mutation campaign is tracked separately.
+
+## P04 verification
+
+The clean checkpoint was `dev` at `267ec475b355a895733709815009fe70100614e9` with P00–P03 committed. It collected 3,833 tests and the seventeen H6/H7 extracts passed on the checkpoint. P03's production tree matches P02, and its S58 and eleven focused fault results remain recorded above. P04 adds test and documentation evidence for the existing algorithms. Logs, exact diffs, scripts, source hashes, coverage JSON and the restored scratch copy are in `/tmp/miniframe-p04.PLNqHQmk/`.
+
+### What the cost gates cover
+
+`tests/instruction_monitor.py` acquires an available CPython 3.14 monitoring slot, preferring unreserved IDs, and registers `INSTRUCTION` for a single synchronous call. An absolute code filename must resolve under the imported MiniFrame package. A filename lookup is cached for the measurement's lifetime, so nested helpers, methods, comprehensions and generators count without resolving paths on each event. Events in other threads and Python files outside MiniFrame are excluded. Workload and oracle construction, assertions and reporting take place outside the measured call. The helper releases only its own slot in `finally`. CPython 3.14 clears the slot's events and callbacks as part of release. Tests exercise repeated measurements, a nested column comprehension, an external caller, assertion and other exceptions, a peer monitoring tool and exhaustion of available IDs.
+
+The older join and partition counters observe key equality, the sort counter observes calls to the ordering predicate, and the rolling and grouped counters observe accumulator or deque work. A scan can leave every one of those counts intact while still doing more work. The instruction counts include the Python instructions in those scans, even on one source line. C-level list copying and membership can consume growing work per Python instruction. Normalized-key equality accounting and the opt-in CSV timing gate cover those seams. Passing an independent functional oracle establishes the result for the workload. Work bounds and time ratios are finite-size regression evidence.
+
+| Workload | Input and independent result check |
+| --- | --- |
+| Hash join pairs and public join | Both inputs grow from 1,000 to 2,000 rows. Two copies of each shared key give at most two matches per input row. Nulls and unmatched keys are present on both sides. Expected pairs or materialized rows follow left order, right match order and right-only tail order. Output grows from 2,000 to 4,000 rows. |
+| Partition and grouped aggregation | 1,000 and 2,000 interleaved rows with two key columns, null keys, and 100 and 200 groups. The partition oracle checks all IDs, first rows and membership. Group totals sum a nullable integer expression from its expected row memberships, with metadata and row-local preparation inside the counted public call. |
+| Rolling | Sum and max on Int64 and mean and min on Float64. The window grows from 250 to 500 and the validity threshold from 125 to 250. Nullable repeated values and initial partial windows are checked against the existing independent per-window reference. |
+| Sort | Stable Python ordering over 1,000 and 2,000 shuffled rows with duplicate keys and nulls. The 2.7 instruction bound allows margin over the 2.20 ratio for n log n when n doubles. |
+| Unique and CSV instructions | 1,000 and 2,000 rows. Unique checks first occurrence as cardinality doubles. Explicit-schema CSV checks all typed rows, quotes and nulls, with input prepared before counting. Both are supplementary Python-work checks. |
+| Distinct comparison accounting | `test_unique_normalized_key_growth` checks direct indices, frame unique with and without a subset, and Series unique. `test_composite_unique_normalization_growth` adds fixed-width composite Float64, String and Categorical keys, signed zeros, repeated NaNs and nulls. `test_distinct_count_normalized_key_growth` separately checks the Series, select and grouped accumulator paths. The wrapper preserves the normalized hash and equality. Positive comparisons are bounded by 4n per component and by 3× growth. |
+
+### Clean instruction and equality counts
+
+Each instruction-count workload runs at 1,000 and 2,000 rows. The two clean instruction columns below match the run with `COVERAGE_CORE=sysmon` and branch recording in all 22 measurements. The targeted coverage file contains 4,092 recorded arcs across 32 measured files.
+
+| Operation | Instructions at 1,000 | Instructions at 2,000 | Growth | Bound |
+| --- | ---: | ---: | ---: | ---: |
+| Hash join pairs | 527,514 | 1,055,514 | 2.001× | <2.6× |
+| DataFrame full join | 2,699,833 | 5,400,333 | 2.000× | <2.6× |
+| Partition | 454,941 | 910,841 | 2.002× | <2.6× |
+| Grouped sum | 909,219 | 1,814,888 | 1.996× | <2.6× |
+| Rolling sum Int64 | 555,492 | 1,110,200 | 1.999× | <2.6× |
+| Rolling mean Float64 | 620,458 | 1,240,108 | 1.999× | <2.6× |
+| Rolling min Float64 | 1,032,735 | 2,068,577 | 2.003× | <2.6× |
+| Rolling max Int64 | 977,202 | 1,956,525 | 2.002× | <2.6× |
+| Stable sort | 1,586,493 | 3,332,863 | 2.101× | <2.7× |
+| DataFrame unique | 423,925 | 847,288 | 1.999× | <2.6× |
+| CSV read | 843,132 | 1,684,632 | 1.998× | <2.6× |
+
+For each of the four single-key unique paths and each of the three separate n_unique paths, the normalized-key counter recorded **500 and 1,000** comparisons (2.000×). Composite unique recorded **1,497 and 2,997** (2.002×) with 501 and 1,001 retained rows. The original key, comparator, accumulator and deque counters all passed on the clean implementation.
+
+### Opt-in CSV timing
+
+The separately verified opt-in command explicitly replaces pytest's default benchmark exclusion.
+
+```sh
+env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q -s -o addopts=--import-mode=importlib tests/benchmarks/test_csv_growth.py::test_read_csv_runtime_growth
+```
+
+The final workload reads files of 180,012 and 720,012 bytes from local tmpfs. The two typed columns contain single-character numeric values and nullable text, including a quoted empty string. Every sample checks the complete decoded schema, shape and row order outside the timer and releases the result before the next read. Each file is read once outside the timer to warm it before a sample. The order alternates small/large, large/small, small/large. The timing test uses production-mode Column construction.
+
+The paired runs used Linux 7.3.7-2-cachyos x86-64, Intel Core i5-13500H, 16 logical CPUs, CPython 3.14.10 and uv 0.13.12. No P04 pytest, coverage or replay job overlapped the timing. Each timing run reported no trace function and six empty monitoring slots. The host was shared, with load averages before and after the paired sequence recorded in `csv-pair-load-start.log` and `csv-final-load-end.log`. The <8 bound was set before either replay.
+
+| Run | 40,000 rows, seconds | 160,000 rows, seconds | Best-of-three growth | Exit |
+| --- | --- | --- | ---: | ---: |
+| Working-tree opt-in | 0.408520, 0.202520, 0.227471 | 0.909215, 1.133540, 0.834095 | 4.119× | 0 |
+| Isolated clean | 0.228958, 0.381198, 0.348617 | 0.899931, 0.820905, 1.033487 | 3.585× | 0 |
+| Isolated S53 | 3.044716, 2.979593, 3.269780 | 79.044179, 56.523308, 50.487487 | 16.944× | 1 |
+
+S53 applied verbatim. Clean and faulted output checks passed at both sizes in all samples. The fault hit the ratio assertion only, after all six reads, in 197.60 s (exit 1). Its supplemental Python counts were 845,132 and 1,688,632, giving the same 1.998× growth as the clean supplementary gate. This is the measured distinction between Python work and native copying.
+
+The preliminary calibration used multi-character fields with files of 320,012 and 1,280,012 bytes. Its clean small samples were 0.249714, 0.266316 and 0.270581 s. Its clean large samples were 1.062255, 1.047362 and 1.030863 s. The clean ratio was 4.128× and the faulted run was interrupted (exit 130) before it reported samples. It was excluded from replay evidence. The final fixture retains both sizes, quote and null cases, and the original <8 bound. Using single-character fields limits the time spent copying distinct string objects during the faulted replay.
+
+### Instructor replay
+
+Each Appendix C diff applied verbatim in `fault-tree`. The runner confirmed the imported package path, checked the changed source and restored every production file byte for byte after the run. `replays.json` records the HEAD, original SHA-256, exact commands, status and wall times for each pair. To reproduce a listed selection, use the following prefix from the scratch tree, with the stated node IDs appended. The S53 scratch command also sets `-o addopts=--import-mode=importlib`.
+
+```sh
+env PYTHONPATH="$PWD" HYPOTHESIS_PROFILE=dev /home/alysseum17/MiniFrame/.venv/bin/python -B -m pytest -q -s --tb=short -p no:cacheprovider
+```
+
+| ID | Exact selection under `tests/` | Clean / faulted | Measurement that rejected the fault |
+| --- | --- | --- | --- |
+| S53 | `benchmarks/test_csv_growth.py::test_read_csv_runtime_growth` | 1 passed / 1 failed, 6.646 / 198.429 s wall | 16.944× fourfold-input time growth exceeded <8 after all decoded rows matched. |
+| S54 | `test_complexity.py::test_unique_normalized_key_growth`, `test_complexity.py::test_composite_unique_normalization_growth`, `test_instruction_growth.py::test_unique_instruction_growth`, `test_complexity.py::test_distinct_count_normalized_key_growth` | 9 passed / 5 failed, 4 passed, 2.506 / 3.417 s wall | All four single-key paths retained the right rows and exceeded the equality bound at 250,000 and 1,000,000 comparisons (4.000×). Composite unique did likewise at 251,497 and 1,002,997 (3.988×). Unwrapped Python instruction growth remained 1.999× and the three n_unique controls passed. |
+| S55 | `test_instruction_growth.py::test_hash_join_instruction_growth`, `test_complexity.py::test_hash_join_key_comparison_growth` | 3 passed / 3 failed, 5.412 / 18.266 s wall | Pairs 4,518,038 to 17,036,538 (3.771×), public join 6,690,357 to 21,381,357 (3.196×). Both preserved the ordered output. The older counter also failed at 375,753 and 1,501,503 comparisons. |
+| S59 | `test_instruction_growth.py::test_hash_join_instruction_growth`, `test_complexity.py::test_hash_join_key_comparison_growth` | 3 passed / 2 failed, 1 passed, 5.567 / 29.960 s wall | Pairs 7,527,427 to 29,055,427 (3.860×), public join 9,699,746 to 33,400,246 (3.443×). The rescan left ordered output and the old 1,000 and 2,000 key comparisons intact. |
+| S60 | `test_instruction_growth.py::test_rolling_instruction_growth[sum-int]`, `test_complexity.py::test_rolling_total_update_growth` | 5 passed / 1 failed, 4 passed, 4.605 / 26.037 s wall | Sum 12,620,617 to 49,302,950 (3.907×). The independently computed sums agreed and all four old add/remove counts passed. |
+| S61 | `test_instruction_growth.py::test_group_instruction_growth`, `test_complexity.py::test_group_partition_key_comparison_growth`, `test_complexity.py::test_group_sum_update_growth` | 4 passed / 2 failed, 2 passed, 3.136 / 6.215 s wall | Partition 1,133,591 to 3,598,141 (3.174×), aggregation 1,587,869 to 4,502,188 (2.835×). Membership, row mapping and aggregate values matched. Older key and accumulator counts passed at 1,000 and 2,000 each. |
+
+The clean selections exited 0 and the faulted selections exited 1. Measurements were printed only after the independent output assertions passed. All four replayed Python fast-path faults failed at the 2.6× instruction assertion, and the S54 and S53 gates identified their respective native-level costs.
+
+### Independent neighboring slowdowns
+
+Each change ran on its own copy of the clean source with the same command prefix and listed selection. All selected clean tests exited 0, each faulted selection exited 1, and the production files were restored. The checks agreed with the complete expected outputs before rejecting the added work.
+
+| Production edit in scratch | Catching nodes under `tests/` | Clean / faulted wall | Observed failure |
+| --- | --- | --- | --- |
+| In `reduce_groups`, enumerate and filter the full `partition.group_ids` for each reduction group instead of iterating its saved row indices. | `test_instruction_growth.py::test_group_instruction_growth[aggregation]`, with `test_complexity.py::test_group_sum_update_growth` as a control | 2.366 / 3.942 s | 1,805,624 to 5,407,693 instructions (2.995×). The accumulator-update counter passed. |
+| Replace the bottom-up merge loop in `argsort` with stable insertion sort using the same `_precedes` predicate. | `test_instruction_growth.py::test_sort_instruction_growth`, `test_complexity.py::test_sort_comparison_growth` | 3.332 / 37.319 s | 19,433,838 to 78,239,411 instructions (4.026×), including necessary stable reorder work. The original comparison bound also failed. |
+| Replace the monotonic queue in `_rolling_extreme` with a fresh `Extreme` and a scan of every active window, preserving valid counts and first-observation ties. | `test_instruction_growth.py::test_rolling_instruction_growth[min-float]`, `test_instruction_growth.py::test_rolling_instruction_growth[max-int]` | 3.993 / 208.832 s | Min 54,689,519 to 218,434,882 instructions (3.994×). Max 48,976,723 to 195,475,543 (3.991×). The exact independent windows still agreed. |
+
+### Integration gates
+
+All verification was local. The default test run continued to exclude the benchmark directory. The scoped sys.monitoring coverage check records branches without applying the package-wide threshold to a selection of tests. The complete CI-profile run uses the project's configured 90% coverage gate. The following commands used `UV_CACHE_DIR=/tmp/miniframe-p04.PLNqHQmk/cache` where applicable. Pytest times are its own reported durations. The remaining timings are wall times.
+
+| Scope | Exact command | Exit | Result |
+| --- | --- | ---: | --- |
+| Complexity and ownership | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q -s tests/test_instruction_growth.py tests/test_complexity.py` | 0 | 40 passed in 17.68s |
+| Whole-path tests with sys.monitoring branch coverage | `env HYPOTHESIS_PROFILE=dev COVERAGE_CORE=sysmon COVERAGE_FILE=/tmp/miniframe-p04.PLNqHQmk/target.coverage uv run --locked coverage run --branch -m pytest -q -s tests/test_instruction_growth.py` | 0 | 16 passed in 17.85s |
+| Affected modules | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q tests/test_instruction_growth.py tests/test_complexity.py tests/test_join.py tests/test_partition.py tests/test_groupby.py tests/test_grouped_context.py tests/test_window.py tests/test_partitioned_window.py tests/test_sort.py tests/test_aggregate.py tests/test_reduction_contract.py tests/test_series.py tests/test_frame.py tests/test_csv_io.py tests/test_csv_writer.py tests/test_operator_contract.py` | 0 | 2092 passed in 81.86s (0:01:21) |
+| Verbatim instructor H6/H7 | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q -p no:cacheprovider /tmp/miniframe-p04.PLNqHQmk/test_h6.py /tmp/miniframe-p04.PLNqHQmk/test_h7.py` | 0 | 17 passed in 0.31s |
+| Full dev | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q` | 0 | 3857 passed in 160.94s (0:02:40) |
+| Full CI-profile branch coverage | `env HYPOTHESIS_PROFILE=ci COVERAGE_FILE=/tmp/miniframe-p04.PLNqHQmk/integration.coverage uv run --locked pytest --cov=miniframe --cov-branch` | 0 | 3857 passed in 639.57s (0:10:39) |
+| Coverage JSON | `env COVERAGE_FILE=/tmp/miniframe-p04.PLNqHQmk/integration.coverage uv run --locked coverage json -o /tmp/miniframe-p04.PLNqHQmk/integration.json` | 0 | Wrote JSON report to /tmp/miniframe-p04.PLNqHQmk/integration.json (0.893 s wall) |
+| Clean opt-in timing | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q -s -o addopts=--import-mode=importlib tests/benchmarks/test_csv_growth.py::test_read_csv_runtime_growth` | 0 | 1 passed in 6.26s |
+| Ruff | `uv run --locked ruff check .` | 0 | All checks passed! (0.049 s wall) |
+| Formatting | `uv run --locked ruff format --check .` | 0 | 86 files already formatted (0.056 s wall) |
+| Mypy | `uv run --locked mypy miniframe tests` | 0 | Success: no issues found in 78 source files (0.683 s wall) |
+| Whitespace | `git diff --check` | 0 | Clean (0.006 s wall) |
+
+| Coverage methodology | P00 baseline | P04 integration |
+| --- | ---: | ---: |
+| Statements | 3,240/3,253 (99.60%) | 3,387/3,403 (99.53%) |
+| Branches | 1,247/1,264 (98.66%) | 1,317/1,336 (98.58%) |
+| Combined | 4,487/4,517 (99.34%) | 4,704/4,739 (99.26%) |
+
+The reported combined percentage decreased by about 0.07 percentage points before rounding. P01 and P02 changed the production denominator, including the grouped metadata validator and deferred-error handling. Matching the current uncovered locations to baseline source identified three newly uncovered statements and two branch arcs in `expr_schema.py` at the unknown-node and unmatched-dispatch exits. The supported expression builders produce known nodes and valid unary operators. Group evaluation walks the tree before metadata analysis. One further newly uncovered statement and arc are the non-`Scalar` fallback in `lazy/optimizer.py::_fold_node`. The guarded fold candidates use literal operands and their successful evaluator paths return a `Scalar`. These locations were inspected in the integration result. The coverage configuration and exclusions are the same, and the 90% gate passed with 3,857 tests.
+
+The remaining instructor replay gate and full mutation campaign stay at their later checkpoints.
 
 ## Report coverage
 
