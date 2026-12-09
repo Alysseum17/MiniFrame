@@ -330,8 +330,13 @@ class _Over(Expr):
 _ROW_LOCAL = (_ColumnRef, _Literal, _Alias, _Binary, _Unary, _Fill, _Cast)
 
 
+def is_column_name(name: object) -> bool:
+    """Check the name type without invoking user-defined methods."""
+    return type(name) is str
+
+
 def check_name(name: str) -> str:
-    if type(name) is not str:
+    if not is_column_name(name):
         raise SchemaError("column name must be a string")
     return name
 

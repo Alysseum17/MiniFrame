@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError, dataclass, field
+from enum import StrEnum
 from functools import partial
 from math import inf, nan
 from typing import Any, cast
@@ -437,6 +438,402 @@ def test_errors_are_deferred_and_match_eager(
         assert_fails(partial(query.collect, optimize=optimize), error, message, DF, SIDE)
     assert query.explain() == description
     assert frame_snapshot(DF) == before
+
+
+class EnumName(StrEnum):
+    A = "a"
+
+
+class TextName(str):
+    pass
+
+
+class UnhashableName(str):
+    __hash__: Any = None
+
+
+BAD_NAME = (SchemaError, "column name must be a string")
+BAD_CAST = (ComputeError, "String to Int64 at position 0: expected a decimal integer")
+NAME_SCHEMA = {"a": Int64, "b": Int64, "s": String}
+NAME_FRAME = DataFrame({"a": [1, 2], "b": [2, None], "s": ["oops", "2"]}, schema=NAME_SCHEMA)
+NAME_SIDE = DataFrame({"a": [1, 2], "b": [4, None]}, schema={"a": Int64, "b": Int64})
+
+
+def assert_deferred_name_error(
+    build: Pipeline, source: DataFrame, error: type[Exception], message: str, *other: DataFrame
+) -> None:
+    assert_fails(lambda: build(source), error, message, source, *other)
+    query = build(source.lazy())
+    original = query.explain(optimize=False)
+    for optimize in (False, True, True):
+        assert_fails(partial(query.collect, optimize=optimize), error, message, source, *other)
+    assert query.explain(optimize=False) == original
+    assert query.explain(optimize=True)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda f: f.drop(["a", "s"]), id="drop-list"),
+        pytest.param(lambda f: f.drop({"a"}), id="drop-set"),
+        pytest.param(lambda f: f.rename({"a": ["b"]}), id="rename-list-target"),
+        pytest.param(lambda f: f.drop([]).select("a"), id="drop-before-projection"),
+        pytest.param(lambda f: f.rename({"a": []}).select("a"), id="rename-before-projection"),
+        pytest.param(lambda f: f.unique([[]]).select("a"), id="unique-before-projection"),
+        pytest.param(lambda f: f.drop_nulls([[]]).select("a"), id="drop-nulls-before-projection"),
+    ],
+)
+def test_unhashable_column_names_are_checked_at_collection(build: Pipeline) -> None:
+    assert_deferred_name_error(build, NAME_FRAME, *BAD_NAME)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda f: f.drop([]).select("a"), id="drop"),
+        pytest.param(lambda f: f.rename({"a": []}).select("a"), id="rename"),
+        pytest.param(lambda f: f.unique([[]]).select("a"), id="unique"),
+        pytest.param(lambda f: f.drop_nulls([[]]).select("a"), id="drop-nulls"),
+        pytest.param(lambda f: f.select(EnumName.A), id="select-enum"),
+        pytest.param(lambda f: f.with_columns(EnumName.A), id="with-columns-enum"),
+        pytest.param(
+            lambda f: f.group_by(EnumName.A).agg(col("a").sum().alias("total")),
+            id="group-by-enum",
+        ),
+    ],
+)
+def test_invalid_column_names_do_not_hide_a_failed_cast(build: Pipeline) -> None:
+    source = DataFrame({"a": ["oops"]})
+    assert_deferred_name_error(lambda f: build(f.select(col("a").cast(Int64))), source, *BAD_CAST)
+
+
+NAME_OPERATIONS: dict[str, Callable[[Frame, Any], Frame]] = {
+    "drop": lambda f, n: f.drop("b", n),
+    "rename": lambda f, n: f.rename({"b": n}),
+    "unique": lambda f, n: f.unique(["b", n]),
+    "drop_nulls": lambda f, n: f.drop_nulls(["b", n]),
+    "join": lambda f, n: f.join(NAME_SIDE, left_on=["a", n], right_on=["a", "b"]),
+}
+
+INVALID_NAMES = [
+    pytest.param([], id="list"),
+    pytest.param(set(), id="set"),
+    pytest.param({}, id="dict"),
+    pytest.param(1, id="int"),
+    pytest.param(1.25, id="float"),
+    pytest.param(True, id="bool"),
+    pytest.param(None, id="none"),
+    pytest.param(b"a", id="bytes"),
+    pytest.param(Expr(), id="expression-in-name-slot"),
+    pytest.param(EnumName.A, id="enum"),
+    pytest.param(TextName("a"), id="subclass"),
+    pytest.param(UnhashableName("a"), id="unhashable-subclass"),
+]
+
+
+@pytest.mark.parametrize("name", INVALID_NAMES)
+@pytest.mark.parametrize("operation", NAME_OPERATIONS)
+def test_later_projection_preserves_invalid_name_elements(operation: str, name: object) -> None:
+    error = (TypeError, "join key names must be strings") if operation == "join" else BAD_NAME
+    assert_deferred_name_error(
+        lambda f: NAME_OPERATIONS[operation](f, name).select("a"), NAME_FRAME, *error, NAME_SIDE
+    )
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda f: f.select("b", "a", "s").drop({}), id="drop-after-select"),
+        pytest.param(lambda f: f.filter(col("a") > 0).rename({"b": {}}), id="rename-after-filter"),
+        pytest.param(
+            lambda f: f.with_columns(col("b").alias("c")).unique([{"c"}]),
+            id="unique-after-with-columns",
+        ),
+        pytest.param(
+            lambda f: f.with_columns(col("b").alias("c")).drop_nulls([{"c": 1}]),
+            id="drop-nulls-after-with-columns",
+        ),
+    ],
+)
+def test_invalid_names_are_deferred_after_valid_prefixes(build: Pipeline) -> None:
+    assert_deferred_name_error(lambda f: build(f).select("a"), NAME_FRAME, *BAD_NAME)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(1, id="int"),
+        pytest.param(True, id="bool"),
+        pytest.param(1.25, id="float"),
+        pytest.param(None, id="none"),
+        pytest.param(b"a", id="bytes"),
+        pytest.param(EnumName.A, id="enum"),
+        pytest.param(TextName("a"), id="subclass"),
+    ],
+)
+def test_rename_validates_mapping_keys_at_collection(name: Any) -> None:
+    assert_deferred_name_error(lambda f: f.rename({name: "x"}).select("a"), NAME_FRAME, *BAD_NAME)
+
+
+def test_rename_does_not_rehash_an_invalid_mapping_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    class MappingKey(str):
+        pass
+
+    mapping = {MappingKey("b"): "x"}
+
+    def unexpected_hash(self: MappingKey) -> int:
+        pytest.fail("invalid rename source was hashed")
+
+    monkeypatch.setattr(MappingKey, "__hash__", unexpected_hash)
+    assert_deferred_name_error(lambda f: f.rename(mapping).select("a"), NAME_FRAME, *BAD_NAME)
+
+
+SUBCLASS_OPERATIONS: list[tuple[str, Callable[[Frame, str], Frame]]] = [
+    ("select", lambda f, n: f.select("a", n).select("a")),
+    ("with-columns", lambda f, n: f.with_columns(n).select("a")),
+    ("sort", lambda f, n: f.sort(["b", n]).select("a")),
+    ("group-by", lambda f, n: f.group_by("b", n).agg(col("a").sum().alias("total")).select("b")),
+]
+
+
+@pytest.mark.parametrize(
+    "operation", [pytest.param(build, id=name) for name, build in SUBCLASS_OPERATIONS]
+)
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(EnumName.A, id="enum"),
+        pytest.param(TextName("a"), id="subclass"),
+        pytest.param(UnhashableName("a"), id="unhashable-subclass"),
+    ],
+)
+def test_string_subclass_operands_are_deferred(
+    operation: Callable[[Frame, str], Frame], name: str
+) -> None:
+    assert_deferred_name_error(lambda f: operation(f, name), NAME_FRAME.head(0), *BAD_NAME)
+
+
+@pytest.mark.parametrize(
+    ("build", "error", "message"),
+    [
+        pytest.param(
+            lambda f: (
+                f.with_columns((col("a") + INT64_MAX).alias("overflow"))
+                .sort(UnhashableName("a"))
+                .select("a")
+            ),
+            ComputeError,
+            "Int64 overflow",
+            id="overflow-before-sort",
+        ),
+        pytest.param(
+            lambda f: f.with_columns(col("missing")).with_columns(UnhashableName("a")).select("b"),
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+            id="schema-error-before-with-columns",
+        ),
+        pytest.param(
+            lambda f: f.select(
+                (col("a") + INT64_MAX).alias("overflow"), UnhashableName("b")
+            ).select("b"),
+            ComputeError,
+            "Int64 overflow",
+            id="unused-failing-expression-before-invalid-select-name",
+        ),
+        pytest.param(
+            lambda f: f.drop("b", "b", []),
+            SchemaError,
+            "duplicate drop name: 'b'",
+            id="duplicate-drop-before-invalid-name",
+        ),
+        pytest.param(
+            lambda f: f.rename({"absent": [], TextName("a"): "x"}),
+            ColumnNotFoundError,
+            "column not found: 'absent'",
+            id="unknown-rename-source-before-invalid-name",
+        ),
+        pytest.param(
+            lambda f: (
+                f.with_columns(col("s").cast(Int64))
+                .join(NAME_SIDE, on=[UnhashableName("a")])
+                .select("a")
+            ),
+            ComputeError,
+            "String to Int64 at position 0: expected a decimal integer",
+            id="left-cast-before-invalid-join-key",
+        ),
+        pytest.param(
+            lambda f: (
+                f.join(
+                    NAME_SIDE.lazy().drop(UnhashableName("b"))
+                    if isinstance(f, LazyFrame)
+                    else NAME_SIDE.drop(UnhashableName("b")),
+                    on="a",
+                )
+                .filter(col("a") > 0)
+                .select("a")
+            ),
+            SchemaError,
+            "column name must be a string",
+            id="right-name-before-join-and-filter",
+        ),
+    ],
+)
+def test_invalid_name_metadata_preserves_first_error(
+    build: Pipeline, error: type[Exception], message: str
+) -> None:
+    assert_deferred_name_error(build, NAME_FRAME, error, message, NAME_SIDE)
+
+
+def test_failed_left_input_precedes_invalid_right_branch_metadata() -> None:
+    left = NAME_FRAME.lazy().with_columns(col("missing"))
+    right = NAME_OPERATIONS["rename"](NAME_SIDE.lazy(), {})
+    assert_fails(
+        lambda: NAME_FRAME.with_columns(col("missing")),
+        ColumnNotFoundError,
+        "column not found: 'missing'",
+        NAME_FRAME,
+        NAME_SIDE,
+    )
+    query = left.vstack(right)
+    for optimize in (False, True):
+        assert_fails(
+            partial(query.collect, optimize=optimize),
+            ColumnNotFoundError,
+            "column not found: 'missing'",
+            NAME_FRAME,
+            NAME_SIDE,
+        )
+    assert query.explain()
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        pytest.param(lambda f: f.unique("a"), "expected a sequence", id="bare-subset"),
+        pytest.param(lambda f: f.drop_nulls({"a"}), "expected a sequence", id="unordered-subset"),
+        pytest.param(
+            lambda f: f.with_columns({}),
+            "expected an expression built with col() or lit()",
+            id="invalid-expression",
+        ),
+        pytest.param(
+            lambda f: f.group_by(["a"]).agg(col("a").sum()),
+            "grouping keys must be strings or expressions",
+            id="invalid-group-key",
+        ),
+        pytest.param(
+            lambda f: f.join(NAME_SIDE, on=b"a"),
+            "join keys must be a name or sequence of names",
+            id="bytes-join-container",
+        ),
+    ],
+)
+def test_invalid_outer_name_arguments_fail_when_building(build: Pipeline, message: str) -> None:
+    assert_fails(lambda: build(NAME_FRAME.lazy()), TypeError, message, NAME_FRAME, NAME_SIDE)
+
+
+NAME_PREFIXES: tuple[Pipeline, ...] = (
+    lambda f: f.select("s", "a", "b", "f"),
+    lambda f: f.filter(col("b").is_not_null()).filter(col("a").is_not_null()),
+    lambda f: f.with_columns((lit(2) + 3).alias("constant")),
+    lambda f: f.with_columns(col("s").cast(Int64).alias("parsed")),
+    lambda f: f.with_columns((col("a") + INT64_MAX).alias("overflow")),
+    lambda f: f.with_columns(col("missing")),
+)
+NAME_SUFFIXES: tuple[Pipeline, ...] = (
+    lambda f: f,
+    lambda f: f.filter(col("a").is_not_null()).select("f", "a"),
+    lambda f: f.select("missing"),
+    lambda f: f.drop({}),
+)
+
+
+@given(
+    rows=st.lists(
+        st.tuples(
+            st.sampled_from([None, -1, 0, 1]),
+            st.sampled_from([None, 2, 3]),
+            st.sampled_from([None, "2", "oops"]),
+            st.sampled_from([None, -0.0, 0.0, nan, inf, -1.5]),
+        ),
+        max_size=5,
+    ),
+    operation=st.sampled_from(tuple(NAME_OPERATIONS)),
+    prefix=st.integers(0, len(NAME_PREFIXES) - 1),
+    suffix=st.integers(0, len(NAME_SUFFIXES) - 1),
+    data=st.data(),
+)
+def test_generated_name_metadata_plans_match_eager(
+    rows: list[tuple[int | None, int | None, str | None, float | None]],
+    operation: str,
+    prefix: int,
+    suffix: int,
+    data: st.DataObject,
+) -> None:
+    schema = NAME_SCHEMA | {"f": Float64}
+    columns = dict(zip(schema, zip(*rows, strict=True), strict=True)) if rows else {}
+    source = DataFrame(columns, schema=schema)
+    valid_name = "a" if operation in ("drop", "unique", "drop_nulls") else "b"
+    if operation == "rename":
+        valid_name = "new"
+    name = data.draw(
+        st.sampled_from([valid_name, "missing", [], {}, EnumName.A, UnhashableName("a")]),
+        label="name",
+    )
+
+    def build(frame: Frame) -> Frame:
+        transformed = NAME_OPERATIONS[operation](NAME_PREFIXES[prefix](frame), name)
+        return NAME_SUFFIXES[suffix](transformed)
+
+    before = frame_snapshot(source), frame_snapshot(NAME_SIDE)
+    query = build(source.lazy())
+    try:
+        eager = build(source)
+    except (SchemaError, ComputeError, TypeError) as error:
+        for optimize in (False, True):
+            assert_fails(
+                partial(query.collect, optimize=optimize),
+                type(error),
+                str(error),
+                source,
+                NAME_SIDE,
+            )
+    else:
+        for optimize in (False, True):
+            assert contents(query.collect(optimize=optimize)) == contents(eager)
+    assert query.explain(optimize=True)
+    assert (frame_snapshot(source), frame_snapshot(NAME_SIDE)) == before
+
+
+def test_explain_does_not_run_name_hooks_or_source_operations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class InvalidName(str):
+        def __repr__(self) -> str:
+            pytest.fail("invalid name was formatted by user code")
+
+        def __hash__(self) -> int:
+            pytest.fail("invalid name was hashed")
+
+        def __eq__(self, other: object) -> bool:
+            pytest.fail("invalid name was compared")
+
+    def unexpected_operation(*args: object, **kwargs: object) -> None:
+        pytest.fail("planning executed an eager DataFrame operation")
+
+    for method in ("select", "with_columns", "filter"):
+        monkeypatch.setattr(DataFrame, method, unexpected_operation)
+    source = NAME_FRAME.lazy().with_columns((lit(2) + 3).alias("constant"))
+    sibling = source.select("constant")
+    query = source.select(InvalidName("a")).filter(col("a") > 0)
+    before = frame_snapshot(NAME_FRAME)
+    sibling_before = sibling.explain(optimize=False)
+    original = query.explain(optimize=False)
+    assert "lit(5)" in query.explain(optimize=True)
+    assert query.explain(optimize=False) == original
+    assert sibling.explain(optimize=False) == sibling_before
+    assert frame_snapshot(NAME_FRAME) == before
 
 
 CONSTRUCTION_ERRORS: list[Any] = [

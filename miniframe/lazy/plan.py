@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ..expr import Expr
+from ..expr import Expr, is_column_name
 from ..frame import DataFrame
 from ..ops.join import JoinMode
 
@@ -153,7 +153,10 @@ def execute(plan: Plan) -> DataFrame:
         case Drop(child, names):
             return execute(child).drop(*names)
         case Rename(child, pairs):
-            return execute(child).rename(dict(pairs))
+            frame = execute(child)
+            if any(not is_column_name(source) for source, _ in pairs):
+                frame._check_rename_names(pairs)
+            return frame.rename(dict(pairs))
         case Slice(child, n, tail):
             frame = execute(child)
             return frame.tail(n) if tail else frame.head(n)

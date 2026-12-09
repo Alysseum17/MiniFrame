@@ -17,6 +17,7 @@ from ..expr import (
     _Unary,
     child_expressions,
     col,
+    is_column_name,
     output_name,
     without_aliases,
 )
@@ -125,10 +126,15 @@ def is_total_output(expr: Expr, schema: Schema) -> bool:
 
 
 def named_outputs(items: Iterable[str | Expr]) -> dict[str, Expr] | None:
-    """Map output names to expressions in order, or return None if names repeat."""
+    """Map output names to expressions, or return None for invalid or repeated names."""
     outputs: dict[str, Expr] = {}
     for item in items:
-        expr = col(item) if isinstance(item, str) else item
+        if isinstance(item, str):
+            if not is_column_name(item):
+                return None
+            expr = col(item)
+        else:
+            expr = item
         name = output_name(expr)
         if name in outputs:
             return None
@@ -171,11 +177,15 @@ class Schemas:
                 added = self._project(exprs, schema)
                 return None if added is None else schema | added
             case Drop(_, names):
+                if not all(map(is_column_name, names)):
+                    return None
                 dropped = set(names)
                 if len(dropped) != len(names) or not schema.keys() >= dropped:
                     return None
                 return {name: dtype for name, dtype in schema.items() if name not in dropped}
             case Rename(_, pairs):
+                if not all(is_column_name(old) and is_column_name(new) for old, new in pairs):
+                    return None
                 mapping = dict(pairs)
                 renamed = {mapping.get(name, name): dtype for name, dtype in schema.items()}
                 valid = schema.keys() >= mapping.keys() and len(renamed) == len(schema)

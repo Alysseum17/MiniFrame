@@ -95,15 +95,21 @@ def format_expr(expr: Expr) -> str:
 
 
 def _format_item(item: object) -> str:
-    if isinstance(item, Expr):
-        return format_expr(item)
-    if item is None or isinstance(item, (str, int)):
+    kind = type(item)
+    if item is None or kind is str or kind is int or kind is bool:
         return repr(item)
-    return f"<{type(item).__name__}>"
+    return f"<{kind.__name__}>"
 
 
 def _format_items(items: Iterable[object]) -> str:
     return f"[{', '.join(map(_format_item, items))}]"
+
+
+def _format_operands(items: Iterable[str | Expr]) -> str:
+    formatted = (
+        _format_item(item) if isinstance(item, str) else format_expr(item) for item in items
+    )
+    return f"[{', '.join(formatted)}]"
 
 
 def _format_options(**options: object) -> str:
@@ -129,16 +135,16 @@ def _format_node(plan: Plan) -> str:
             columns = ", ".join(f"{name!r}: {dtype.value}" for name, dtype in frame.schema.items())
             return f"SOURCE [{columns}] rows={frame.height}"
         case Select(_, exprs):
-            return f"SELECT {_format_items(exprs)}"
+            return f"SELECT {_format_operands(exprs)}"
         case WithColumns(_, exprs):
-            return f"WITH_COLUMNS {_format_items(exprs)}"
+            return f"WITH_COLUMNS {_format_operands(exprs)}"
         case Filter(_, predicate):
-            return f"FILTER {_format_items((predicate,))}"
+            return f"FILTER [{format_expr(predicate)}]"
         case Sort(_, by, descending, nulls_last):
             options = _format_options(descending=descending, nulls_last=nulls_last)
-            return f"SORT {_format_items(by)} {options}"
+            return f"SORT {_format_operands(by)} {options}"
         case GroupAggregate(_, keys, exprs):
-            return f"GROUP_BY {_format_items(keys)} AGG {_format_items(exprs)}"
+            return f"GROUP_BY {_format_operands(keys)} AGG {_format_operands(exprs)}"
         case Join():
             return _format_join(plan)
         case Drop(_, names):

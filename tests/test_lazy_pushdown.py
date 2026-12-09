@@ -1,8 +1,10 @@
 from collections.abc import Callable
+from functools import partial
 from math import nan
 from typing import Any
 
 import pytest
+from helpers import assert_fails
 from hypothesis import given
 from hypothesis import strategies as st
 from strategies import scalar_bits, values
@@ -62,6 +64,27 @@ def optimized(query: Frame) -> str:
 
 def tree(*lines: str) -> str:
     return "\n".join(lines)
+
+
+def test_invalid_drop_keeps_safe_prefix_optimized_and_sibling_unchanged() -> None:
+    prefix = DF.lazy().select("a", "b").filter(A.is_not_null()).filter(B > 0)
+    sibling = prefix.select("a")
+    original = sibling.explain(optimize=False)
+    deferred: Frame = prefix
+    invalid = deferred.drop([]).select("a")
+    description = optimized(invalid)
+    assert "DROP [<list>]" in description
+    assert description.count("FILTER [") == 1
+    assert "SELECT ['a', 'b']" in description
+    for optimize in (False, True):
+        assert_fails(
+            partial(invalid.collect, optimize=optimize),
+            SchemaError,
+            "column name must be a string",
+            DF,
+        )
+        assert sibling.collect(optimize=optimize).rows() == [(3,), (1,), (INT64_MAX,)]
+    assert sibling.explain(optimize=False) == original
 
 
 def assert_agreement(build: Pipeline, df: DataFrame = DF) -> None:

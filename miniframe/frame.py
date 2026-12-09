@@ -247,13 +247,17 @@ class DataFrame:
         kept = {name: column for name, column in self._columns.items() if name not in removed}
         return self._from_columns(kept, self.height)
 
+    def _check_rename_names(self, pairs: Iterable[tuple[str, str]]) -> None:
+        """Check rename arguments in execution order before using them as column names."""
+        for source, destination in pairs:
+            self._lookup(source)
+            check_name(destination)
+
     def rename(self, mapping: Mapping[str, str]) -> Self:
         """Rename existing columns, keeping their order. Duplicate results raise SchemaError."""
         if not isinstance(mapping, Mapping):
             raise TypeError("rename requires a mapping")
-        for source, destination in mapping.items():
-            self._lookup(source)
-            check_name(destination)
+        self._check_rename_names(mapping.items())
         columns = {mapping.get(name, name): column for name, column in self._columns.items()}
         if len(columns) != self.width:
             raise SchemaError("renaming produces duplicate column names")
