@@ -332,38 +332,115 @@ def filters(query: Frame) -> int:
 
 A, B = col("a"), col("b")
 SAFE_PAIRS: list[Any] = [
-    pytest.param(A > 0, A < 6, [0, 6], id="numeric"),
-    pytest.param(A >= 0.5, col("f") > A, [6], id="mixed-numeric-columns"),
-    pytest.param(A != 5, col("f") <= 3, [3, 5, 6], id="numeric-null"),
-    pytest.param(B, col("c"), [0], id="boolean-columns"),
-    pytest.param(col("c"), B, [0], id="boolean-columns-reversed"),
-    pytest.param(~B, col("c").is_null(), [6], id="not-and-null-check"),
-    pytest.param(A.is_not_null(), col("s").is_not_null(), [0, 2, 4, 5, 6], id="null-checks"),
-    pytest.param(col("s") == "x", col("t") <= "x", [0, 6], id="text"),
-    pytest.param(col("s") == col("t"), col("t") != "z", [0], id="string-categorical"),
-    pytest.param(B >= False, col("c") == True, [0, 1], id="boolean-comparison"),  # noqa: E712
-    pytest.param((B | col("c")).alias("x"), ~(A < 0), [0, 3, 4], id="compound"),
-    pytest.param(lit(True), B, [0, 3, 4], id="literal-true"),
-    pytest.param(B, lit(False), [], id="literal-false"),
-    pytest.param(UNTYPED.cast(Boolean), B, [], id="typed-null"),
-    pytest.param(A > UNTYPED.cast(Int64), B, [], id="typed-null-comparison"),
-    pytest.param(A.is_null(), A.is_not_null(), [], id="no-rows"),
-    pytest.param(A.is_null() | A.is_not_null(), lit(True), list(range(7)), id="all-rows"),
+    pytest.param(A > 0, A < 6, "((col('a') > lit(0)) & (col('a') < lit(6)))", [0, 6], id="numeric"),
     pytest.param(
-        A > (lit(1) + lit(1)), B & (lit("1").cast(Int64) == 1), [0, 3], id="after-folding"
+        A >= 0.5,
+        col("f") > A,
+        "((col('a') >= lit(0.5)) & (col('f') > col('a')))",
+        [6],
+        id="mixed-numeric-columns",
+    ),
+    pytest.param(
+        A != 5,
+        col("f") <= 3,
+        "((col('a') != lit(5)) & (col('f') <= lit(3)))",
+        [3, 5, 6],
+        id="numeric-null",
+    ),
+    pytest.param(B, col("c"), "(col('b') & col('c'))", [0], id="boolean-columns"),
+    pytest.param(col("c"), B, "(col('c') & col('b'))", [0], id="boolean-columns-reversed"),
+    pytest.param(
+        ~B,
+        col("c").is_null(),
+        "((~col('b')) & col('c').is_null())",
+        [6],
+        id="not-and-null-check",
+    ),
+    pytest.param(
+        A.is_not_null(),
+        col("s").is_not_null(),
+        "(col('a').is_not_null() & col('s').is_not_null())",
+        [0, 2, 4, 5, 6],
+        id="null-checks",
+    ),
+    pytest.param(
+        col("s") == "x",
+        col("t") <= "x",
+        "((col('s') == lit('x')) & (col('t') <= lit('x')))",
+        [0, 6],
+        id="text",
+    ),
+    pytest.param(
+        col("s") == col("t"),
+        col("t") != "z",
+        "((col('s') == col('t')) & (col('t') != lit('z')))",
+        [0],
+        id="string-categorical",
+    ),
+    pytest.param(
+        B >= False,
+        col("c") == True,  # noqa: E712
+        "((col('b') >= lit(False)) & (col('c') == lit(True)))",
+        [0, 1],
+        id="boolean-comparison",
+    ),
+    pytest.param(
+        (B | col("c")).alias("x"),
+        ~(A < 0),
+        "((col('b') | col('c')).alias('x') & (~(col('a') < lit(0))))",
+        [0, 3, 4],
+        id="compound",
+    ),
+    pytest.param(lit(True), B, "(lit(True) & col('b'))", [0, 3, 4], id="literal-true"),
+    pytest.param(B, lit(False), "(col('b') & lit(False))", [], id="literal-false"),
+    pytest.param(
+        UNTYPED.cast(Boolean),
+        B,
+        "(lit(None).cast(Boolean) & col('b'))",
+        [],
+        id="typed-null",
+    ),
+    pytest.param(
+        A > UNTYPED.cast(Int64),
+        B,
+        "((col('a') > lit(None).cast(Int64)) & col('b'))",
+        [],
+        id="typed-null-comparison",
+    ),
+    pytest.param(
+        A.is_null(),
+        A.is_not_null(),
+        "(col('a').is_null() & col('a').is_not_null())",
+        [],
+        id="no-rows",
+    ),
+    pytest.param(
+        A.is_null() | A.is_not_null(),
+        lit(True),
+        "((col('a').is_null() | col('a').is_not_null()) & lit(True))",
+        list(range(7)),
+        id="all-rows",
+    ),
+    pytest.param(
+        A > (lit(1) + lit(1)),
+        B & (lit("1").cast(Int64) == 1),
+        "((col('a') > lit(2)) & (col('b') & lit(True)))",
+        [0, 3],
+        id="after-folding",
     ),
 ]
 
 
-@pytest.mark.parametrize(("first", "second", "rows"), SAFE_PAIRS)
-def test_safe_filters_are_combined(first: Expr, second: Expr, rows: list[int]) -> None:
+@pytest.mark.parametrize(("first", "second", "predicate", "rows"), SAFE_PAIRS)
+def test_safe_filters_are_combined(
+    first: Expr, second: Expr, predicate: str, rows: list[int]
+) -> None:
     query = DF.lazy().filter(first).filter(second)
     merged = optimize_plan(query._plan)
     assert isinstance(merged, plan.Filter)
     assert isinstance(merged.child, plan.Source)
     assert merged.child.frame is DF
-    predicate = fold_constants(first) & fold_constants(second)
-    assert format_expr(merged.predicate) == format_expr(predicate)
+    assert format_expr(merged.predicate) == predicate
     expected = [DF.rows()[i] for i in rows]
     result = query.collect()
     assert result.schema == SCHEMA
