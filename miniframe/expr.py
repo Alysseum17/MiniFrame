@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from typing import Literal, cast
+from typing import Literal
 
 from .dtype import CellValue, DType, Int64, scalar_dtype
 from .errors import ComputeError, SchemaError, ShapeError
@@ -391,7 +391,9 @@ def with_children(expr: Expr, children: tuple[Expr, ...]) -> Expr:
             return Binary(op, *children)
         case Over():
             operand, *keys = children
-            return Over(cast(Aggregate | Window, operand), tuple(keys))
+            if not isinstance(operand, Aggregate | Cumulative | Rolling | Rank | Shift):
+                raise ShapeError("over requires a root aggregation or window operation")
+            return Over(operand, tuple(keys))
         case (
             Unary()
             | Fill()

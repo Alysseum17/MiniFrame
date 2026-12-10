@@ -828,3 +828,9 @@ def test_rank_accepts_exactly_the_documented_methods() -> None:
         else:
             accepted.add(method)
     assert accepted == documented
+
+
+@pytest.mark.parametrize("op", ["count", "len", "n_unique", "std", "var", "first", "last"])
+def test_rolling_rejects_operations_without_a_window_state(op: str) -> None:
+    with pytest.raises(ValueError, match=f"^unsupported rolling operation: '{op}'$"):
+        window.rolling(Column([1, 2], Int64), op, 1, None)  # type: ignore[arg-type]

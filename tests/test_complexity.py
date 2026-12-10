@@ -104,7 +104,7 @@ def test_group_sum_update_growth(monkeypatch: pytest.MonkeyPatch) -> None:
     original = aggregate._IntegerTotal.update
     updates = 0
 
-    def counted(state: aggregate._IntegerTotal, value: CellValue) -> None:
+    def counted(state: aggregate._IntegerTotal[int], value: int | None) -> None:
         nonlocal updates
         updates += 1
         original(state, value)
@@ -200,18 +200,18 @@ def test_rolling_total_update_growth(
     int_update, int_remove = aggregate._IntegerTotal.update, aggregate._IntegerTotal.remove
     float_update = aggregate._FloatTotal.update
 
-    def counted_int_update(state: aggregate._IntegerTotal, value: CellValue) -> None:
+    def counted_int_update(state: aggregate._IntegerTotal[int], value: int | None) -> None:
         nonlocal additions
         additions += value is not None
         int_update(state, value)
 
-    def counted_int_remove(state: aggregate._IntegerTotal, value: CellValue) -> None:
+    def counted_int_remove(state: aggregate._IntegerTotal[int], value: int | None) -> None:
         nonlocal removals
         removals += value is not None
         int_remove(state, value)
 
     def counted_float_update(
-        state: aggregate._FloatTotal, value: CellValue, direction: int = 1
+        state: aggregate._FloatTotal[float], value: float | None, direction: int = 1
     ) -> None:
         nonlocal additions, removals
         if value is not None:

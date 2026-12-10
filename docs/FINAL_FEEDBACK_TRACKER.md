@@ -101,9 +101,9 @@ The twelve numbered §6 cases below each require a documented choice and tests a
 | EF-066 | §§11–12, `assert_fails` and snapshots | Test quality | Medium | P07 | DONE | Preserve exact exception class and text plus logical and physical input snapshots for negative tests. Reuse helpers where appropriate and retain precise equivalent assertions. | `assert_fails` is unchanged (exact class, message, before/after snapshots). Snapshots now read through `physical_column`, and a new test shows a null-placeholder change alters only the physical part. Fault F6 empties the physical part and is detected. No `pytest.raises` was weakened. New negative tests bind and compare exact messages, and the `zip()` messages are matched exactly on locked Python 3.14. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
 | EF-067 | §13 survivor group, parallel lists | Architecture | Medium | P07 | DONE | Review the 15 strict-zip sites associated with 45 survivors. Use records where they reduce coordination, retain strict length checks where the invariant still matters, and document the disposition with tests of preserved ordering and shape. | All 15 production strict-zip sites reviewed. All are retained, with no production change. Five are equal by local construction, three follow an explicit public check, six pair independent sources, and `sort.py` already builds `_SortKey` records. Join keys stay parallel because each side is indexed and probed separately. New tests show that `strict=True` at `Partition.scatter` and `with_children` prevents silently wrong results, so those mutants are not equivalent. Fault F5 detected. Other sites are not claimed equivalent. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
 | EF-068 | §§4, 6, 13, defensive guards | Architecture | Medium | P07 | DONE | Review reported unreachable scatter/eval/optimizer guards and match defaults. Keep deliberate safety checks or prove the replacement invariant and internal failure behavior. Separate coverage evidence from reachability claims. | Guards classified (table in evidence). All are retained, and none was replaced by `assert`. New component tests: `Partition.scatter` length, dtype and no-group guards, and a faulty-kernel end-to-end test of the grouped-window guard. That test passes while either of the two redundant guards remains. Optimizer `schema is None or outputs is None` fallbacks are conservative, type-narrowing and not exercised (coverage evidence). The `case _:` defaults are exhaustive-dispatch failures, tested through unknown nodes where reachable. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
-| EF-069 | §§7, 13, accumulator operand casts | Typing | Medium | P08 | DECISION REQUIRED | Design typed accumulator states and factories or record why a proposed refactor is unsafe. Narrow actual operands and preserve numerical, sliding, null and cost invariants with independent contract tests. | Six aggregate value/helper casts reported. `_Accumulator`, `_IntegerTotal`, `_FloatTotal`, `_Welford`, `Extreme`. See EF-011, EF-026, EF-033. | Baseline `2364f59` |
-| EF-070 | §§7, 13, reduction return casts | Typing | Medium | P08 | DECISION REQUIRED | Give wrappers accurate typed return paths while retaining one reduction registry. Justify remaining dynamic dispatch. Verify mypy and actual result dtypes and empty/null outcomes. | Seven aggregate wrapper casts reported. `_reduce_column`, `aggregate_*`, `Series`, `test_reduction_contract.py`. See EF-069. | Baseline `2364f59` |
-| EF-071 | §§2–3, 7, 13, remaining `typing.cast` sites | Typing | Medium | P08 | DECISION REQUIRED | Inspect all sites by use, verify preconditions of retained casts, and record any change with before/after counts and runtime/static checks. Preserve the checked storage accessors. | Instructor and P00 AST counts agree at 28 total and 13 in aggregate (26 total at midterm). `kernels/aggregate.py`, other value-cast users, `column.py`. See EF-012, EF-069–EF-070, EF-078. | Baseline `2364f59` |
+| EF-069 | §§7, 13, accumulator operand casts | Typing | Medium | P08 | DONE | Design typed accumulator states and factories or record why a proposed refactor is unsafe. Narrow actual operands and preserve numerical, sliding, null and cost invariants with independent contract tests. | Decision: generic `Accumulator[T, R]`/`RemovableAccumulator[T, R]` (T contravariant, R covariant). States typed by their real input: `_IntegerTotal` `int`, `_FloatTotal` `float`, `_Welford` `int \| float`, generic states `CellValue`. Each state is paired in `bind` with a typed reader built from the checked `int64_storage()`/`float64_storage()`, so a narrow state never sits behind a broad input type. All 6 operand/helper casts removed. The Int64 whole-column path sums checked storage directly. `Extreme` keeps one ordering and narrows both operands instead of becoming generic, which is documented. Exact arithmetic, Welford, nonfinite recovery and first ties unchanged. Lifecycle, sliding-state, registry and checked-storage tests added. P04 counters print identical counts to P07. 8 manual faults detected, 1 proved equivalent. Runtime unchanged or faster in 17 workloads. Static probes: 12 rejections. See P08 verification. | Pending human-reviewed commit |
+| EF-070 | §§7, 13, reduction return casts | Typing | Medium | P08 | DONE | Give wrappers accurate typed return paths while retaining one reduction registry. Justify remaining dynamic dispatch. Verify mypy and actual result dtypes and empty/null outcomes. | Decision: `ReductionSpec[R]` is covariant, and the eleven typed constants (`_SUM: ReductionSpec[int \| float]`, `_MEAN`/`_VAR`/`_STD: ReductionSpec[float \| None]`, `_COUNT`/`_LEN`/`_N_UNIQUE: ReductionSpec[int]`, extrema and endpoints `ReductionSpec[CellValue]`) are the registry entries; `_REDUCTION_SPECS` is built from them keyed by name. Result types come from per-op result functions, not `is_mean` flags. All 7 wrapper casts removed, with no overloads and no second table. Series signatures unchanged. mypy reveals exact wrapper types, and assigning `float \| None` or `CellValue` results to narrower types is rejected. Runtime exactness (`type(actual) is type(expected)`, empty and all-null) remains covered by `test_pp3_reduction_contract` across Series, select, group_by and over. F7 (wrong typed dispatch) detected. See P08 verification. | Pending human-reviewed commit |
+| EF-071 | §§2–3, 7, 13, remaining `typing.cast` sites | Typing | Medium | P08 | DONE | Inspect all sites by use, verify preconditions of retained casts, and record any change with before/after counts and runtime/static checks. Preserve the checked storage accessors. | AST count 28 → 13: aggregate 13 → 0, `ops/window.py` 1 → 0 (typed `window` capability), `expr.py` 1 → 0 (now a runtime `isinstance` check in `with_children` raising the public `ShapeError`, with a new test). The 13 retained casts (`column.py` 5, `eval.py` 2, `arithmetic.py` 2, `kernels/cast.py` 2, `join.py` 2) each have a recorded precondition, the place it is established and the reason to retain. Checked storage accessors unchanged and now the only numeric source for reductions. See P08 verification. | Pending human-reviewed commit |
 
 ## CI, mutation and release evidence
 
@@ -944,6 +944,186 @@ LOC (cloc 2.10, Appendix A):
 | Tests (`cloc tests`, including benchmarks) | 19,442 | 19,649 |
 
 The −5 core lines come from two call sites that now fit on one line and from moving `check_rename_names` out of the class.
+
+## P08 verification
+
+Starting state: branch `dev`, HEAD `f692f3a` (`refactor: clarify module boundaries and test contracts`), clean working tree. P00–P07 are inherited evidence: the P07 checkpoint had 4,460 passing dev and CI-coverage tests, 99.44% branch-aware coverage and 17 passing H6/H7 cases. Everything below was produced in P08. No mutmut or other automated mutation-testing command was run, and no mutation configuration, cache or database was touched. Removing casts is not presented as a mutation-score change.
+
+### Baseline architecture
+
+`_Accumulator` was a non-generic protocol accepting any `CellValue`. `RemovableAccumulator` added `remove` and `count`. `ReductionSpec.accumulator(dtype)` returned an `_Accumulator`, so `_IntegerTotal`, `_FloatTotal`, `_Welford` and `Extreme` had to cast the broad cell back to the number they really need. Every context fed cells through `Column.get`, which reruns the checked storage accessor and an `isinstance` chain per cell, except `_column_values` for dense numeric columns. `ReductionSpec.reduce` special-cased `_IntegerTotal` by `isinstance` and cast the numeric iterator. The seven typed wrappers cast the `CellValue` returned by the registry. `rolling` dispatched on `isinstance(state, Extreme)` and cast every other state to `RemovableAccumulator`.
+
+### Baseline cast inventory (AST count of `typing.cast` calls only)
+
+| Site | From | To | Precondition | Enforced? | Disposition |
+| --- | --- | --- | --- | --- | --- |
+| `_IntegerTotal.update`, `.remove` | `CellValue` | `int` | Int64 column | Assumed, from the dtype that selected the state | Removed: typed `int \| None` input fed by an Int64 reader |
+| `_FloatTotal.update` | `CellValue` | `float` | Float64 column | Assumed | Removed: typed `float \| None` input fed by a Float64 reader |
+| `_Welford.extend` | `Iterable[CellValue]` | `Iterable[int \| float \| None]` | Numeric column | Assumed | Removed: typed `int \| float \| None` input fed by a numeric reader |
+| `Extreme.dominates` | `int \| float \| str` | `float` | Homogeneous column | Assumed | Removed: both operands narrowed by `isinstance` |
+| `ReductionSpec.reduce` | `Iterator[int \| float]` | `Iterator[int]` | State is `_IntegerTotal` | Indirect | Removed: `_IntegerFeed.extend_column` reads `int64_storage()` |
+| Seven `aggregate_*` wrappers | `CellValue` | Exact result | Registry entry for that op | Assumed | Removed: typed `ReductionSpec[R]` constants |
+| `window.rolling` | `_Accumulator` | `RemovableAccumulator` | Op is sum or mean | Assumed | Removed: typed `window` capability |
+| `expr.py:394` `with_children` | `Expr` | `Aggregate \| Window` | Optimizer rewrites keep node class | Convention only | Replaced by a runtime `isinstance` check raising the public `ShapeError` |
+| 13 others | | | | | Retained, see below |
+
+Before: 28 total: 13 in `kernels/aggregate.py` (6 operand/helper, 7 wrapper), 1 in `ops/window.py`, 1 in `expr.py` and 13 elsewhere. After: 13 total: 0 in aggregate, 0 in window, 0 in `expr.py` (replaced by a runtime check), and the 13 elsewhere retained (`column.py` 5, `eval.py` 2, `kernels/arithmetic.py` 2, `kernels/cast.py` 2, `ops/join.py` 2). Removed: 15.
+
+### Considered designs
+
+1. Keep `_Accumulator` over `CellValue` and narrow with `isinstance` inside each state. This adds a runtime check per cell to hot loops and only relocates the assumption. Rejected.
+2. Store narrow generic states behind `Accumulator[CellValue, R]`. mypy rejects it because the input parameter is contravariant (negative probe), and it would be unsound. Rejected.
+3. Dispatch rolling with `isinstance(feed, SlidingFeed)` from the protocol type. A mypy probe showed the narrowing yields `SlidingFeed[Any, Any]` and `finish() -> Any`, which would swap a visible cast for a hidden `Any`. Rejected.
+4. Overloads of `reduction_spec` by `Literal` op returning typed specs from the dict. The implementation would return an unchecked dict entry, a fake overload. Rejected.
+5. Selected: generic states typed by their real input, paired with a typed reader of the same column inside `bind`. Consumers see only `Reduction[R]`, which takes row positions, so the cell type never crosses the boundary. Typed spec constants are the registry entries.
+
+### Selected design
+
+- `Accumulator[T, R]` and `RemovableAccumulator[T, R]` are protocols with PEP 695 inferred variance: `T` contravariant, `R` covariant. `_Fold[T]` gives `extend` as one `update` per cell through a self-typed protocol.
+- States: `_IntegerTotal[R]` (`int`), `_FloatTotal[R]` (`float`), `_Welford` (`int | float`), `_Count`, `_Distinct`, `_Endpoint`, `Extreme` (`CellValue`). Sum and mean share each total state and differ only in the result function, so the exact numerical algorithms exist once. `is_mean` flags were replaced by `_integer_sum`, `_integer_mean`, `_float_sum` and `_float_mean`, which fix the result type.
+- `_Cells[T]` reads cells by row or in order. `_stored_cells` builds it from the checked `int64_storage()` or `float64_storage()` and the validity bitmap; dense storage is read directly. Other dtypes use `Column.get`.
+- `_Feed[T, R]` pairs one state with cells of its own `T`. `_SlidingFeed` adds `discard(row)` and `count`. `_IntegerFeed` overrides `extend_column` to sum valid storage directly (`itertools.compress` with the validity bits) and takes the count from metadata.
+- `ReductionSpec[R]` (covariant) has `name`, `accepted`, `result`, `bind`, `window` and `column_fast_path`. `bind(column)` prepares the reader once and returns a factory of independent states. The registry stores factories only, never state.
+- `_REDUCTION_SPECS: dict[AggregateOp, ReductionSpec[CellValue]]` is built from the eleven typed constants, so each spec exists once, keyed by its own name. The wrappers call `_reduce_column(column, _SUM)` and so on. No second accepted-dtype, output-dtype or empty-result table exists.
+- `rolling` reads `spec.window`. Totals return `SlidingReduction[R]`, extrema return a fresh `Extreme`, and an op without a window raises `ValueError("unsupported rolling operation: ...")`. That error is unreachable through the public API and tested directly.
+- `Extreme.dominates` takes the float ordering only when both operands are floats. In a homogeneous column this is the old behaviour. It does not compare across types or treat bool as Int64, and it keeps strict dominance.
+
+### Retained casts (13) and precondition proofs
+
+| Site | Narrowing | Proof and where the invariant is established | Decision |
+| --- | --- | --- | --- |
+| `column.py:180` | `object` → `CellValue` | `checked_values` raises unless `dtype.accepts(value)`, which is true only for None or the exact built-in type of the dtype | Retain. A `TypeGuard` on public `DType.accepts` would remove only this one and change a public signature |
+| `column.py:185, 187` | → `Iterable[str \| None]` | Same validation, in the String/Categorical branch | Retain. Removing needs per-dtype validators duplicating `accepts` |
+| `column.py:191` | → `Iterable[int \| None]` | Same validation, Int64 branch, range-checked | Retain |
+| `column.py:194` | → `Iterable[float \| None]` | Same validation, Float64 branch | Retain |
+| `eval.py:247` | `Value` → `Scalar` | `reductions: Mapping[str, Aggregate]`; `evaluate_expr` sends an `Aggregate` root to `_reduce`, typed `-> Scalar` | Retain. A runtime check would be unreachable |
+| `eval.py:254` | `DType \| None` → `DType` | `Scalar` lacks a dtype only for a bare null; `_reduce` always sets `spec.output_dtype(...)` | Retain |
+| `arithmetic.py:58` | operand → `int \| float` | `_numeric_dtype` ran on both operands first and raises for bool, str and non-numeric columns; None returned earlier | Retain. Removing needs an arithmetic refactor outside P08 |
+| `arithmetic.py:88` | result → `int` | `result_dtype` is Int64 only for two Int64 operands and a non-dividing operation, so every result is `int` or the placeholder `0`; `checked_int64` then bounds it | Retain |
+| `kernels/cast.py:83, 85` | cell → `str \| float`, `str \| int` | `can_cast` and the preceding same-dtype, Boolean and text branches leave only String/Float64 → Int64 and String/Int64 → Float64 | Retain |
+| `ops/join.py:202` | `list[int \| None]` → `list[int]` | Checked by `None not in indices` immediately before | Retain. Filtering would allocate a second list |
+| `ops/join.py:219` | `int \| None` → `int` | Each outer-join pair has at least one side; here `i is None` | Retain. Removing needs a tagged `_Pair` refactor of join |
+
+The checked storage accessors are unchanged and are now the only source of numeric cells for reductions.
+
+### Static typing evidence
+
+`uv run --locked mypy miniframe tests` passes with unchanged configuration, no new `Any` annotations and no production ignores. The new tests add one `type: ignore[arg-type]`, for a deliberately invalid op passed to `window.rolling`.
+
+Positive probe (`mypy probe_pos.py`, exit 0) against the production module reveals: `_IntegerTotal(result=_integer_sum).finish()` → `int`; `_integer_mean` → `float | None`; `_FloatTotal(result=_float_sum)` → `float`; `_Welford.finish()` → `float | None`; `_SUM` → `ReductionSpec[int | float]`; `_MEAN`, `_VAR` → `ReductionSpec[float | None]`; `_COUNT` → `ReductionSpec[int]`; `_MIN` → `ReductionSpec[CellValue]`; `aggregate_sum` → `int | float`; `aggregate_std` → `float | None`; `aggregate_n_unique` → `int`; `aggregate_first` → `CellValue`; `_SUM.window(...)` → `SlidingReduction[int | float] | Extreme`. It also accepts the specs in a `dict[AggregateOp, ReductionSpec[CellValue]]` and `_IntegerTotal[int]` as `RemovableAccumulator[int, int]`.
+
+Negative probe (`mypy probe_neg.py`, exit 1, 12 errors, every line rejected):
+- `str` passed to `_IntegerTotal.update`, `_FloatTotal.update`, `_Welford.extend` and `_Welford.update`
+- `_IntegerTotal[int]` assigned to `Accumulator[CellValue, int]`
+- `_Welford` assigned to `Accumulator[CellValue, float | None]`
+- `aggregate_mean(...)` assigned to `float`
+- `aggregate_sum(...)` assigned to `int`
+- `aggregate_max(...)` assigned to `int | float`
+- `_MEAN` assigned to `ReductionSpec[int]`
+- an `_IntegerTotal` paired with `Column.get` cells (`Cannot infer value of type parameter "T"`)
+- `Extreme` assigned to `SlidingReduction[CellValue]`
+
+As expected under Python typing rules, mypy still accepts `bool` where `int` is expected and `int` where `float` is expected. Exactness is therefore enforced at runtime by the typecode-checked storage readers and verified by `assert_value`'s `type(actual) is type(expected)` against the independent model.
+
+mypy also flagged the P04 counter wrappers, which passed `CellValue` into the now-typed states. Their annotations were corrected; the patched targets are unchanged.
+
+### Runtime boundary evidence
+
+- New `test_reductions_read_numbers_only_through_checked_storage` (22 cases). A Float64 column holding an `int` array, and the reverse, raise `InvariantViolation("incorrect array typecode")` from Series sum, mean, var and max, grouped sum, mean, std and min, rolling sum and max, and cumulative sum. The P07 baseline also raised in each context, through the per-cell `Column.storage` check. P08 moves the numeric check to bind time, before the first value. This is not claimed as a new runtime guarantee; the test pins it.
+- New `test_rolling_rejects_operations_without_a_window_state` (7 ops).
+- New `test_with_children_keeps_the_over_operand_an_aggregation_or_window` (literal, column, row-local and aliased operands rejected with the exact public `ShapeError`; cumulative, rolling, rank and shift accepted).
+- Public diagnostics are unchanged: the `{op} requires a numeric operand, got {dtype}` `SchemaError`, `TypeError("expected a Column")`, Int64 overflow, and the error order of `rolling` and `cumulative`.
+
+### State lifecycle and registry tests
+
+- `test_accumulator_can_finish_repeatedly` now covers 11 ops × Int64 and Float64 (22 cases, previously 11 Int64). It uses `bind(column)` with repeated finish, continued updates and an untouched sibling state from the same factory.
+- New `test_window_state_counts_added_rows_and_forgets_discarded_ones` (sum and mean × 2 dtypes): sliding `count`, discard of every row to empty, and re-adding.
+- New `test_every_operation_has_one_registry_entry_with_its_own_name` (11 ops): names match keys, the window capability exists exactly for sum, mean, min and max, and each `Extreme` window is fresh with the right direction.
+
+### Complexity
+
+All P04 counters pass with unchanged targets and thresholds. The P07 versions of `test_complexity.py -k growth` run against the P07 code printed the same 48 measurement lines as the P08 versions run against P08 code (`diff` identical). This includes `group sum ... updates=1000/2000`, rolling sum and mean `additions=349/698 removals=261/523` for both dtypes, the rolling extrema comparison counts and the unique/distinct-key counts. Grouped states are still fed row by row through `_Fold.extend`, so the per-row update counter observes real work. Whole-column Int64 reduction uses the bulk sum, which that grouped counter does not measure, by design.
+
+### Focused runtime comparison
+
+Baseline: `git archive HEAD` copy of `f692f3a` `miniframe/`. Final: P08 working tree. Both ran with the same `.venv` Python 3.14.10 (GCC 16.2.1) on an Intel i5-13500H with 16 threads, Linux 7.3.7-cachyos, idle (load 0.4–0.9), sequentially, with nothing else running. Inputs were prepared outside the timed calls. Each workload ran 7 times with `timeit.repeat(number=1)`. The statistic is the median. Every workload's output SHA-256 prefix is identical between baseline and P08.
+
+| Workload | P07 median ms (min–max) | P08 median ms (min–max) | Change |
+| --- | --- | --- | --- |
+| Series sum Int64 dense 1M | 39.1 (35.0–44.8) | 17.6 (16.1–21.4) | −55.0% |
+| Series sum Int64 nullable 1M | 359.9 (353.1–367.5) | 328.2 (312.9–381.8) | −8.8% |
+| Series mean Int64 nullable 1M | 363.9 (351.1–368.6) | 329.5 (322.0–355.5) | −9.5% |
+| Series sum Float64 dense 200k | 126.4 (122.4–127.1) | 110.9 (107.2–117.3) | −12.3% |
+| Series mean Float64 nullable 200k | 329.7 (327.0–341.8) | 190.9 (188.8–195.7) | −42.1% |
+| Series var Float64 50k | 118.5 (114.3–121.4) | 113.4 (112.8–125.4) | −4.3% |
+| Series max Float64 dense 200k | 61.1 (59.0–67.3) | 60.4 (56.5–63.6) | −1.1% |
+| Series n_unique Float64 200k | 60.3 (56.2–64.8) | 57.2 (54.6–58.9) | −5.1% |
+| select sum Int64 nullable 1M | 2045.6 (2027.9–2060.2) | 1971.2 (1945.8–1983.4) | −3.6% |
+| group sum Int64 200k, 1000 groups | 605.0 (591.9–607.2) | 390.9 (384.5–397.2) | −35.4% |
+| group sum Int64 nullable 200k, 100k groups | 1250.3 (1239.3–1284.3) | 1154.6 (1125.9–1173.4) | −7.7% |
+| group mean+max Int64 200k, 100k groups | 1747.3 (1724.6–1757.2) | 1554.2 (1542.0–1617.1) | −11.1% |
+| group var Float64 50k, 100 groups | 272.6 (268.3–276.7) | 212.6 (204.9–225.3) | −22.0% |
+| rolling sum Float64 nullable 100k, w50, min 25 | 619.0 (602.4–631.9) | 479.3 (474.8–569.9) | −22.6% |
+| rolling mean Int64 nullable 100k, w50, min 25 | 452.1 (442.3–459.0) | 345.2 (336.3–352.5) | −23.6% |
+| rolling max Float64 nullable 100k, w50, min 25 | 741.2 (712.9–747.9) | 728.5 (717.0–737.7) | −1.7% |
+| cum sum Int64 nullable 100k | 339.7 (329.3–345.3) | 307.9 (302.7–315.9) | −9.4% |
+
+Interpretation: no workload is slower. Gains come from reading checked typed storage once per bind instead of re-running the storage accessor and `isinstance` chain on every `Column.get`, and from summing dense Int64 storage directly. Changes within about ±5% (max, n_unique, var, select) are within run-to-run spread. A first baseline run was discarded because its rolling workloads used the default `min_periods` and produced all-null output for every implementation, which made the comparison vacuous. Limitations: one machine and one session, no CPU pinning. These are not suite thresholds.
+
+### Manual fault checks
+
+Each fault was a single edit to `miniframe/kernels/aggregate.py` in a fresh scratch copy of the working tree. The clean selection passed first (exit 0). The faulted run used ordinary `python -m pytest -q -x` with the dev profile, and the copy was deleted afterwards.
+
+| Fault | Edit | Selection | Fault result | Observed reason |
+| --- | --- | --- | --- | --- |
+| F1 | `_IntegerFeed` absorbs `len(column)` instead of the valid count | contract + Series `-k mean` | exit 1, `test_pp3_reduction_contract[Int64-mean]` | mean of `[None]` returned `0.0` (float) instead of None |
+| F2 | `_valid_int64` returns raw storage for nullable columns | contract, aggregate, Series, column `-k sum` | exit 0, 54 passed | Equivalent under the enforced invariant that null positions hold 0 (`check_invariants`: "nonzero value at a null position"; every constructor writes 0; MF1 verifies). The count comes from metadata. The filter is kept so correctness does not depend on placeholders |
+| F2b | nullable typed reader ignores validity (`return values[row]`) | contract + groupby `-k "pp3 or group"` | exit 1, `test_pp3_reduction_contract[Int64-sum]` | `type(0) is NoneType` fails: a placeholder read as a value |
+| F3 | `_SlidingFeed.discard` updates instead of removes | window + contract `-k rolling` | exit 1, `test_rolling_total_recovers_after_nonfinite_value_departs[nan-sum]` | `nan == 6.0`: a NaN never leaves the window |
+| F4 | `_float_mean` returns `ratio(1) / count` | contract + aggregate `-k mean` | exit 1, `test_pp3_reduction_contract[Float64-mean]` | `6755307301435425.0 == 6755307301435426.0`: double rounding against the exact model |
+| F5 | float ordering requires `isinstance(previous, int)` | contract, aggregate, window `-k "min or max"` | exit 1, `test_pp3_reduction_contract[Float64-min]` | `nan == inf`: NaN no longer ordered above numbers |
+| F6 | `_logical` reuses one state for every factory call | groupby + grouped context | exit 1, `test_all_reductions_and_schema` | group `b` reported counts, distinct values and extrema accumulated from group `c` |
+| F7 | Int64 totals use `_FloatTotal` (typed dispatch wrong) | contract `-k sum` | exit 1, `test_h2_integer_sum_does_not_depend_on_row_order[012]` | `SchemaError: Int64 cannot store float`: the sum result had the wrong exact type |
+| F8 | `_IntegerTotal.update` checks the intermediate total | contract `-k sum` | exit 1, `test_h2_integer_sum_does_not_depend_on_row_order[012]` | `ComputeError: Int64 overflow` on a valid final total |
+
+Eight faults were detected. F2 is a proved equivalent, recorded together with its detectable reader-level variant F2b. These IDs are local to P08 and unrelated to the instructor sabotage IDs.
+
+### Commands and results
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Clean controls before changes | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q -p no:cacheprovider` on 9 reduction, window, partition and complexity modules | 952 passed, 35.8 s |
+| Affected modules, dev | 17 modules (aggregate, reduction contract, Series, eval, groupby, grouped context, window, partitioned window, partition, expression fuzz and properties, operator contract, contextual oracles, lazy optimizer, pushdown and frame, complexity) | 2,812 passed, 87.6 s |
+| Affected randomized modules, CI profile | `env HYPOTHESIS_PROFILE=ci uv run --locked pytest -q -p no:cacheprovider` on 14 of those modules | 2,295 passed, 0 failed, 438.2 s, pytest exit 0. A first attempt never started because `/usr/bin/time` is absent (exit 127) and is not counted |
+| H6/H7 verbatim | P07 scratch harness `test_h6.py`, `test_h7.py` | 17 passed |
+| H2 | `pytest tests -k "h2 or H2"` | 6 passed |
+| Complexity counters | `tests/test_complexity.py -k growth -s`, P07 against P08 | 48 identical measurement lines |
+| Ruff | `uv run --locked ruff check .`; `ruff format --check .` | pass; 91 files formatted |
+| mypy | `uv run --locked mypy miniframe tests` | no issues in 83 files |
+| Full dev suite | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q` | 4,519 passed, 120.5 s (P07: 4,460) |
+| Whitespace | `git diff --check` | pass |
+
+No full CI-profile coverage campaign was run in P08 (P07 holds the latest one; P09 owns the next). No benchmark suite, sabotage replay or P04 timing campaign was run. Test delta: +59 new checks (+11 Float64 lifecycle cases, +4 sliding state, +11 registry entries, +22 checked-storage boundary, +7 rolling guard, +4 `Over` operand guard), none from splitting existing tests.
+
+### LOC (cloc 2.10, Appendix A classification)
+
+| Measure | HEAD `f692f3a` | P08 working tree |
+| --- | ---: | ---: |
+| Original classified paths, sort-merge excluded | 3,486 | 3,583 |
+| Sort-merge exclusion | 49 | 49 |
+| `expr_schema.py` | 141 | 141 |
+| Expanded algorithmic core | 3,627 | 3,724 |
+| All production code | 4,209 | 4,306 |
+| Tests | 19,649 | 19,742 |
+
+`kernels/aggregate.py` grew from 265 to 360 code lines: typed cell readers, three bound-state classes, result functions and spec helpers. There is no duplicated numerical algorithm or registry.
+
+### Remaining risks
+
+- Extrema stay typed over `CellValue` with a validated comparison boundary instead of generic `Extreme[T]`. A generic version would need typed text and Boolean readers that duplicate `Column._get_at`.
+- The 13 retained casts depend on validation that runs immediately before them. Removing them needs per-dtype validators, an arithmetic operand refactor or a tagged join pair, deferred as unrelated refactors.
+- The bind-time numeric check does not detect storage replaced *during* a reduction. That is unsupported mutation of internal buffers (design §4.4).
+- The timings come from one machine and one session.
 
 ## Report coverage
 

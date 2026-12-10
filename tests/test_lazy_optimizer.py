@@ -848,3 +848,16 @@ def test_with_children_rebuilds_changed_operands_in_order() -> None:
     over = col("a").sum().over("b", "c")
     moved = with_children(over, (col("f").max(), left, right))
     assert format_expr(moved) == "col('f').max().over(col('a'), col('b'))"
+
+
+@pytest.mark.parametrize(
+    "operand",
+    [lit(1), col("a"), col("a") + 1, col("a").sum().alias("s")],
+    ids=["literal", "column", "row-local", "aliased"],
+)
+def test_with_children_keeps_the_over_operand_an_aggregation_or_window(operand: Expr) -> None:
+    over = col("a").sum().over("b")
+    with pytest.raises(ShapeError, match="^over requires a root aggregation or window operation$"):
+        with_children(over, (operand, col("b")))
+    for window in (col("a").cum_sum(), col("a").rolling_max(2), col("a").rank(), col("a").shift(1)):
+        assert format_expr(with_children(over, (window, col("b")))).endswith(".over(col('b'))")

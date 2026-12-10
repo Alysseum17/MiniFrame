@@ -2,11 +2,11 @@
 
 from collections import deque
 from collections.abc import Iterator
-from typing import Final, Literal, cast, get_args
+from typing import Final, Literal, get_args
 
 from ..column import Column
 from ..dtype import CellValue, DType, Float64, Int64
-from ..kernels.aggregate import Extreme, RemovableAccumulator, distinct_key, reduction_spec
+from ..kernels.aggregate import Extreme, SlidingReduction, distinct_key, reduction_spec
 from .join import gather
 from .sort import argsort
 
@@ -46,12 +46,12 @@ def validate_shift(n: int) -> None:
 
 
 def _rolling_total(
-    column: Column, window_size: int, min_periods: int, state: RemovableAccumulator
+    length: int, window_size: int, min_periods: int, state: SlidingReduction[CellValue]
 ) -> Iterator[CellValue]:
-    for i in range(len(column)):
+    for i in range(length):
         if i >= window_size:
-            state.remove(column.get(i - window_size))
-        state.update(column.get(i))
+            state.discard(i - window_size)
+        state.add(i)
         yield state.finish() if state.count >= min_periods else None
 
 
@@ -82,26 +82,28 @@ def _rolling_extreme(
 def rolling(column: Column, op: RollingOp, window_size: int, min_periods: int | None) -> Column:
     threshold = resolve_min_periods(window_size, min_periods)
     spec = reduction_spec(op, column.dtype)
-    state = spec.accumulator(column.dtype)
+    if spec.window is None:
+        raise ValueError(f"unsupported rolling operation: {op!r}")
+    state = spec.window(column)
     if isinstance(state, Extreme):
         values = _rolling_extreme(column, window_size, threshold, state)
     else:
-        values = _rolling_total(column, window_size, threshold, cast(RemovableAccumulator, state))
+        values = _rolling_total(len(column), window_size, threshold, state)
     return Column(values, spec.output_dtype(column.dtype))
 
 
 def cumulative(column: Column, op: CumulativeOp) -> Column:
     spec = reduction_spec(op, column.dtype)
-    state = spec.accumulator(column.dtype)
+    state = spec.bind(column)()
+    validity = column.validity
 
     def prefixes() -> Iterator[CellValue]:
         for i in range(len(column)):
-            value = column.get(i)
-            if value is None:
-                yield None
-            else:
-                state.update(value)
+            if validity.get(i):
+                state.add(i)
                 yield state.finish()
+            else:
+                yield None
 
     return Column(prefixes(), spec.output_dtype(column.dtype))
 
