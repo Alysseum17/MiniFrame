@@ -206,6 +206,43 @@ def test_group_instruction_growth(operation: str) -> None:
     assert_growth(operation, counts)
 
 
+@pytest.mark.parametrize("context", ["agg", "over"])
+def test_contextual_group_instruction_growth(context: str) -> None:
+    """Contextual operands gather only the rows of their own group, in agg and in over."""
+    counts = []
+    for n in SIZES:
+        distinct = n // 2
+        keys = [i % distinct for i in range(n)]
+        values = [None if i % 7 == 0 else i % 13 - 6 for i in range(n)]
+        prefixes: list[int | None] = []
+        totals: dict[int, int] = {}
+        for key, value in zip(keys, values, strict=True):
+            if value is None:
+                prefixes.append(None)
+            else:
+                totals[key] = totals.get(key, 0) + value
+                prefixes.append(totals[key])
+        df = mf.DataFrame({"k": keys, "v": values})
+        before = frame_snapshot(df)
+        if context == "agg":
+            peaks: dict[int, int | None] = dict.fromkeys(range(distinct))
+            for key, prefix in zip(keys, prefixes, strict=True):
+                peak = peaks[key]
+                if prefix is not None and (peak is None or prefix > peak):
+                    peaks[key] = prefix
+            expr = mf.col("v").cum_sum().max().alias("m")
+            actual, count = measure_instructions(partial(df.group_by("k").agg, expr))
+            assert actual.rows() == list(peaks.items())
+        else:
+            expr = mf.col("v").cum_sum().over("k").alias("c")
+            actual, count = measure_instructions(partial(df.select, expr))
+            assert actual["c"].to_list() == prefixes
+        assert frame_snapshot(df) == before
+        print(f"contextual {context}: rows={n} groups={distinct} instructions={count}")
+        counts.append(count)
+    assert_growth(f"contextual {context}", counts)
+
+
 @pytest.mark.parametrize(
     ("op", "dtype"),
     [

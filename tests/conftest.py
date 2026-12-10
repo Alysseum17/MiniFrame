@@ -3,6 +3,7 @@ import sys
 
 import pytest
 from hypothesis import settings
+from hypothesis import strategies as st
 from mutation_support import recursion_limit
 
 from miniframe import column
@@ -24,3 +25,9 @@ def arrow_ready() -> None:
     import pyarrow as pa
 
     pa.array([], type=pa.int64())
+
+
+@pytest.fixture(scope="session", autouse=True)
+def unicode_ready() -> None:
+    """Build Hypothesis's cached Unicode tables before a health check times a text draw."""
+    st.text().validate()
