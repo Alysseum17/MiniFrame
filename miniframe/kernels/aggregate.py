@@ -170,7 +170,7 @@ class _Distinct:
     seen: set[object] = field(default_factory=set)
 
     def update(self, value: CellValue) -> None:
-        self.seen.add(_distinct_key(value))
+        self.seen.add(distinct_key(value))
 
     def finish(self) -> int:
         return len(self.seen)
@@ -346,7 +346,11 @@ def aggregate_len(column: Column) -> int:
     return cast(int, _reduce_column(column, "len"))
 
 
-def _distinct_key(value: CellValue) -> object:
+def distinct_key(value: CellValue) -> object:
+    """Return the hashable key shared by grouping, joins, windows and distinct counts.
+
+    Every NaN maps to one key. Null stays None, and -0.0 equals 0.0 as a float key.
+    """
     return _NAN_KEY if isinstance(value, float) and isnan(value) else value
 
 
@@ -356,7 +360,7 @@ def distinct_indices(columns: tuple[Column, ...], height: int) -> list[int]:
     seen = set()
     indices = []
     for i in range(height):
-        key = tuple(_distinct_key(column.get(i)) for column in columns)
+        key = tuple(distinct_key(column.get(i)) for column in columns)
         if key not in seen:
             seen.add(key)
             indices.append(i)

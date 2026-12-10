@@ -6,21 +6,21 @@ from dataclasses import dataclass
 from .dtype import Boolean, Categorical, DType, String
 from .errors import ColumnNotFoundError, ComputeError, SchemaError, ShapeError
 from .expr import (
+    Aggregate,
+    Alias,
+    Binary,
+    BinaryOp,
+    Cast,
+    ColumnRef,
+    Cumulative,
     Expr,
-    _Aggregate,
-    _Alias,
-    _Binary,
-    _BinaryOp,
-    _Cast,
-    _ColumnRef,
-    _Cumulative,
-    _Fill,
-    _Literal,
-    _Over,
-    _Rank,
-    _Rolling,
-    _Shift,
-    _Unary,
+    Fill,
+    LiteralExpr,
+    Over,
+    Rank,
+    Rolling,
+    Shift,
+    Unary,
 )
 from .kernels import arithmetic, compare, logic
 from .kernels.aggregate import reduction_spec
@@ -43,7 +43,7 @@ class OperandType:
         return self.dtype
 
 
-def _binary_type(op: _BinaryOp, left: OperandType, right: OperandType) -> OperandType:
+def _binary_type(op: BinaryOp, left: OperandType, right: OperandType) -> OperandType:
     scalar = left.scalar and right.scalar
     a, b = left.dtype, right.dtype
     if op in ("and", "or"):
@@ -85,31 +85,31 @@ def grouped_operand_types(
     def visit(expr: Expr) -> OperandType | None:
         nonlocal forbidden
         match expr:
-            case _ColumnRef(name):
+            case ColumnRef(name):
                 if name not in schema:
                     raise ColumnNotFoundError(f"column not found: {name!r}")
                 return OperandType(schema[name], False)
-            case _Literal(scalar):
+            case LiteralExpr(scalar):
                 boolean = scalar.value if type(scalar.value) is bool and expr.value_known else None
                 return OperandType(
                     scalar.dtype, True, scalar.value is None and expr.value_known, boolean
                 )
-            case _Alias(child, _):
+            case Alias(child, _):
                 return visit(child)
-            case _Binary(op, left, right):
+            case Binary(op, left, right):
                 a, b = visit(left), visit(right)
                 return None if a is None or b is None else _binary_type(op, a, b)
-            case _Over():
+            case Over():
                 raise ShapeError("over cannot be nested inside a grouped aggregate")
             case (
-                _Unary()
-                | _Cast()
-                | _Fill()
-                | _Aggregate()
-                | _Cumulative()
-                | _Rolling()
-                | _Rank()
-                | _Shift()
+                Unary()
+                | Cast()
+                | Fill()
+                | Aggregate()
+                | Cumulative()
+                | Rolling()
+                | Rank()
+                | Shift()
             ):
                 value = visit(expr.operand)
                 if value is None:
@@ -118,13 +118,13 @@ def grouped_operand_types(
                 raise TypeError("expected an expression built with col() or lit()")
 
         match expr:
-            case _Cast(_, target):
+            case Cast(_, target):
                 if value.dtype is not None and not can_cast(value.dtype, target):
                     if forbidden is None:
                         forbidden = value.dtype, target
                     return None
                 return OperandType(target, value.scalar, value.known_null)
-            case _Fill(_, replacement):
+            case Fill(_, replacement):
                 dtype = value.dtype or replacement.dtype
                 if dtype is not None and not dtype.accepts(replacement.value):
                     raise SchemaError(
@@ -133,23 +133,23 @@ def grouped_operand_types(
                 return OperandType(
                     dtype, value.scalar, value.known_null and replacement.value is None
                 )
-            case _Unary("is_null" | "is_not_null", _):
+            case Unary("is_null" | "is_not_null", _):
                 return OperandType(Boolean, value.scalar)
-            case _Unary("not", _):
+            case Unary("not", _):
                 logic.require_boolean_dtype(value.dtype or Boolean)
                 return OperandType(Boolean, value.scalar, value.known_null)
-            case _Unary("neg", _):
+            case Unary("neg", _):
                 arithmetic.require_numeric_dtype(value.broadcast_dtype())
                 return value
-            case _Rank(_, method, _):
+            case Rank(_, method, _):
                 value.broadcast_dtype()
                 return OperandType(rank_dtype(method), False)
-            case _Shift():
+            case Shift():
                 return OperandType(value.broadcast_dtype(), False)
-            case _Aggregate(reduction) | _Cumulative(reduction) | _Rolling(reduction):
+            case Aggregate(reduction) | Cumulative(reduction) | Rolling(reduction):
                 source = value.broadcast_dtype()
                 dtype = reduction_spec(reduction, source).output_dtype(source)
-                return OperandType(dtype, isinstance(expr, _Aggregate))
+                return OperandType(dtype, isinstance(expr, Aggregate))
         raise TypeError("expected an expression built with col() or lit()")
 
     types = [result for expr in expressions if (result := visit(expr)) is not None]

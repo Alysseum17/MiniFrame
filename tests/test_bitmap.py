@@ -162,8 +162,10 @@ def test_packed_input_ownership(raw: bytes, padding: int) -> None:
     expected = [c == "1" for byte in raw for c in f"{byte:08b}"[::-1]][:length]
     bitmap = Bitmap.from_bytes(source, length)
     assert source == raw
+    # Mutating the caller's buffer after construction must not change the bitmap.
     source[0] ^= 1
     assert_bitmap(bitmap, expected)
+    # Mutating the bitmap must not write back into the caller's buffer either.
     source_snapshot = bytes(source)
     bitmap.set(0, not expected[0])
     assert source == source_snapshot

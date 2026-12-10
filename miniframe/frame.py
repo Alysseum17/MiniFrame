@@ -5,7 +5,7 @@ from .column import Column
 from .dtype import Boolean, CellValue, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
 from .eval import broadcast_scalar, evaluate_expr, evaluate_grouped
-from .expr import Expr, Scalar, _Aggregate, check_name, col, output_name, root_aggregation
+from .expr import Aggregate, Expr, Scalar, check_name, col, output_name, root_aggregation
 from .kernels.aggregate import distinct_indices
 from .ops.groupby import Partition
 from .ops.join import JoinMode, KeyNames, join_columns
@@ -105,7 +105,7 @@ class DataFrame:
             name = check_name(item.name)
             if name in columns:
                 raise SchemaError(f"duplicate column name: {name!r}")
-            columns[name] = item._column
+            columns[name] = item.physical_column
         result = cls.__new__(cls)
         result._set_columns(columns)
         return result
@@ -255,17 +255,11 @@ class DataFrame:
         kept = {name: column for name, column in self._columns.items() if name not in removed}
         return self._from_columns(kept, self.height)
 
-    def _check_rename_names(self, pairs: Iterable[tuple[str, str]]) -> None:
-        """Check rename arguments in execution order before using them as column names."""
-        for source, destination in pairs:
-            self._lookup(source)
-            check_name(destination)
-
     def rename(self, mapping: Mapping[str, str]) -> Self:
         """Rename existing columns, keeping their order. Duplicate results raise SchemaError."""
         if not isinstance(mapping, Mapping):
             raise TypeError("rename requires a mapping")
-        self._check_rename_names(mapping.items())
+        check_rename_names(self, mapping.items())
         columns = {mapping.get(name, name): column for name, column in self._columns.items()}
         if len(columns) != self.width:
             raise SchemaError("renaming produces duplicate column names")
@@ -310,7 +304,7 @@ class DataFrame:
         if self.columns != other.columns or self.schema != other.schema:
             raise SchemaError("vstack requires matching ordered schemas")
         columns = {
-            name: column._concat(other._columns[name]) for name, column in self._columns.items()
+            name: column.concat(other._columns[name]) for name, column in self._columns.items()
         }
         return self._from_columns(columns, self.height + other.height)
 
@@ -350,6 +344,13 @@ class DataFrame:
         )
 
 
+def check_rename_names(frame: DataFrame, pairs: Iterable[tuple[str, str]]) -> None:
+    """Check rename sources and destinations in execution order, as eager and lazy rename do."""
+    for source, destination in pairs:
+        frame._lookup(source)
+        check_name(destination)
+
+
 class GroupBy:
     """A grouping of a source frame, evaluated on each call to agg."""
 
@@ -368,7 +369,7 @@ class GroupBy:
         a nested reduction is repeated on every row of the group. Nested over is rejected.
         """
         keys = self._frame._project(self._keys)
-        reductions: dict[str, _Aggregate] = {}
+        reductions: dict[str, Aggregate] = {}
         for expr in exprs:
             if not isinstance(expr, Expr):
                 raise TypeError("expected an aggregate expression")

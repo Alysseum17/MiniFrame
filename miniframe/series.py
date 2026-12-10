@@ -90,6 +90,16 @@ class Series:
         return self._column.dtype
 
     @property
+    def physical_column(self) -> Column:
+        """The backing Column itself, for advanced inspection of the physical layout.
+
+        No copy is made and the attribute cannot be reassigned, but this is not deep
+        immutability: the Column's buffers are internal and mutable. Mutating them is
+        unsupported and may break invariants. Public operations never mutate a Column.
+        """
+        return self._column
+
+    @property
     def null_count(self) -> int:
         return self._column.null_count
 
@@ -132,11 +142,11 @@ class Series:
 
     def is_null(self) -> Self:
         """Return a fully valid Boolean Series marking null positions."""
-        return self._with_column(self._column._null_mask(is_null=True))
+        return self._with_column(self._column.null_mask(is_null=True))
 
     def is_not_null(self) -> Self:
         """Return a fully valid Boolean Series marking valid positions."""
-        return self._with_column(self._column._null_mask(is_null=False))
+        return self._with_column(self._column.null_mask(is_null=False))
 
     def fill_null(self, value: object) -> Self:
         """Replace nulls with a value accepted by the dtype. None leaves values unchanged."""

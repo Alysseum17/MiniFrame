@@ -23,7 +23,7 @@ from miniframe import (
     lit,
 )
 from miniframe.dtype import INT64_MAX, INT64_MIN
-from miniframe.expr import _Literal, with_children
+from miniframe.expr import Binary, LiteralExpr, with_children
 from miniframe.lazy import optimizer, plan
 from miniframe.lazy.explain import format_expr
 from miniframe.lazy.optimizer import fold_constants, optimize_plan
@@ -130,7 +130,7 @@ def test_constants_fold_to_typed_literals(
     expr: Expr, text: str, dtype: DType, value: CellValue
 ) -> None:
     folded = fold_constants(expr)
-    assert isinstance(folded, _Literal)
+    assert isinstance(folded, LiteralExpr)
     assert folded.scalar.dtype is dtype
     assert scalar_bits(folded.scalar.value) == scalar_bits(value)
     assert format_expr(folded) == text
@@ -817,12 +817,34 @@ def test_optimizing_executes_no_operation(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_with_children_reuses_unchanged_nodes() -> None:
     expr = col("a") + col("b")
+    assert isinstance(expr, Binary)
+    assert with_children(expr, (expr.left, expr.right)) is expr
+    leaf = lit(1)
+    assert with_children(leaf, ()) is leaf
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        pytest.param(None, "zip() argument 2 is longer than argument 1", id="missing"),
+        pytest.param(col("c"), "zip() argument 2 is shorter than argument 1", id="extra"),
+    ],
+)
+def test_with_children_rejects_unchanged_operands_of_the_wrong_arity(
+    extra: Expr | None, message: str
+) -> None:
+    expr = col("a") + col("b")
+    assert isinstance(expr, Binary)
+    children = (expr.left,) if extra is None else (expr.left, expr.right, extra)
+    with pytest.raises(ValueError) as failure:
+        with_children(expr, children)
+    assert str(failure.value) == message
+
+
+def test_with_children_rebuilds_changed_operands_in_order() -> None:
     left, right = col("a"), col("b")
-    assert with_children(expr, (expr.left, expr.right)) is expr  # type: ignore[attr-defined]
-    rebuilt = with_children(expr, (right, left))
+    rebuilt = with_children(col("a") + col("b"), (right, left))
     assert format_expr(rebuilt) == "(col('b') + col('a'))"
     over = col("a").sum().over("b", "c")
     moved = with_children(over, (col("f").max(), left, right))
     assert format_expr(moved) == "col('f').max().over(col('a'), col('b'))"
-    leaf = lit(1)
-    assert with_children(leaf, ()) is leaf

@@ -73,13 +73,13 @@ def test_hash_join_key_comparison_growth(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_group_partition_key_comparison_growth(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = groupby._distinct_key
+    original = groupby.distinct_key
     work = Comparisons()
 
     def counted(value: CellValue) -> CountedKey:
         return CountedKey(original(value), work)
 
-    monkeypatch.setattr(groupby, "_distinct_key", counted)
+    monkeypatch.setattr(groupby, "distinct_key", counted)
     measurements = []
     for n in (1000, 2000):
         distinct = n // 2
@@ -250,13 +250,13 @@ def test_rolling_total_update_growth(
 
 @pytest.fixture
 def distinct_key_comparisons(monkeypatch: pytest.MonkeyPatch) -> Comparisons:
-    normalize = aggregate._distinct_key
+    normalize = aggregate.distinct_key
     work = Comparisons()
 
     def counted(value: CellValue) -> CountedKey:
         return CountedKey(normalize(value), work)
 
-    monkeypatch.setattr(aggregate, "_distinct_key", counted)
+    monkeypatch.setattr(aggregate, "distinct_key", counted)
     return work
 
 
@@ -285,7 +285,7 @@ def test_unique_normalized_key_growth(path: str, distinct_key_comparisons: Compa
         expected = [(key, row) for row, key in enumerate(values)]
         work.calls = 0
         if path == "indices":
-            actual = aggregate.distinct_indices((frame["key"]._column,), n)
+            actual = aggregate.distinct_indices((frame["key"].physical_column,), n)
             assert actual == list(range(n // 2))
         elif path == "series":
             assert frame["key"].unique().to_list() == values

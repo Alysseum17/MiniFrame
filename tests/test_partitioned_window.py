@@ -5,7 +5,7 @@ from typing import cast
 
 import polars as pl
 import pytest
-from helpers import column_of
+from helpers import assert_fails, column_of
 from hypothesis import given
 from hypothesis import strategies as st
 from strategies import frame_snapshot
@@ -29,6 +29,7 @@ from miniframe import (
 )
 from miniframe.column import Column
 from miniframe.dtype import INT64_MAX
+from miniframe.ops import window as window_ops
 from miniframe.ops.groupby import Partition
 from miniframe.ops.window import RankMethod
 
@@ -558,3 +559,22 @@ def test_partitioned_windows_match_polars(
     assert actual.schema == {name: dtype for name, _, _, dtype, _ in cases}
     assert expected.schema == {name: dtype for name, _, _, _, dtype in cases}
     assert actual.rows() == expected.rows()
+
+
+def test_a_window_kernel_of_the_wrong_length_fails_instead_of_misaligning_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shift = window_ops.shift
+
+    def truncated(column: Column, n: int) -> Column:
+        result = shift(column, n)
+        return result.slice(0, len(result) - 1)
+
+    monkeypatch.setattr(window_ops, "shift", truncated)
+    frame = DataFrame({"k": [1, 2, 1], "a": [1, 2, 3]})
+    assert_fails(
+        lambda: frame.select(col("a").shift(1).over("k")),
+        ShapeError,
+        "partitioned window must return one value per group row",
+        frame,
+    )

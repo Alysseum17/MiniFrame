@@ -160,7 +160,7 @@ def _infer_dtype(cells: _Cells) -> DType:
     return String
 
 
-def build_column(name: str, cells: _Cells, dtype: DType) -> Column:
+def _build_column(name: str, cells: _Cells, dtype: DType) -> Column:
     convert = _CONVERTERS[dtype]
 
     def converted() -> Iterator[CellValue]:
@@ -218,7 +218,7 @@ def _decode_csv(data: bytes, schema: dict[str, DType], null_values: frozenset[st
     for name, cells in zip(names, _collect_cells(records, len(names), null_values), strict=True):
         height = len(cells)
         dtype = schema[name] if name in schema else _infer_dtype(cells)
-        columns[name] = build_column(name, cells, dtype)
+        columns[name] = _build_column(name, cells, dtype)
     return DataFrame._from_columns(columns, height)
 
 

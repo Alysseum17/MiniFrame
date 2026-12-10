@@ -213,5 +213,5 @@ def frame_snapshot(frame: mf.DataFrame) -> tuple:
         frame.shape,
         tuple(frame.schema.items()),
         [tuple(map(logical_value, row)) for row in frame.rows()] if frame.width else [],
-        [physical_snapshot(frame[name]._column) for name in frame.columns],
+        [physical_snapshot(frame[name].physical_column) for name in frame.columns],
     )

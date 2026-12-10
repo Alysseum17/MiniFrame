@@ -6,7 +6,7 @@ from typing import Final, Literal, cast, get_args
 
 from ..column import Column
 from ..dtype import CellValue, DType, Float64, Int64
-from ..kernels.aggregate import Extreme, RemovableAccumulator, _distinct_key, reduction_spec
+from ..kernels.aggregate import Extreme, RemovableAccumulator, distinct_key, reduction_spec
 from .join import gather
 from .sort import argsort
 
@@ -113,9 +113,9 @@ def rank(column: Column, method: RankMethod, descending: bool) -> Column:
     ranks: list[int | float | None] = [None] * len(column)
     start = dense = 0
     while start < valid:
-        key = _distinct_key(column.get(order[start]))
+        key = distinct_key(column.get(order[start]))
         end = start + 1
-        while end < valid and _distinct_key(column.get(order[end])) == key:
+        while end < valid and distinct_key(column.get(order[end])) == key:
             end += 1
         dense += 1
         if method == "average":

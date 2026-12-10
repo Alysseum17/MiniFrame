@@ -42,7 +42,7 @@ def test_scaling(benchmark: BenchmarkFixture, tmp_path: Path, size: int, case: s
         fn, args, kwargs = df.sort, ("k",), {}
     elif case in ("hash_join", "merge_join"):
         fn = hash_join_pairs if case == "hash_join" else sort_merge_join_pairs
-        args, kwargs = ([df["k"]._column], [Column(other, mf.Int64)]), {"how": "inner"}
+        args, kwargs = ([df["k"].physical_column], [Column(other, mf.Int64)]), {"how": "inner"}
     elif case.startswith("group"):
         groups = [k % 8 for k in keys] if case == "group_8" else keys
         grouped = mf.DataFrame({"g": groups, "v": values}).group_by("g")

@@ -22,8 +22,7 @@ Priorities follow the remediation plan. **Critical** covers the two confirmed de
 | EF-012 | §§2, 6–7, Cluster C | Architecture | High | P10 | TODO | Preserve typed storage access, invariant checks in tests, and correct distinction between corrupt MF1, filesystem errors and unrelated internal exceptions. | Instructor fixed. `column.py`, `io/mf_format.py`, `test_column.py`, `test_checksum_valid_storage_corruption`. See EF-058, EF-064, S07. | Baseline `2364f59` |
 | EF-013 | §§2–3, 5, 8–10, 16 | Scope | Gate | P10 | TODO | Preserve CSV, partitioned windows and lazy scope, PP1–PP6, independent format checks and the tested deviations register. Check current contracts and documented benchmark/POSIX exclusions. | Instructor scope accepted. `design-doc.md` §§3, 7.3, 8.7, 10–12. `test_oracle_deviations.py`, `test_dataframe_oracles.py`, `test_csv_io.py`, `test_partitioned_window.py`, `test_lazy_pushdown.py`. See EF-028, EF-072–EF-077. | Baseline `2364f59` |
 | EF-014 | §§2–3, 13, midterm mutant groups 1–10 | Regression | High | P10 | TODO | Preserve tests for midterm gaps. Match extant changes or exercise the historical semantic fault through redesigned paths. Document inapplicable IDs and why. | Instructor fixed. `final-mutation-audit.md` and `injected-bugs.md` historical gap catalog. Depends on EF-084. | Historical `ccc3d25`, `276fd03`. Graded `2364f59` |
-| EF-015 | §§3, 8, 11, suppressions/early returns | Test quality | Medium | P07 | TODO | Review targeted ignores, no-match exception checks and early returns. Preserve deliberate wrong-type inputs, frozen-dataclass tests, and guards with real assertions. Correct any path that avoids its intended check. | Instructor observed 4 package and 61 test type ignores, 2 lint suppressions for intentional equality syntax, and 8 early returns. Audit `test_csv_io.py`, `test_groupby.py` and exact-error checks with EF-060. | Baseline `2364f59` |
-
+| EF-015 | §§3, 8, 11, suppressions/early returns | Test quality | Medium | P07 | DONE | Review targeted ignores, no-match exception checks and early returns. Preserve deliberate wrong-type inputs, frozen-dataclass tests, and guards with real assertions. Correct any path that avoids its intended check. | Current counts: 4 production ignores (`Expr.__eq__/__ne__`, `Series.__eq__/__ne__` `[override]`, required for operator-returning comparisons), 62 test ignores (45 `arg-type` and 15 others for deliberately invalid runtime input or frozen-dataclass assignment), 2 lint suppressions (`E711`/`E712` for intentional `== None`/`== True` expression syntax). `warn_unused_ignores = true` proves none is redundant. One ignore hid a test typing gap (`test_with_children_reuses_unchanged_nodes`), removed by narrowing with `Binary`. One new deliberate ignore covers the `physical_column` assignment, so the test total stays 62. Nine test early returns were reviewed. Eight return after a complete assertion of an alternative outcome. `test_arbitrary_bytes_give_a_frame_or_documented_error` returned on `ComputeError` with no check: it now requires the exact `invalid UTF-8 at byte N` message for undecodable input and a documented message family otherwise. All five outcome branches are reached (scratch reach count), and manual fault F7 is detected. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
 ## Correctness and lazy optimizer safety
 
 For H6, compare class, message, phase and input snapshot. For H7, validate schema before aggregate computation in both expression orders, with the same eager and lazy outcomes. The [P00 case tables](final-baseline.md#confirmed-defects) distinguish failures from passing controls.
@@ -87,22 +86,21 @@ The twelve numbered §6 cases below each require a documented choice and tests a
 | EF-055 | §6 decision 12, bad join other | API | Medium | P06 | DONE | Document and test both accepted entry-point types and exact invalid-operand error part of the builder/eager contract. | Decision: keep the distinct messages, because the accepted types differ. Behavior was already correct, with no production change. `test_eager_join_accepts_only_a_frame` covers six invalid operands plus a LazyFrame, and `test_lazy_join_rejects_other_operands_when_building` is checked at construction. `test_supported_join_operands_give_the_same_rows` covers DataFrame×DataFrame, LazyFrame×LazyFrame and LazyFrame×DataFrame with hand-written expected rows. Documented in design 4.6 and the README. [P06 evidence](#p06-verification). | Pending human-reviewed commit |
 | EF-056 | §6 API, null markers | Documentation | Medium | P06 | DONE | Add exact reader-side round-trip rule using `schema=df.schema, null_values=(null_value,)`. Keep existing parameter spellings and quoted-cell semantics. | The `read_csv` docstring now states the rule and the one-versus-many difference, matching the `write_csv` docstring and the README. `test_documented_roundtrip_rule_restores_every_logical_value` covers null, text equal to the marker, empty string, Int64 minimum, Float64 −0.0 and inf, Boolean and Categorical. It also shows why both the schema and the marker are needed and checks both docstrings, and it failed at baseline on the reader docstring only. Parameters are unchanged. [P06 evidence](#p06-verification). | Pending human-reviewed commit |
 | EF-057 | §6 API, potential LazyFrame schema | API | Medium | P06 | DONE | Record decision to defer or define a complete non-executing public contract. If exposed, establish window dtypes, invalid plan behavior, unknown dtype and schema validity semantics. | Decision: intentionally defer. No `LazyFrame.schema` or `columns` was added, because the optimizer's inference returns unknown types for windows and entries for plans that fail. A public contract would need kernel-equivalent window typing and an invalid-plan policy. `query.collect().schema` and `.columns` are the documented alternatives, and they execute the query. `test_collected_frames_give_the_schema_of_a_lazy_query` covers projection, grouped and window queries on rows and on empty frames. `test_lazy_frames_do_not_claim_a_schema_before_collection` covers an invalid plan. Documented in design 4.8 and 9.1 and the README. [P06 evidence](#p06-verification). | Pending human-reviewed commit |
-| EF-058 | §§6–7, `InvariantViolation` | Architecture | Medium | P07 | DECISION REQUIRED | Align exception location and export with design §4.10 or document an internal policy. Preserve class identity at relevant import paths, inheritance and MF1 corruption translation. | Instructor move/export trial passed. `column.py`, `errors.py`, `__init__.py`, `io/mf_format.py`, tests for corruption and unrelated errors. See EF-012. | Baseline `2364f59` |
-
+| EF-058 | §§6–7, `InvariantViolation` | Architecture | Medium | P07 | DONE | Align exception location and export with design §4.10 or document an internal policy. Preserve class identity at relevant import paths, inheritance and MF1 corruption translation. | Decision: moved to `miniframe/errors.py`, exported as `miniframe.InvariantViolation`, still derived only from `Exception`. `column.py` and `mf_format.py` import it, and `miniframe.column.InvariantViolation` remains the same object for compatibility. MF1 translation and chaining are unchanged, and unrelated errors still propagate. New `test_errors.py` identity, bases and root-export tests. Existing reader/writer translation and `test_unexpected_validation_assertion_propagates` pass. Design 4.10 updated. Faults F1 and F2 detected. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
 ## Architecture and test readability
 
 | ID | Report reference | Category | Priority | Owner | Status | Required action and acceptance | Evidence, files and dependencies | Commit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| EF-059 | §§6–7, 13 expr node classes | Module boundaries | Medium | P07 | TODO | Align cross-module AST class and alias naming. Avoid the `typing.Literal` collision and unintended root exports. Verify all walkers, conservative defaults and import graph. | `expr.py`, `eval.py`, `lazy/{explain,schema,optimizer}.py`. Instructor rename trial passed. EF-063, EF-068. | Baseline `2364f59` |
-| EF-060 | §7, shared `_distinct_key` | Module boundaries | Medium | P07 | TODO | Give cross-module normalization a suitable module-level name and update call sites and test patches. Retain consistent NaN/signed-zero grouping, joins, rank and distinct behavior. | `kernels/aggregate.py`, `ops/{groupby,join,window}.py`, `test_complexity.py`. See S36, S41, S45–46, EF-036. | Baseline `2364f59` |
-| EF-061 | §7, storage classes | Module boundaries | Medium | P07 | TODO | Align visibility and naming of the three storage types imported by MF1 without broadening the package API or changing typed access invariants. | `column._StringStorage`, `_CategoricalStorage`, `_Storage`, `io/mf_format.py`. See EF-012, EF-063. | Baseline `2364f59` |
-| EF-062 | §7, CSV `build_column` | Module boundaries | Medium | P07 | TODO | Make the CSV-only helper module-private or give it a specific name and preserve the shared Series builder. Verify CSV and constructor suites. | `io/csv_io.py`, `series.py`, `frame.py`. Instructor two-line trial passed its CSV selection. EF-046. | Baseline `2364f59` |
-| EF-063 | §§6–7, cross-module underscore imports | Module boundaries | Medium | P07 | TODO | Audit remaining production private-name imports. Name intentionally shared symbols accordingly or record justified exceptions. Keep import cycles and package exports controlled. | Instructor observed no module-level cycle. Local import in `DataFrame.lazy`. Verify Ruff, mypy, imports and callers after EF-058–EF-062. | Baseline `2364f59` |
-| EF-064 | §11, `Series._column` | Test interface | Medium | P07 | DECISION REQUIRED | Choose a supported read-only accessor or justified inspection boundary. Migrate all three readers, preserve buffer identity/ownership checks and document that a returned Column may contain mutable buffers. | Instructor property trial passed. `tests/helpers.py`, `tests/strategies.py`, runtime benchmark, `series.py`. See EF-012, EF-066. | Baseline `2364f59` |
-| EF-065 | §§2, 11, multi-phase tests | Readability | Medium | P07 | TODO | Split independent behaviors or name and annotate phases when sequence is the behavior. Verify maintained assertions and fixture state, including MF1 sequences. | Instructor found 60/626 multi-phase functions. `test_mf_format.py`, named parameter cases. See EF-015. | Baseline `2364f59` |
-| EF-066 | §§11–12, `assert_fails` and snapshots | Test quality | Medium | P07 | TODO | Preserve exact exception class and text plus logical and physical input snapshots for negative tests. Reuse helpers where appropriate and retain precise equivalent assertions. | `assert_fails`, `frame_snapshot`, `test_frame.py`, `test_lazy_frame.py`. See EF-015, EF-028, EF-064. | Baseline `2364f59` |
-| EF-067 | §13 survivor group, parallel lists | Architecture | Medium | P07 | DECISION REQUIRED | Review the 15 strict-zip sites associated with 45 survivors. Use records where they reduce coordination, retain strict length checks where the invariant still matters, and document the disposition with tests of preserved ordering and shape. | Instructor equivalence unverified. `zip(strict=True)` sites in optimizer, kernels, storage and I/O. EF-081. | Baseline `2364f59` |
-| EF-068 | §§4, 6, 13, defensive guards | Architecture | Medium | P07 | DECISION REQUIRED | Review reported unreachable scatter/eval/optimizer guards and match defaults. Keep deliberate safety checks or prove the replacement invariant and internal failure behavior. Separate coverage evidence from reachability claims. | `Partition.scatter`, `eval.py` window path, `lazy/optimizer.py:208`, expression catch-alls. Instructor assert trial had a transient health-check failure. See EF-081. | Baseline `2364f59` |
+| EF-059 | §§6–7, 13 expr node classes | Module boundaries | Medium | P07 | DONE | Align cross-module AST class and alias naming. Avoid the `typing.Literal` collision and unintended root exports. Verify all walkers, conservative defaults and import graph. | The 13 node classes are now `ColumnRef`, `LiteralExpr`, `Binary`, `Unary`, `Fill`, `Cast`, `Alias`, `Aggregate`, `Rolling`, `Cumulative`, `Rank`, `Shift` and `Over`. The aliases `BinaryOp` and `Window` are imported outside `expr.py`. `_Arithmetic`, `_Comparison`, `_UnaryOp` and `_Operand` stay private. Consumers updated: `eval`, `expr_schema`, `frame`, `lazy/{schema,optimizer,explain}`, `test_expr`, `test_lazy_optimizer`. No collision with plan nodes or `typing.Literal`, no class name in a public message or explain text, and none in `__all__` (root-export test). Zero old names remain in active code. The dev suite was unchanged at 4,439 after the production rename. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-060 | §7, shared `_distinct_key` | Module boundaries | Medium | P07 | DONE | Give cross-module normalization a suitable module-level name and update call sites and test patches. Retain consistent NaN/signed-zero grouping, joins, rank and distinct behavior. | `kernels.aggregate.distinct_key`, with a docstring, and its callers in `groupby`, `join`, `window` and `aggregate`. The algorithm is unchanged. The `test_complexity.py` patches use the new name and still observe positive counts within the established bounds (500/1,000 comparisons, growth 2.000). Fault F4 inlines the same normalization: semantic controls pass, and all four unique paths fail on zero counts. Replay of S36, S41, S44–S46, S54 and S61 needs the mechanical rename. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-061 | §7, storage classes | Module boundaries | Medium | P07 | DONE | Align visibility and naming of the three storage types imported by MF1 without broadening the package API or changing typed access invariants. | `StringStorage`, `CategoricalStorage` and `Storage` in `column.py` and `mf_format.py`. Layout, validation and file format are unchanged. Not exported. Ruff reformatted only two call sites shortened by the rename. Column, MF1, ownership and round-trip suites pass. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-062 | §7, CSV `build_column` | Module boundaries | Medium | P07 | DONE | Make the CSV-only helper module-private or give it a specific name and preserve the shared Series builder. Verify CSV and constructor suites. | `io/csv_io.py::_build_column`, with its one call site. `series.build_column` keeps its shared name for `frame.py`. No other consumer. CSV suites pass. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-063 | §§6–7, cross-module underscore imports | Module boundaries | Medium | P07 | DONE | Audit remaining production private-name imports. Name intentionally shared symbols accordingly or record justified exceptions. Keep import cycles and package exports controlled. | AST audit of package imports and private attribute use. Renamed: AST nodes, `distinct_key`, storage types, `Column.concat`, `Column.null_mask`, `Bitmap.concat`. `DataFrame._check_rename_names` became module-level `frame.check_rename_names`, shared by eager and lazy rename. Migrated `frame.py` to `Series.physical_column`. Retained with rationale: `DataFrame._from_columns`/`_columns` in the CSV/MF1 readers and writers, and `Series._from_column` in `frame.py`. They are private members of public classes, and exposing them would widen the public API. The `io/_atomic.py` and `io/_path.py` modules are retained as named. Fresh isolated import of every module succeeds. Ruff and mypy are clean, `__all__` is unchanged except `InvariantViolation`, and the `DataFrame.lazy` local import is kept. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-064 | §11, `Series._column` | Test interface | Medium | P07 | DONE | Choose a supported read-only accessor or justified inspection boundary. Migrate all three readers, preserve buffer identity/ownership checks and document that a returned Column may contain mutable buffers. | Decision: read-only `Series.physical_column` property returning the backing `Column` without a copy, with no setter or deleter. The docstring and design 4.4 state that it is not deep immutability. Migrated `tests/helpers.py::column_of`, `strategies.frame_snapshot`, `test_complexity.py` and the runtime benchmark. No other `Series._column` reads remain outside `series.py`. Four new `test_series.py` tests cover identity, layout, frame sharing, assignment/delete, a physical-only mutation seen by the snapshot, and non-mutating transformations. Faults F3 and F6 detected. The benchmark module was collected and type-checked, not run. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-065 | §§2, 11, multi-phase tests | Readability | Medium | P07 | DONE | Split independent behaviors or name and annotate phases when sequence is the behavior. Verify maintained assertions and fixture state, including MF1 sequences. | AST detector (method and limits in evidence) on 735 current test functions: 92 candidates under the broadest rule, 75 or 67 under stricter rules. On the graded tree the same rules give 79/64/57 of 626, against the instructor's 60. Split four tests that mixed unrelated behaviours into nine. Six MF1 sequences got phase comments, and three were renamed to name their retry phase. Column and bitmap ownership sequences got comments. The others are single behaviours with derived observations, one contract across contexts, or one Hypothesis draw. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-066 | §§11–12, `assert_fails` and snapshots | Test quality | Medium | P07 | DONE | Preserve exact exception class and text plus logical and physical input snapshots for negative tests. Reuse helpers where appropriate and retain precise equivalent assertions. | `assert_fails` is unchanged (exact class, message, before/after snapshots). Snapshots now read through `physical_column`, and a new test shows a null-placeholder change alters only the physical part. Fault F6 empties the physical part and is detected. No `pytest.raises` was weakened. New negative tests bind and compare exact messages, and the `zip()` messages are matched exactly on locked Python 3.14. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-067 | §13 survivor group, parallel lists | Architecture | Medium | P07 | DONE | Review the 15 strict-zip sites associated with 45 survivors. Use records where they reduce coordination, retain strict length checks where the invariant still matters, and document the disposition with tests of preserved ordering and shape. | All 15 production strict-zip sites reviewed. All are retained, with no production change. Five are equal by local construction, three follow an explicit public check, six pair independent sources, and `sort.py` already builds `_SortKey` records. Join keys stay parallel because each side is indexed and probed separately. New tests show that `strict=True` at `Partition.scatter` and `with_children` prevents silently wrong results, so those mutants are not equivalent. Fault F5 detected. Other sites are not claimed equivalent. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
+| EF-068 | §§4, 6, 13, defensive guards | Architecture | Medium | P07 | DONE | Review reported unreachable scatter/eval/optimizer guards and match defaults. Keep deliberate safety checks or prove the replacement invariant and internal failure behavior. Separate coverage evidence from reachability claims. | Guards classified (table in evidence). All are retained, and none was replaced by `assert`. New component tests: `Partition.scatter` length, dtype and no-group guards, and a faulty-kernel end-to-end test of the grouped-window guard. That test passes while either of the two redundant guards remains. Optimizer `schema is None or outputs is None` fallbacks are conservative, type-narrowing and not exercised (coverage evidence). The `case _:` defaults are exhaustive-dispatch failures, tested through unknown nodes where reachable. [P07 evidence](#p07-verification) | Pending human-reviewed commit |
 | EF-069 | §§7, 13, accumulator operand casts | Typing | Medium | P08 | DECISION REQUIRED | Design typed accumulator states and factories or record why a proposed refactor is unsafe. Narrow actual operands and preserve numerical, sliding, null and cost invariants with independent contract tests. | Six aggregate value/helper casts reported. `_Accumulator`, `_IntegerTotal`, `_FloatTotal`, `_Welford`, `Extreme`. See EF-011, EF-026, EF-033. | Baseline `2364f59` |
 | EF-070 | §§7, 13, reduction return casts | Typing | Medium | P08 | DECISION REQUIRED | Give wrappers accurate typed return paths while retaining one reduction registry. Justify remaining dynamic dispatch. Verify mypy and actual result dtypes and empty/null outcomes. | Seven aggregate wrapper casts reported. `_reduce_column`, `aggregate_*`, `Series`, `test_reduction_contract.py`. See EF-069. | Baseline `2364f59` |
 | EF-071 | §§2–3, 7, 13, remaining `typing.cast` sites | Typing | Medium | P08 | DECISION REQUIRED | Inspect all sites by use, verify preconditions of retained casts, and record any change with before/after counts and runtime/static checks. Preserve the checked storage accessors. | Instructor and P00 AST counts agree at 28 total and 13 in aggregate (26 total at midterm). `kernels/aggregate.py`, other value-cast users, `column.py`. See EF-012, EF-069–EF-070, EF-078. | Baseline `2364f59` |
@@ -745,6 +743,207 @@ Every failure was the intended assertion or exception mismatch. None was an impo
 | Mypy | `uv run --locked mypy miniframe tests` | 0 | Success: no issues found in 83 source files |
 | Whitespace | `git diff --check` | 0 | Clean |
 | Core size | `cloc` 2.10 per file with the Appendix A classification, sort-merge part excluded | 0 | 3,475 lines at `HEAD`, 3,491 in the working tree |
+
+## P07 verification
+
+P07 started on clean `dev` at `9b6f3a6` (P06), with P00–P06 committed and 4,439 dev-profile tests. It is a behavior-preserving refactoring and test-maintenance patch. No mutmut command or other automated mutation-testing tool was executed, and no mutation campaign was started or resumed. No sabotage replay, benchmark campaign or P04 timing campaign was run either. The only intentionally faulty code was the seven single edits below, each made in a scratch copy and removed afterwards.
+
+### Symbol changes
+
+| Before | After | Kind | Consumers |
+| --- | --- | --- | --- |
+| `column.InvariantViolation` (definition) | `errors.InvariantViolation`, exported from the root | Public exception, base `Exception` | `column.py`, `mf_format.py`, tests. `miniframe.column.InvariantViolation` is the same object |
+| `_ColumnRef`, `_Literal`, `_Binary`, `_Unary`, `_Fill`, `_Cast`, `_Alias`, `_Aggregate`, `_Rolling`, `_Cumulative`, `_Rank`, `_Shift`, `_Over` | `ColumnRef`, `LiteralExpr`, `Binary`, `Unary`, `Fill`, `Cast`, `Alias`, `Aggregate`, `Rolling`, `Cumulative`, `Rank`, `Shift`, `Over` | Shared internal AST | `eval`, `expr_schema`, `frame`, `lazy/{schema,optimizer,explain}`, `test_expr`, `test_lazy_optimizer` |
+| `_BinaryOp`, `_Window` | `BinaryOp`, `Window` | Shared type aliases | `eval`, `expr_schema`, `lazy/explain` |
+| `kernels.aggregate._distinct_key` | `distinct_key` | Shared normalization | `ops/{groupby,join,window}`, `aggregate`, `test_complexity` patches |
+| `_StringStorage`, `_CategoricalStorage`, `_Storage` | `StringStorage`, `CategoricalStorage`, `Storage` | Shared storage types | `column.py`, `mf_format.py` |
+| `csv_io.build_column` | `csv_io._build_column` | Module-private | `_decode_csv` |
+| `Column._concat`, `Bitmap._concat`, `Column._null_mask` | `concat`, `concat`, `null_mask` | Methods of internal classes used across modules | `frame.vstack`, `column.py`, `eval.py`, `series.py`, `test_stateful_column` |
+| `DataFrame._check_rename_names` (method) | `frame.check_rename_names(frame, pairs)` | Shared module-level helper, not on the public class | `DataFrame.rename`, `lazy/plan.py` |
+| none | `Series.physical_column` | Approved read-only accessor | `frame.from_series`, `tests/helpers.py`, `tests/strategies.py`, `test_complexity.py`, runtime benchmark |
+
+Internal names without an underscore are package-level interfaces, not public API. `test_package_root_exports_only_the_public_api` pins `__all__` to the previous 25 names plus `InvariantViolation`, and checks that no AST or storage name is a root attribute. A fresh `python -I -c "import <module>"` succeeded for every module under `miniframe/` (no new cycle). Ruff sorted the import blocks the renames disturbed and reformatted two call sites (`column.py` slice and `mf_format._decode`) that now fit on one line.
+
+### Remaining cross-module private access
+
+An AST pass covered imports, plus underscore attributes read on objects other than `self` or `cls` that are defined in another module. Before P07 it listed the 19 renamed import names, plus `Column._concat`, `Bitmap._concat`, `Column._null_mask`, `DataFrame._check_rename_names` and `Series._column` (`frame.py`). After P07 only these remain, each retained:
+
+| Symbol | Used by | Rationale |
+| --- | --- | --- |
+| `DataFrame._from_columns` | `csv_io._decode_csv`, `mf_format._decode_mf` | Trusted constructor for columns already validated by the reader. A public name would add an unvalidated constructor to a public class |
+| `DataFrame._columns` | `csv_io._encode_csv`, `mf_format._prepare` | Physical field of a public class. The writers serialize it directly |
+| `Series._from_column` | `DataFrame.column` (used by `df[name]`) | Trusted wrapper around an existing column |
+| `io/_atomic.py`, `io/_path.py` | Both writers and readers | Private modules exposing named helpers to their two sibling formats |
+
+Test-only private access is intentional implementation-level inspection, such as `_decode_mf`, `_parse_records`, `_reduce_within_groups`, `_hash_key`, `_precedes`, `_SortKey`, `_IntegerTotal`, `_FloatTotal`, `_create_temporary`, `Bitmap._data`, `DataFrame._columns` and `_from_columns`, and `LazyFrame._plan`. `Series._column` is no longer read outside `series.py`.
+
+### Multi-phase audit
+
+Method: a top-level test statement is an assertion if it is an `assert`, an `assert*`, `check_*` or `expect*` helper call, or a `with pytest.raises/warns` block. Every other statement counts as an action, except docstrings. A test is multi-phase when an action follows an assertion and is itself followed by an assertion. Limits: helper calls that act and assert, derived values computed after an assertion, and loops all count as actions. The rule therefore over-counts single behaviors with derived observations.
+
+| Rule | Graded `2364f59` (626 incl. benchmarks) | Current (748 incl. benchmarks) |
+| --- | ---: | ---: |
+| Assert statements only | 57 | 67 |
+| Plus `pytest.raises` blocks | 64 | 75 |
+| Plus assertion helpers (broadest, used for triage) | 79 | 92 of 735 non-benchmark |
+
+The instructor's 60 lies between the two strict rules, and their exact rule is not reproduced. All 92 broadest-rule candidates were read and triaged:
+- **Split, unrelated behaviors (4 into 9):**
+  - `test_equals_contract` keeps every equality assertion. Two new tests take the rest: `test_elementwise_operations_treat_nan_as_a_value_and_null_as_missing` and `test_series_is_neither_truthy_nor_hashable`. The P05 Appendix D references still name `test_equals_contract`.
+  - `test_with_children_reuses_unchanged_nodes` is split from `..._rebuilds_changed_operands_in_order`.
+  - MF1 `test_failed_writes_preserve_destination` became `test_rejected_frames_preserve_destination` and `test_failed_replace_preserves_destination`. The first adds a no-temporary-file check.
+  - `test_construction_checks_cover_computation_and_decode` became `..._computed_columns` and `..._decoded_columns`. They share a `checked_columns` fixture and the original frames through `computed_frames()`.
+
+  All original assertions and inputs are kept.
+- **Sequences kept, named and annotated:**
+  - MF1 failure-then-retry tests: `test_failed_replacement_is_undone_and_can_be_retried`, `test_failed_first_write_leaves_nothing_and_can_be_retried`, and three PP5 tests renamed to `test_pp5_writer_io_failure_keeps_destination_and_retry_succeeds`, `test_pp5_unlink_failure_preserves_primary_error_and_retry_succeeds` and `test_pp5_close_failure_preserves_write_error_and_retry_succeeds`.
+  - The umask replacement test.
+  - The column string and categorical ownership tests.
+  - `test_packed_input_ownership`.
+
+  Phase comments state the preceding state. Historically referenced names were not renamed.
+- **Kept without change:**
+  - Single behaviors with derived observations, such as the MF1 byte-layout walk and the error-attribute checks.
+  - One contract checked across contexts (select/agg/over), modes, or several inputs of one property.
+  - Hypothesis tests whose phases share one generated draw.
+
+### Suppressions and early returns
+
+- **Production:** 4 `type: ignore[override]` on `Expr` and `Series` `__eq__`/`__ne__`, required because they return expressions or Series.
+- **Tests:** 62 before.
+  - 60 are deliberately invalid runtime inputs, frozen-dataclass or item assignment, or intentional operator syntax.
+  - One, a Kleene truth-table lookup keyed by `CellValue` pairs in `test_operator_contract.py`, is a narrowing limitation of the test oracle.
+  - One hid a type gap in `test_with_children_reuses_unchanged_nodes` and was removed by narrowing with `Binary`.
+  - One new ignore covers the deliberate `physical_column` assignment. The `del` needs none.
+
+  The total stays 62, and `warn_unused_ignores = true` proves each is needed.
+- **Ruff:** two `noqa` (`E711`, `E712`) for intentional `== None` and `== True` expression syntax.
+- **Early returns:** nine, in `test_csv_io`, `test_csv_writer`, `test_groupby`, `test_lazy_pushdown` and four `test_operator_contract` checks.
+  - Eight follow a complete assertion of the alternative outcome: an empty-schema text, an exact-message overflow, a pushdown order, or the error contract of an invalid operand.
+  - `test_arbitrary_bytes_give_a_frame_or_documented_error` returned on any `ComputeError` with no check. It now requires `CSV input: invalid UTF-8 at byte <first undecodable byte>` when the bytes are not UTF-8, and one of the documented message families otherwise.
+  - Reach in 3,000 scratch examples: 1,732 UTF-8, 157 quoting, 4 conversion, 74 duplicate header, 243 missing schema column, 27 width, 763 frames.
+  - Six CI-profile seeds pass, and F7 is detected.
+
+### Strict-zip review
+
+| Site | Pairs | Invariant | Decision |
+| --- | --- | --- | --- |
+| `expr.with_children` | Caller children, node operands | Caller supplies node arity | Retain. A same-object prefix would otherwise be accepted silently. New arity test |
+| `ops/groupby.Partition.scatter` | Groups, caller results | One result per group | Retain. A missing group would otherwise leave nulls. New test, fault F5 |
+| `kernels/arithmetic._binary` | Operand values | Both have `length` values. Bitmap `&` checks two columns first | Retain |
+| `ops/join._compare` (sort-merge oracle) | Left, right key columns | Equal key counts checked by `join_layout` | Retain |
+| `ops/join.join_layout` | Key dtypes | Explicit key-count check just before | Retain, repeated guard |
+| `ops/join.join_columns` | Left key names, right key columns | Layout invariant | Retain |
+| `ops/sort.argsort` | Columns, expanded flags | `_flags` expands to the key count | Retain. Already builds `_SortKey` records |
+| `lazy/explain.explain` | Inputs, side labels | Labels built from `len(inputs)` | Retain |
+| `io/mf_format._validate_layout` | Descriptors, expected sizes | Both from `_lengths(dtype, nullable, rows)` | Retain. A record would store derived data twice |
+| `io/csv_io._collect_cells` | Columns, fields | Explicit `ShapeError` width check just before | Retain |
+| `io/csv_io._decode_csv` | Names, cells | Cells built with `len(names)` columns | Retain |
+| `lazy/optimizer._fold_operands` | Folded items, items | One-to-one generator | Retain |
+| `lazy/optimizer._without_unused` | Items, named outputs | `named_outputs` is one-to-one or `None` | Retain |
+| `lazy/optimizer.push_projections` (2) | Children, needs | `children` and `_requirements` each encode plan arity | Retain. Cross-function check |
+
+Records were considered for join keys and MF1 descriptors and rejected. The hash index is built and probed per side, and `hash_join_pairs(left_keys, right_keys)` is a measured P04 interface. The MF1 lengths are recomputed by a pure function. The historical survivors at the sites without a new test remain unclassified for P11. Equivalence is not claimed.
+
+### Defensive guards
+
+| Guard | Category | Reachability evidence | Decision |
+| --- | --- | --- | --- |
+| `Partition.scatter` length `ShapeError` | Internal invariant | Duplicated by the eval per-group check. Reached through components or a faulty kernel | Retain. New direct test |
+| `Partition.scatter` dtype `ShapeError` | Internal invariant | Window dtype depends on the operand only | Retain. New direct test |
+| `Partition.scatter` no-group `ShapeError` | Precondition (no dtype) | Eval evaluates empty partitions without scatter | Retain. New direct test |
+| `eval._window_within_groups` result check | Internal invariant | Window kernels return one value per row | Retain. New faulty-kernel test, which passes while either duplicate remains |
+| Optimizer `schema is None or outputs is None` (`_without_unused`, `_projection_sources` (graded `:208`), `_is_redundant`) | Conservative fallback and `None` narrowing | See the coverage section | Retain. Not replaced by `assert` |
+| `case _: raise TypeError` in `child_expressions`, `eval` visit, `expr_schema`, `format_expr` | Exhaustive dispatch | Unknown `Expr` subclasses and non-expressions are tested through `child_expressions`, eval and grouped paths | Retain |
+| `with_children` `case _: raise` | Exhaustive dispatch | Unreachable now. The strict zip or `child_expressions` fails first | Retain for a future node kind added to one walker only |
+| `case _:` returning `None`/plan in `lazy/schema` and the optimizer | Conservative default | Unknown operations are not total | Retain |
+
+### Replay adaptation
+
+Original instructor patches and recorded outcomes are unchanged. A future P10 replay adapter must keep each fault's semantics and update only these mechanical names:
+- `_distinct_key` → `distinct_key`: S36, S41, S44, S45, S46, S54, S61 and the Appendix B S54 check test (`monkeypatch.setattr(aggregate, "distinct_key", ...)`).
+- AST classes: S58 and S63 (`_Binary`, `_Aggregate`, `_Unary`). `_Literal` becomes `LiteralExpr`.
+- `Column._concat` → `concat`: S51 and S67.
+- Storage classes: MF1 corruption patches, and midterm S07 (`_CategoricalStorage`).
+- `Bitmap._concat` → `concat`: midterm S05.
+- `InvariantViolation`: import from `miniframe.errors` or `miniframe`. The `miniframe.column` import still works.
+- `series._column` readers: use `physical_column`.
+- `csv_io.build_column` → `_build_column`.
+
+`series.build_column` (S43, S56, S68) is unchanged. No historical replay was executed in P07.
+
+### Manual faults
+
+Each fault was a single exact-string edit in a fresh copy of `miniframe/`, `tests/`, `docs/` and `pyproject.toml` under the session scratch directory. The runner verified that `miniframe` imported from the copy, compiled the edited file, ran the nodes clean and then faulted, restored the bytes, and removed the copy. Command: `env PYTHONPATH=<copy> HYPOTHESIS_PROFILE=dev .venv/bin/python -B -m pytest -q -p no:cacheprovider --tb=line <nodes>`.
+
+| Fault | Nodes | Clean | Faulted, exit 1 |
+| --- | --- | --- | --- |
+| F1 `InvariantViolation(MiniFrameError)` | `test_errors.py`, MF1 read translation, rejected frames | 7 passed | 1 failed: bases `(MiniFrameError,)`. Translation tests still pass |
+| F2 MF1 `_decode` catches `Exception` | Unexpected-assertion propagation, read translation | 4 passed | 1 failed: `AssertionError` became `CorruptedFileError` |
+| F3 `physical_column` returns `slice(0, n)` copy | Four accessor tests, MF1 rejected frames | 4 passed | 3 failed: identity, physical-only mutation unseen, `DID NOT RAISE SchemaError` |
+| F4 `distinct_indices` inlines the normalization | Unique growth (4 paths), two unique semantics controls | 6 passed | 4 failed: 0 comparisons observed. Controls pass |
+| F5 `scatter` zip without `strict` | Scatter mismatch (4) and restore test | 5 passed | 2 failed: missing or extra group `DID NOT RAISE` |
+| F6 `frame_snapshot` drops physical buffers (test helper) | Two accessor tests | 2 passed | 1 failed: `[] != []` |
+| F7 CSV UTF-8 error reports `error.end` | Arbitrary-bytes property | 1 passed | 1 failed: byte 1 versus 0 |
+
+None of the failures was an import, syntax, fixture or setup error.
+
+### P07 commands
+
+| Scope | Command | Exit | Result |
+| --- | --- | ---: | --- |
+| Dev suite after production renames, before test edits | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q -x` | 0 | 4439 passed in 123.77s |
+| Distinct-key instrumentation | `pytest -q -s tests/test_complexity.py -k "normalized_key_growth or partition_key_comparison or n_unique"` | 0 | Counts 500/1,000 (unique), 1,000/2,000 (partition), growth 2.000 |
+| Verbatim H6/H7 | Appendix B blocks extracted to scratch `test_h6.py`/`test_h7.py`, `PYTHONPATH` = repository | 0 | 17 passed in 0.20s |
+| H3, permission, umask, cleanup | `pytest -q tests/test_mf_format.py tests/test_csv_writer.py -k "h3 or permission or umask or cleanup or replacement"` | 0 | 21 passed |
+| Ruff | `uv run --locked ruff check .` | 0 | All checks passed! |
+| Formatting | `uv run --locked ruff format --check .` | 0 | 91 files already formatted |
+| Mypy | `uv run --locked mypy miniframe tests` | 0 | Success: no issues found in 83 source files |
+| Whitespace | `git diff --check` | 0 | Clean |
+| Full dev | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q` | 0 | 4460 passed in 121.12s |
+| CI-profile branch coverage | `env HYPOTHESIS_PROFILE=ci uv run --locked pytest --cov=miniframe --cov-branch` | 0 | 4460 passed in 492.33s (494s wall). 0 failed, 0 skipped |
+| Core size | `cloc` 2.10 per file, Appendix A classification, sort-merge excluded | 0 | See LOC |
+
+### Coverage gate
+
+Configuration is unchanged: `[tool.coverage.run] branch = true, source = ["miniframe"]`, `fail_under = 90`. Environment: Python 3.14.10, pytest 9.2.0, pytest-cov 7.1.0, Hypothesis 6.170.17, Linux. Missing lines come from `uv run --locked coverage report --show-missing` on the data file of the same run, without rerunning anything.
+
+| Checkpoint | Tests | Statements | Branches | Combined |
+| --- | ---: | --- | --- | ---: |
+| P00 historical (instructor, graded) | 3,032 | | | 99.34% |
+| P04 integration | 3,857 | | | 99.26% |
+| P07 integration | 4,460 | 3,419/3,431 (99.65%) | 1,333/1,348 (98.89%) | 99.44% |
+
+The 12 missing statements and 15 partial branches are all defensive or exhaustive code:
+- `column.py:34,37`: import-time byte-order and item-size checks.
+- `expr.py:407-408`: `with_children` `case _:`, unreachable as recorded above.
+- `expr_schema.py:117-118,153` and `lazy/explain.py:104-105`: exhaustive-dispatch defaults. Unknown nodes fail earlier in the tested paths.
+- `lazy/optimizer.py:219`: the `_projection_sources` fallback, the graded `optimizer.py:208` guard. It confirms the instructor's coverage observation and is retained as a conservative fallback.
+- `lazy/optimizer.py:72`: the non-`Scalar` folding fallback.
+- `io/_atomic.py:77`: re-raise of a create error that does not name the destination.
+- `dtype.py`, `plan.py`, `schema.py`, `optimizer.py`: partial exits of exhaustive `match` statements.
+
+The `Partition.scatter` and grouped-window guards that the instructor listed as unexecuted are now covered by the new component tests. No exclusion was added, and no behavioural protection was lost.
+
+Test count: 4,439 → 4,460 (+21). Of these, 5 come from splitting (one function became three, three became two each), so they add no new obligations. The other 16 are new checks:
+- 3 for exception identity, bases and root exports.
+- 4 for the accessor.
+- 6 `Partition.scatter` cases.
+- 1 faulty-kernel window guard.
+- 2 `with_children` arity cases.
+
+LOC (cloc 2.10, Appendix A):
+
+| Measure | `HEAD` (P06) | Working tree |
+| --- | ---: | ---: |
+| Original instructor-classified paths, sort-merge excluded | 3,491 | 3,486 |
+| Sort-merge exclusion | 49 | 49 |
+| `expr_schema.py` (algorithmic, added in P02) | 141 | 141 |
+| Expanded algorithmic core | 3,632 | 3,627 |
+| All production code (`cloc miniframe`) | 4,208 | 4,209 |
+| Tests (`cloc tests`, including benchmarks) | 19,442 | 19,649 |
+
+The −5 core lines come from two call sites that now fit on one line and from moving `check_rename_names` out of the class.
 
 ## Report coverage
 

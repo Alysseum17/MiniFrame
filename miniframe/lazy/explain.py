@@ -5,21 +5,21 @@ from math import isfinite
 
 from ..dtype import CellValue, scalar_dtype
 from ..expr import (
+    Aggregate,
+    Alias,
+    Binary,
+    BinaryOp,
+    Cast,
+    ColumnRef,
+    Cumulative,
     Expr,
-    _Aggregate,
-    _Alias,
-    _Binary,
-    _BinaryOp,
-    _Cast,
-    _ColumnRef,
-    _Cumulative,
-    _Fill,
-    _Literal,
-    _Over,
-    _Rank,
-    _Rolling,
-    _Shift,
-    _Unary,
+    Fill,
+    LiteralExpr,
+    Over,
+    Rank,
+    Rolling,
+    Shift,
+    Unary,
 )
 from .plan import (
     Drop,
@@ -39,7 +39,7 @@ from .plan import (
     children,
 )
 
-_SYMBOLS: dict[_BinaryOp, str] = {
+_SYMBOLS: dict[BinaryOp, str] = {
     "add": "+",
     "sub": "-",
     "mul": "*",
@@ -68,38 +68,38 @@ def format_expr(expr: Expr) -> str:
     The text is a deterministic diagnostic description of the expression, not a serialization.
     """
     match expr:
-        case _ColumnRef(name):
+        case ColumnRef(name):
             return f"col({name!r})"
-        case _Literal(scalar):
+        case LiteralExpr(scalar):
             text = f"lit({_format_value(scalar.value)})"
             if scalar.dtype is None or scalar.dtype is scalar_dtype(scalar.value):
                 return text
             return f"{text}.cast({scalar.dtype.value})"
-        case _Binary(op, left, right):
+        case Binary(op, left, right):
             return f"({format_expr(left)} {_SYMBOLS[op]} {format_expr(right)})"
-        case _Unary("neg", operand):
+        case Unary("neg", operand):
             return f"(-{format_expr(operand)})"
-        case _Unary("not", operand):
+        case Unary("not", operand):
             return f"(~{format_expr(operand)})"
-        case _Unary(op, operand):
+        case Unary(op, operand):
             return f"{format_expr(operand)}.{op}()"
-        case _Fill(operand, replacement):
+        case Fill(operand, replacement):
             return f"{format_expr(operand)}.fill_null({_format_value(replacement.value)})"
-        case _Cast(operand, dtype):
+        case Cast(operand, dtype):
             return f"{format_expr(operand)}.cast({dtype.value})"
-        case _Alias(operand, name):
+        case Alias(operand, name):
             return f"{format_expr(operand)}.alias({name!r})"
-        case _Aggregate(op, operand):
+        case Aggregate(op, operand):
             return f"{format_expr(operand)}.{op}()"
-        case _Cumulative(op, operand):
+        case Cumulative(op, operand):
             return f"{format_expr(operand)}.cum_{op}()"
-        case _Rolling(op, operand, window_size, min_periods):
+        case Rolling(op, operand, window_size, min_periods):
             return f"{format_expr(operand)}.rolling_{op}({window_size}, {min_periods})"
-        case _Rank(operand, method, descending):
+        case Rank(operand, method, descending):
             return f"{format_expr(operand)}.rank({method!r}, {descending})"
-        case _Shift(operand, n):
+        case Shift(operand, n):
             return f"{format_expr(operand)}.shift({n})"
-        case _Over(operand, keys):
+        case Over(operand, keys):
             return f"{format_expr(operand)}.over({', '.join(map(format_expr, keys))})"
         case _:
             raise TypeError("expected an expression built with col() or lit()")

@@ -12,14 +12,14 @@ from ..dtype import Boolean
 from ..errors import ComputeError, SchemaError
 from ..eval import evaluate_expr
 from ..expr import (
+    Binary,
+    Cast,
+    ColumnRef,
     Expr,
+    Fill,
+    LiteralExpr,
     Scalar,
-    _Binary,
-    _Cast,
-    _ColumnRef,
-    _Fill,
-    _Literal,
-    _Unary,
+    Unary,
     child_expressions,
     is_column_name,
     output_name,
@@ -60,7 +60,7 @@ type _Names = set[str]
 
 
 def _fold_node(expr: Expr) -> Expr:
-    if not isinstance(expr, (_Binary, _Unary, _Fill, _Cast)):
+    if not isinstance(expr, (Binary, Unary, Fill, Cast)):
         return expr
     if not has_literal_operands(expr):
         return expr
@@ -71,7 +71,7 @@ def _fold_node(expr: Expr) -> Expr:
     if not isinstance(result, Scalar):
         return expr
     known_null = result.value is None and grouped_operand_types((expr,), {})[0].known_null
-    return _Literal(result, value_known=known_null)
+    return LiteralExpr(result, value_known=known_null)
 
 
 def fold_constants(expr: Expr) -> Expr:
@@ -116,9 +116,9 @@ def _fold_plan(plan: Plan) -> Plan:
 
 
 def _rename_references(expr: Expr, sources: Mapping[str, str]) -> Expr:
-    if isinstance(expr, _ColumnRef):
+    if isinstance(expr, ColumnRef):
         source = sources[expr.name]
-        return expr if source == expr.name else _ColumnRef(source)
+        return expr if source == expr.name else ColumnRef(source)
     return with_children(
         expr, tuple(_rename_references(x, sources) for x in child_expressions(expr))
     )
@@ -181,7 +181,7 @@ class _Optimizer:
             if not isinstance(crossed, Filter):
                 target, pushed, depth = node, predicate, len(path)
         if isinstance(target, Filter) and target in self._safe:
-            merged = _fold_node(_Binary("and", target.predicate, pushed))
+            merged = _fold_node(Binary("and", target.predicate, pushed))
             result: Plan = Filter(target.child, merged)
         else:
             result = _rebuild(plan, child=target, predicate=pushed)

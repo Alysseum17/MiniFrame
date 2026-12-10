@@ -8,6 +8,7 @@ import pytest
 from helpers import assert_separate_buffers, column_of
 from hypothesis import given
 from hypothesis import strategies as st
+from strategies import frame_snapshot, physical_snapshot
 
 from miniframe import (
     Boolean,
@@ -134,6 +135,61 @@ def test_series_item_assignment_is_rejected() -> None:
     with pytest.raises(TypeError, match="^'Series' object does not support item assignment$"):
         source[1] = 0  # type: ignore[index]
     assert source.to_list() == [0, None, 12]
+
+
+def test_physical_column_is_the_backing_column_without_a_copy() -> None:
+    source = Series("x", ["a", None, "猫"])
+    column = source.physical_column
+    assert type(column) is Column
+    assert source.physical_column is column
+    assert column.string_storage() is source.physical_column.string_storage()
+    assert (column.dtype, len(column), column.null_count) == (String, 3, 1)
+    assert column.validity.to_bytes() == b"\x05"
+    assert column.string_storage().offsets.tolist() == [0, 1, 1, 4]
+    assert bytes(column.string_storage().data) == "a猫".encode()
+    frame = DataFrame.from_series([source])
+    assert frame["x"].physical_column is column
+
+
+def test_physical_column_cannot_be_reassigned_or_deleted() -> None:
+    source = Series("x", [0, None, 12])
+    column = source.physical_column
+    with pytest.raises(
+        AttributeError, match="^property 'physical_column' of 'Series' object has no setter$"
+    ):
+        source.physical_column = Column([1], Int64)  # type: ignore[misc]
+    with pytest.raises(
+        AttributeError, match="^property 'physical_column' of 'Series' object has no deleter$"
+    ):
+        del source.physical_column
+    assert source.physical_column is column
+    assert source.to_list() == [0, None, 12]
+
+
+def test_physical_column_is_not_deep_immutability() -> None:
+    source = Series("x", [0, None, 12])
+    frame = DataFrame.from_series([source])
+    before = frame_snapshot(frame)
+    source.physical_column.int64_storage()[1] = 7
+    after = frame_snapshot(frame)
+    assert source.to_list() == [0, None, 12]
+    assert after[:3] == before[:3]
+    assert after[3] != before[3]
+
+
+def test_public_transformations_leave_the_physical_column_unchanged() -> None:
+    source = Series("x", [3, None, 1])
+    before = physical_snapshot(source.physical_column)
+    results = [
+        source.fill_null(0),
+        source.sort(),
+        source.slice(0, 2),
+        source.cast(Float64),
+        source.is_null(),
+        source + 1,
+    ]
+    assert all(result.physical_column is not source.physical_column for result in results)
+    assert physical_snapshot(source.physical_column) == before
 
 
 def test_invalid_slices_on_nullable_series() -> None:
@@ -291,15 +347,15 @@ def test_fill_validates_unused_replacement() -> None:
         Series("x", ["valid"]).fill_null("\ud800")
 
 
+EQUALS_LEFT = Series("x", [nan, None, -0.0])
+EQUALS_RIGHT = Series("x", [float("nan"), None, 0.0])
+
+
 def test_equals_contract() -> None:
-    left = Series("x", [nan, None, -0.0])
-    right = Series("x", [float("nan"), None, 0.0])
+    left, right = EQUALS_LEFT, EQUALS_RIGHT
     assert left.equals(right) is True
     assert left.equals(right, null_equal=False) is False
     assert left.slice(0, 1).equals(right.slice(0, 1), null_equal=False) is True
-    assert_series(left == right, Boolean, [False, None, True])
-    assert_series(left.is_null(), Boolean, [False, True, False])
-    assert_series(left.fill_null(4.5), Float64, [nan, 4.5, -0.0])
     for other in (
         Series("y", right.to_list()),
         Series("x", [], Float64),
@@ -314,10 +370,20 @@ def test_equals_contract() -> None:
         left.equals([nan, None, 0.0])  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="^null_equal must be a bool$"):
         left.equals(right, null_equal=1)  # type: ignore[arg-type]
+
+
+def test_elementwise_operations_treat_nan_as_a_value_and_null_as_missing() -> None:
+    left, right = EQUALS_LEFT, EQUALS_RIGHT
+    assert_series(left == right, Boolean, [False, None, True])
+    assert_series(left.is_null(), Boolean, [False, True, False])
+    assert_series(left.fill_null(4.5), Float64, [nan, 4.5, -0.0])
+
+
+def test_series_is_neither_truthy_nor_hashable() -> None:
     with pytest.raises(TypeError, match="^the truth value of a Series is ambiguous$"):
-        bool(left == right)
+        bool(EQUALS_LEFT == EQUALS_RIGHT)
     with pytest.raises(TypeError, match="^unhashable type: 'Series'$"):
-        hash(left)
+        hash(EQUALS_LEFT)
 
 
 def test_equals_without_null_equality_accepts_matching_valid_values() -> None:

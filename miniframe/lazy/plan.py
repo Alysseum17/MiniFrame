@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ..expr import Expr, is_column_name
-from ..frame import DataFrame
+from ..frame import DataFrame, check_rename_names
 from ..ops.join import JoinMode
 
 type Operands = tuple[str | Expr, ...]
@@ -155,7 +155,7 @@ def execute(plan: Plan) -> DataFrame:
         case Rename(child, pairs):
             frame = execute(child)
             if any(not is_column_name(source) for source, _ in pairs):
-                frame._check_rename_names(pairs)
+                check_rename_names(frame, pairs)
             return frame.rename(dict(pairs))
         case Slice(child, n, tail):
             frame = execute(child)

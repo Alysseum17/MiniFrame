@@ -8,7 +8,7 @@ from typing import Final, Literal, NamedTuple, cast, get_args
 from ..column import Column
 from ..dtype import DType
 from ..errors import ColumnNotFoundError, SchemaError
-from ..kernels.aggregate import _distinct_key
+from ..kernels.aggregate import distinct_key
 from .sort import argsort
 
 type JoinMode = Literal["inner", "left", "right", "full"]
@@ -42,7 +42,7 @@ def _hash_key(keys: Sequence[Column], row: int) -> tuple[object, ...] | None:
         value = column.get(row)
         if value is None:
             return None
-        components.append(_distinct_key(value))
+        components.append(distinct_key(value))
     return tuple(components)
 
 
