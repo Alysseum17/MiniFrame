@@ -710,6 +710,27 @@ def strict_fill_replacement(db: duckdb.DuckDBPyConnection) -> None:
     )
 
 
+def single_group_over_comparison(db: duckdb.DuckDBPyConnection) -> None:
+    keys: dict[str, list[mf.CellValue]] = {"k": ["z", "z"]}
+    ours = (lit("z").first() == col("k").first().over("k")).alias("out")
+    theirs = (pl.lit("z").first() == pl.col("k").first().over("k")).alias("out")
+    assert mf.DataFrame(keys).select(ours).rows() == [(True,), (True,)]
+    assert mf.DataFrame(keys).with_columns(ours).rows() == [("z", True), ("z", True)]
+    polars = pl.DataFrame(keys)
+    assert polars.lazy().select(theirs).collect().rows() == [(True,), (True,)]
+    assert polars.lazy().with_columns(theirs).collect().rows() == [("z", True), ("z", True)]
+    if pl.__version__ == "2.1.0":
+        assert polars.select(theirs).rows() == [(True,)]
+        with pytest.raises(pl.exceptions.InvalidOperationError):
+            polars.with_columns(theirs)
+    expect_sql(
+        db,
+        """select 'z' = first_value(k) over(partition by k order by i)
+           from (values (0,'z'),(1,'z')) t(i,k) order by i""",
+        [(True,), (True,)],
+    )
+
+
 DEVIATIONS: tuple[tuple[str, Callable[[duckdb.DuckDBPyConnection], None]], ...] = (
     ("deviation-01-null-join-keys", null_join_keys),
     ("deviation-02-null-grouping-keys", null_grouping_keys),
@@ -730,6 +751,7 @@ DEVIATIONS: tuple[tuple[str, Callable[[duckdb.DuckDBPyConnection], None]], ...] 
     ("deviation-17-partitioned-windows", partitioned_windows),
     ("deviation-18-positional-access", positional_access),
     ("deviation-19-strict-fill-replacement", strict_fill_replacement),
+    ("deviation-20-single-group-over-comparison", single_group_over_comparison),
 )
 
 

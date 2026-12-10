@@ -163,6 +163,8 @@ SELECT ['id', col('amount').alias('total')]
   core-size evidence
 - [Final mutation audit](docs/final-mutation-audit.md): all survivor classifications and focused
   detections
+- [Mutation runbook](docs/mutation-runbook.md): the canonical 26-module scope and the authorized
+  procedure for the next campaign
 - [Injected bugs](docs/injected-bugs.md): the design faults and instructor sabotages
 - [Feedback tracker](docs/FEEDBACK_TRACKER.md): the status of every midterm feedback item
 
@@ -200,6 +202,17 @@ HYPOTHESIS_PROFILE=ci uv run pytest --cov=miniframe --cov-branch
 
 For a quicker local run use `uv run pytest`. Hypothesis uses the `dev` profile by default. Set
 `HYPOTHESIS_PROFILE` to `ci` or `mutation` to select a different profile.
+
+The `dev` and `ci` profiles generate random examples and print a `@reproduce_failure` blob for
+every failure. CI restores the Hypothesis example database before pytest and saves it afterwards,
+even after a test failure. The next compatible run therefore replays earlier counterexamples
+first. A counterexample still becomes a committed `@example` or regression test. The `mutation`
+profile is deterministic and uses no example database.
+
+`[tool.mutmut]` in `pyproject.toml` is the canonical mutation scope: every package module except
+the re-exporting `__init__.py` files and the exception declarations in `errors.py`, 26 modules in
+all. CI does not run mutation testing. A campaign needs explicit approval and follows the
+[runbook](docs/mutation-runbook.md).
 
 Timing benchmarks live in `tests/benchmarks/` and are excluded from the default run. Run them
 explicitly. The scale module runs the design document's scenarios on up to 1,000,000 rows and

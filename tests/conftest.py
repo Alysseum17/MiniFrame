@@ -1,10 +1,13 @@
 import os
+import sys
 
 import pytest
 from hypothesis import settings
+from mutation_support import recursion_limit
 
 from miniframe import column
 
+sys.setrecursionlimit(recursion_limit(os.environ, sys.getrecursionlimit()))
 column.DEBUG_INVARIANTS = True
 
 settings.register_profile("dev", max_examples=100, derandomize=False, print_blob=True)

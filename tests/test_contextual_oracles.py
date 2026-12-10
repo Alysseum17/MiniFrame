@@ -116,14 +116,20 @@ def assert_matches(result: mf.DataFrame, expected: Columns, *, approximate: bool
 
 
 def polars_result(case: Case) -> pl.DataFrame:
+    """Evaluate the case in Polars under one fixed execution policy.
+
+    Deviation 20: select and with_columns always run as LazyFrame queries. Polars 2.1.0's
+    eager path mis-shapes a scalar compared with an over result whose partition is a
+    single group of two or more rows, which its lazy path does not.
+    """
     frame = polars_frame(case.data)
     expr = to_polars(case.tree)
     if case.context == "agg":
         return frame.group_by(*case.keys, maintain_order=True).agg(expr.alias(OUT))
     wide = pl.repeat(expr, pl.len()) if case.tree.scalar else expr
     if case.context == "select":
-        return frame.select(wide.alias(OUT))
-    return frame.with_columns(wide.alias(OUT))
+        return frame.lazy().select(wide.alias(OUT)).collect()
+    return frame.lazy().with_columns(wide.alias(OUT)).collect()
 
 
 def polars_cell(value: object) -> object:
@@ -293,6 +299,60 @@ def test_pinned_contextual_forms(tree: Node, context: Context, data: Data) -> No
 )
 def test_pinned_grouped_forms(tree: Node, keys: tuple[str, ...], data: Data) -> None:
     check_case(Case("shared", "agg", tree, keys, data))
+
+
+NULL_STRING = lit_(None, String)
+NULL_FIRSTS_COMPARED = binary_(
+    "eq",
+    agg_("first", window_("cum_min", window_("cum_min", NULL_STRING))),
+    over_(agg_("first", window_("cum_min", NULL_STRING)), "k"),
+    Boolean,
+)
+LITERAL_COMPARED_WITH_GROUP_FIRST = binary_(
+    "eq", agg_("first", lit_("z", String)), over_(agg_("first", col_("k")), "k"), Boolean
+)
+
+
+def keyed(keys: list[CellValue]) -> Data:
+    """A frame with the given keys, j fixed at 0 and every other column null."""
+    data: Data = {"k": keys, "j": [0] * len(keys)}
+    for name in SCHEMA:
+        data.setdefault(name, [None] * len(keys))
+    return data
+
+
+@pytest.mark.parametrize("context", ["select", "with_columns"])
+@pytest.mark.parametrize(
+    ("tree", "keys", "cells"),
+    [
+        pytest.param(NULL_FIRSTS_COMPARED, ["x", "x"], [None, None], id="recovered-null"),
+        pytest.param(LITERAL_COMPARED_WITH_GROUP_FIRST, ["z", "z"], [True, True], id="one-group"),
+        pytest.param(
+            LITERAL_COMPARED_WITH_GROUP_FIRST,
+            ["z", "x", "z", None],
+            [True, False, True, None],
+            id="several-groups",
+        ),
+        pytest.param(LITERAL_COMPARED_WITH_GROUP_FIRST, ["z"], [True], id="singleton"),
+        pytest.param(LITERAL_COMPARED_WITH_GROUP_FIRST, [], [], id="empty"),
+    ],
+)
+def test_scalar_compared_with_partitioned_result(
+    tree: Node, keys: list[CellValue], cells: list[CellValue], context: Context
+) -> None:
+    """Design 4.5: the over side has the frame's height, so the comparison has one cell per row.
+
+    The recovered case is the minimized CI counterexample of deviation 20. The values are
+    hand-computed: a literal spreads to its context, first() of it is a scalar, and over
+    spreads each group's first value back to the group's rows.
+    """
+    case = Case("shared", context, tree, (), keyed(keys))
+    assert select_values(tree, rows_of(case.data)) == cells
+    check_case(case)
+    oracle = polars_result(case)
+    assert oracle.height == len(keys)
+    assert oracle.schema[OUT] == pl.Boolean
+    assert oracle[OUT].to_list() == cells
 
 
 def test_reference_model_matches_hand_computed_values() -> None:

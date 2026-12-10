@@ -109,13 +109,13 @@ The twelve numbered §6 cases below each require a documented choice and tests a
 
 | ID | Report reference | Category | Priority | Owner | Status | Required action and acceptance | Evidence, files and dependencies | Commit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| EF-072 | §§2, 10, 17, CI database restore | Reproducibility | High | P09 | TODO | Restore a compatible Hypothesis example cache before CI testing using a compatible key prefix. Verify isolation across incompatible environments and workflows. | `.github/workflows/ci.yml` has no cache. `.hypothesis/` ignored, `tests/conftest.py` profiles. EF-073. | Baseline `2364f59` |
-| EF-073 | §§10, 17, CI database save | Reproducibility | High | P09 | TODO | Save with a run-unique key after a failed job as well as a successful one. Prove a failing example persists and is restored in a later applicable run, with real CI evidence when available. | Report cites separate restore/save steps with `if: always()`. Tested local premise, remote untried. EF-072, EF-074. | Baseline `2364f59` |
-| EF-074 | §§2, 10, counterexample reproducibility | Reproducibility | High | P09 | TODO | Preserve random dev/ci, printed reproduction blobs, committed minimized regressions and isolated mutation settings. Verify pinned examples and versioned replay workflow including local database behavior. | Instructor observed 23 `@example`s. `tests/conftest.py`, `testing-audit.md`. Dependencies EF-038, EF-072–EF-073. | Baseline `2364f59` |
-| EF-075 | §§8, 13, 16–17, canonical mutation config | Mutation | High | P09 | TODO | Make `pyproject.toml` authoritative for module selection and derive any partitions from it. Verify scope in actual runner stats and update design §10.7. | Nine configured versus historical 23, instructor 25. `only_mutate`, `testing-audit.md`. EF-076–EF-077. | Baseline `2364f59` |
-| EF-076 | §13, 23 versus 25 modules | Mutation | High | P09 | TODO | Include all 25 instructor modules, explicitly covering `series.py` and `lazy/frame.py`, and document decisions for any new sources. Verify exact path list against §13. | `pyproject.toml`. Actual historical scopes in `testing-audit.md`. See EF-043, EF-075. | Historical `276fd03`. Baseline `2364f59` |
-| EF-077 | §16, instrumentation recursion | Mutation | High | P09 | TODO | Verify mutmut 3.8.1 instrumented/stats environment, deep plan case, and smallest mutation-only mitigation. Run full-scope stats and a small smoke. Ordinary recursion limit behavior stays stable. | Instructor 23-module stats failed with `RecursionError`. Candidate recursion limit 4000 under `MUTANT_UNDER_TEST`. `tests/conftest.py`, `test_deep_plans_are_optimized_without_extra_recursion`. See EF-075–EF-076. | Baseline `2364f59` |
-| EF-078 | §13, optional `type_check_command` | Mutation | Medium | P09 | DECISION REQUIRED | Evaluate type filtering as a separately labeled diagnostic if supported, or document deferral. Report filtered count, cost, and scope without changing comparable runtime scores. | Instructor 28 type-only survivors, option untried. `mutmut`, mypy, `pyproject.toml`. See EF-071, EF-079. | Baseline `2364f59` |
+| EF-072 | §§2, 10, 17, CI database restore | Reproducibility | High | P09 | PARTIAL | Restore a compatible Hypothesis example cache before CI testing using a compatible key prefix. Verify isolation across incompatible environments and workflows. | Baseline: no cache step; `.hypothesis/` ignored. Now `ci.yml` computes `hypothesis-v1-<job>-<profile>-<OS>-<arch>-<python impl-major.minor>-<hashFiles('uv.lock')>-` once, and `actions/cache/restore@55cc834` (v6.1.0, tag and commit verified with `git ls-remote` and the action source) restores `.hypothesis/examples` right before pytest, with that prefix as `restore-keys`. The prefix contains no commit SHA, so databases carry across commits. Lockfile, profile, OS, arch and Python changes produce disjoint prefixes (key script executed with simulated variables); Python other than 3.14 cannot resolve under the lock. The mutation profile has no database (`derandomize=True`). Structural validation with PyYAML and a checker against the pinned `action.yml` inputs and outputs; actionlint unavailable. Local copy/restore replay demonstrated. **Pending:** a real GitHub Actions run showing a restore. See P09 verification. | Pending human-reviewed commit |
+| EF-073 | §§10, 17, CI database save | Reproducibility | High | P09 | PARTIAL | Save with a run-unique key after a failed job as well as a successful one. Prove a failing example persists and is restored in a later applicable run, with real CI evidence when available. | Separate `actions/cache/save@55cc834` step after pytest. Key: the restore step's `cache-primary-key` output, i.e. prefix + `run_id-run_attempt`, one definition. Condition `always() && (steps.tests.outcome == 'success' \|\| steps.tests.outcome == 'failure')`: saves after failing tests, not after a skipped or cancelled pytest. Save errors, a missing path or an empty key are warnings in the action source, so the job result is pytest's. Locally: a failing ci-profile property wrote 19 database files, a copied database replayed `x=1000` in a reuse-only run, the no-database control ran no example, and the printed blob reproduced it. **Pending:** remote save after a real failed run and its restore in a later run. | Pending human-reviewed commit |
+| EF-074 | §§2, 10, counterexample reproducibility | Reproducibility | High | P09 | DONE | Preserve random dev/ci, printed reproduction blobs, committed minimized regressions and isolated mutation settings. Verify pinned examples and versioned replay workflow including local database behavior. | Profiles unchanged and probed through `tests/conftest.py`: dev 100 / ci 500 random with `print_blob`, database `<cwd>/.hypothesis/examples`; mutation 30, `derandomize=True`, no deadline, `print_blob`, database `None` (Hypothesis 6.170.17 disables it when derandomized, so no extra setting was added). AST count: 66 `@given` functions and 26 `@example` decorators (instructor observed 23), none removed. Versioned `@reproduce_failure('6.170.17', …)` replay verified. Workflow documented in `testing-audit.md` and design §10.3. | Pending human-reviewed commit |
+| EF-075 | §§8, 13, 16–17, canonical mutation config | Mutation | High | P09 | PARTIAL | Make `pyproject.toml` authoritative for module selection and derive any partitions from it. Verify scope in actual runner stats and update design §10.7. | `only_mutate` now lists 26 paths (was 9). Other settings unchanged and checked against mutmut 3.8.1 source: `fnmatch` path matching, all of `source_paths` copied, default `also_copy` adds `tests/`, `pyproject.toml`, `uv.lock`. `tests/test_mutation_configuration.py` ties the list to the package and also runs inside `mutants/`. Runbook derives partitions from the list (`docs/mutation-runbook.md`). Design §10.7, README and `testing-audit.md` updated; the nightly claim was corrected, as no such workflow exists. **Pending:** runner statistics showing mutants generated for all 26 modules (no mutmut command was run). | Pending human-reviewed commit |
+| EF-076 | §13, 23 versus 25 modules | Mutation | High | P09 | DONE | Include all 25 instructor modules, explicitly covering `series.py` and `lazy/frame.py`, and document decisions for any new sources. Verify exact path list against §13. | All 25 instructor paths, including `series.py` and `lazy/frame.py`, plus `expr_schema.py`; 26 unique existing paths, replicated `fnmatch` selection matches exactly 26 of 32 package files. Excluded (6 of 32 files): five `__init__.py` files that only re-export names or hold a docstring, and `errors.py` (exception declarations only). Historical 9-, 23- and 25-module results stay labeled as such. Runtime generation is tracked under EF-075. | Historical `276fd03`. Pending human-reviewed commit |
+| EF-077 | §16, instrumentation recursion | Mutation | High | P09 | PARTIAL | Verify mutmut 3.8.1 instrumented/stats environment, deep plan case, and smallest mutation-only mitigation. Run full-scope stats and a small smoke. Ordinary recursion limit behavior stays stable. | Source: `set_mutant_under_test` exports `MUTANT_UNDER_TEST` for every non-None name, including `""` (clean run), `"fail"`, `"stats"`, `"list_all_tests"` and mutant names in forked workers. `tests/conftest.py` sets `max(current, 4000)` when the variable is present (`tests/mutation_support.py`); no production change. Ordinary deep plan needs about 803 frames (passes at 803, fails at 799). Simulated-marker subprocesses: absent under dev/ci/mutation 1000; `stats`, empty and a mutant name 4000; preset 6000 kept; importing `miniframe` changes nothing. Deep plan passes under dev, ci, mutation and simulated markers. **Pending:** full 26-module stats, instrumented clean control, smoke and the deep plan under real trampolines. | Pending human-reviewed commit |
+| EF-078 | §13, optional `type_check_command` | Mutation | Medium | P09 | DONE (decision: defer) | Evaluate type filtering as a separately labeled diagnostic if supported, or document deferral. Report filtered count, cost, and scope without changing comparable runtime scores. | mutmut 3.8.1 supports `type_check_command` (list of strings, JSON output from mypy, pyright, pyrefly or ty). It runs once inside `mutants/` after generation, maps errors to mutated functions and records exit 37 "caught by type check", which stays in the total. Decision: leave it unset so the canonical P11 result remains comparable with the runtime-only method; mypy stays a CI gate. A later authorized diagnostic must report exit 37 separately. No cost or filtered count was measured. | Pending human-reviewed commit |
 | EF-079 | §§1, 8, 13, score definitions and raw totals | Measurement | Gate | P11 | TODO | Reconcile raw counts and denominator. Publish strict killed/total and inclusive (killed + timeout + runner error)/total as distinct measurements. Separate any untested, filtered or incomplete cases. | Instructor 5,431 / 6,393 and 6,209 / 6,393. `testing-audit.md`, README. See EF-078, EF-080, EF-089. | Baseline `2364f59` |
 | EF-080 | §§8, 13, runner errors and timeouts | Mutation | Gate | P11 | TODO | Classify raw exits and replay representative or ambiguous outcomes. Separate test-body failures, collection/import breakage, timeouts, tool issues and unresolved cases. Preserve the older 751/754 versus frozen 736-exit-255 distinction. | Instructor 40/769 reruns had failing tests. `eval._check_height` mutant 2 unresolved after 400s/900s. [Historical reconciliation](final-baseline.md#historical-and-local-metrics). See EF-079, EF-082, EF-089. | Historical `ccc3d25`, `276fd03`. Baseline `2364f59` |
 | EF-081 | §13, survivor classifications | Mutation | Gate | P11 | TODO | Triage each final survivor as real gap, justified noncontractual, unreachable, type-only, equivalent with proof/rationale, or unresolved. Investigate work-amount changes and defensible messages with cost/public contracts. | Instructor classified 1 real, 112 equivalent unverified, 28 type-only, 22 dead, 21 defensible. 9 work-amount and 14 wording changes are subsets discussed in report. EF-043, EF-067–EF-071, EF-089. | Baseline `2364f59` |
@@ -1124,6 +1124,301 @@ No full CI-profile coverage campaign was run in P08 (P07 holds the latest one; P
 - The 13 retained casts depend on validation that runs immediately before them. Removing them needs per-dtype validators, an arithmetic operand refactor or a tagged join pair, deferred as unrelated refactors.
 - The bind-time numeric check does not detect storage replaced *during* a reduction. That is unsupported mutation of internal buffers (design §4.4).
 - The timings come from one machine and one session.
+
+## P09 verification
+
+**Starting state.** Branch `dev` at HEAD `123423b` (`refactor(aggregate): make accumulator types explicit`), with a clean working tree. P00–P08 are inherited evidence.
+
+**Execution restriction.** P09 ran no mutation-tool command. That covers mutmut in any form: no generation, statistics, smoke or campaign, and no import of runner functions. The mutmut 3.8.1 behavior described here comes from reading its installed source (`configuration.py`, `__main__.py`, `stats.py`, `type_checking.py`, `mutation/trampoline.py`, `mutation/trampoline_templates.py`, `mutation/file_mutation.py`, `utils/file_utils.py`, `runners/harness.py`, `workers/isolation.py`). Its version comes from package metadata.
+
+### CI database cache
+
+| Element | Implementation and evidence |
+| --- | --- |
+| Original workflow | `push` and `pull_request` triggers, `contents: read`, one `checks` job, pinned checkout and setup-uv, then `uv sync --locked`, ruff, format, mypy and pytest with coverage under `HYPOTHESIS_PROFILE: ci`. No cache. |
+| Database path | `<cwd>/.hypothesis/examples`. The probes printed `DirectoryBasedExampleDatabase('/home/alysseum17/MiniFrame/.hypothesis/examples')` for dev and ci. CI runs pytest from the checkout root. Only `examples/` is cached, not `constants/` or `patches/`. |
+| Profile source | `HYPOTHESIS_PROFILE: ci` moved to job `env`, so the key and pytest read one value. |
+| Key step `hypothesis-key` | Runs after mypy. Writes `prefix=hypothesis-v1-$GITHUB_JOB-$HYPOTHESIS_PROFILE-$RUNNER_OS-$RUNNER_ARCH-<impl>-<major.minor>-<hashFiles('uv.lock')>-` to `$GITHUB_OUTPUT`. The Python identity comes from `uv run --locked python`. |
+| Restore step | `actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0`. `path: .hypothesis/examples`, `key: <prefix><run_id>-<run_attempt>`, `restore-keys: <prefix>`. It runs immediately before pytest. A prefix match restores the newest compatible entry from any commit. |
+| Save step | `actions/cache/save@55cc834… # v6.1.0` with `key: ${{ steps.hypothesis-restore.outputs.cache-primary-key }}`, so there is a single key definition. `if: always() && (steps.tests.outcome == 'success' \|\| steps.tests.outcome == 'failure')`. |
+| Pin verification | `git ls-remote https://github.com/actions/cache`: `refs/tags/v6.1.0` and `refs/tags/v6` resolve to `55cc834…`. That commit (2026-06-23, "Merge pull request #1768 from jasongin/readonly-cache") has `package.json` version 6.1.0. The other action pins are unchanged. |
+| Action source facts | `dist/restore-only` sets the `cache-primary-key` output before the lookup, so it exists on a miss. It is absent only when the cache service is unavailable or the event has no ref. `dist/save-only` `saveImpl` catches every error as a warning: a missing path, an empty key ("Key is not specified."), a reservation conflict or a denied write. The save step therefore never changes the job result. |
+| Structural validation | actionlint is not installed and was not added. A PyYAML 6.0.3 checker covered these points: <ul><li>YAML 1.1 loads `on` as boolean `True`, and the checker accounts for it; the triggers are unchanged.</li><li>Permissions, the unchanged commands, and the setup-uv inputs `0.13.9` and `3.14` are as before.</li><li>Every action is pinned to a 40-hex SHA, and step IDs are unique.</li><li>Every `steps.X` reference points to an earlier step, and expressions use only documented functions.</li><li>Restore and save inputs are a subset of the pinned `action.yml` inputs, and the save key names a real restore output.</li><li>The restore step sits immediately before pytest and the save step is last. The paths match, the key is prefix + run identity, `restore-keys` is the prefix, and nothing uses `continue-on-error`, a matrix or `pull_request_target`.</li></ul>A generic parser cannot validate all GitHub expression semantics. |
+| Key script executed | Run with simulated runner variables. Baseline and repeat gave the same `hypothesis-v1-checks-ci-Linux-X64-cpython-3.14-ef0ffb85…-`. A different lockfile, macOS/ARM64 or the dev profile each gave a disjoint prefix. `UV_PYTHON=3.13` fails, because the lock requires `==3.14.*`. |
+
+Static scenario review (no remote run):
+
+| # | Scenario | Expected behavior |
+| --- | --- | --- |
+| 1 | First run, no cache | The restore misses and only logs. pytest creates the database, and the save stores it under prefix + run id. |
+| 2 | Successful run | `tests.outcome == 'success'`, so the save runs. |
+| 3 | Failed pytest | `always()` reaches the save step and `outcome == 'failure'` saves the counterexample. The job stays failed. |
+| 4 | Later compatible run | `restore-keys` matches the newest entry for the prefix, and Hypothesis replays saved failures in its reuse phase. |
+| 5 | Rerun attempt | `run_attempt` increments, so the key is new. The restore can pick up the previous attempt's entry. |
+| 6 | Different lockfile | The lock hash changes the prefix, so the database starts fresh. |
+| 7 | Different Python | The implementation and version are in the prefix. The lock also rejects other minor versions. |
+| 8 | Different OS or arch | `RUNNER_OS` and `RUNNER_ARCH` are in the prefix, and cross-OS archives stay disabled. |
+| 9 | Pull-request scope | Writes go to the PR merge ref. The PR reads its own, base and default-branch caches, and its entries are invisible to other branches and PRs. Fork writes may be denied as a warning. No privileges were added. |
+| 10 | Earlier setup failure | The key, restore and tests steps are skipped by the implicit `success()`. `tests.outcome == 'skipped'`, so no save. A cancelled pytest gives `cancelled`, so no save. |
+
+**Local persistence experiment.** The ci profile ran through the project `conftest` as a plugin, in temporary working directories (`scratchpad/p09/persist`). The user's database was untouched.
+
+| Step | Result |
+| --- | --- |
+| Empty database. Property `@given(st.integers())` asserting `x < 1000` | Exit 1. Shrunk to `x=1000`, printed `@reproduce_failure('6.170.17', b'AEID6A==')`, and 19 files written to `examples/`. |
+| Copy to a fresh directory | `diff -r` identical. |
+| Restored copy, phases `explicit,reuse` only | Exit 1 on `x=1000`. |
+| Control without a database, same phases | No example executed; Hypothesis reported a skip. |
+| Fresh directory, blob decorator, `database=None` | Exit 1 on `x=1000`. |
+
+The restored-only failure plus the empty control shows replay from the database, not rediscovery. Real-suite evidence then arrived by chance. The full CI-profile run (below) stored a contextual-oracle counterexample in the local database. A later plain `HYPOTHESIS_PROFILE=dev` run of that node failed in 0.8 s with the same blob.
+
+### Profiles and mutation scope
+
+| Profile probe (with `conftest`) | max_examples | derandomize | print_blob | deadline | database |
+| --- | ---: | --- | --- | --- | --- |
+| dev | 100 | False | True | 200 ms | `<cwd>/.hypothesis/examples` |
+| ci | 500 | False | True | 200 ms | `<cwd>/.hypothesis/examples` |
+| mutation | 30 | True | True | None | None (Hypothesis disables it for derandomized runs) |
+
+AST count: 66 `@given` functions and 26 `@example` decorators. No existing test changed apart from `conftest.py`.
+
+**Mutation scope.** `only_mutate` grew from 9 to 26 sorted, unique paths:
+
+- the 25 instructor modules;
+- `miniframe/expr_schema.py`.
+
+A replicated `fnmatch` selection over `os.walk(source_paths)` matches 26 of the 32 package `.py` files, and every pattern matches a file. The 6 unmatched files are `miniframe/__init__.py`, `miniframe/io/__init__.py`, `miniframe/kernels/__init__.py`, `miniframe/lazy/__init__.py`, `miniframe/ops/__init__.py` and `miniframe/errors.py`. The five `__init__.py` files only re-export names or hold a docstring, and `errors.py` holds only exception declarations.
+
+These settings are unchanged: `process_isolation`, `forkserver_warmup`, `source_paths`, test selection, `also_copy` and the pytest benchmark exclusion. `tomllib` parses the file, and `uv.lock` is unchanged.
+
+`tests/test_mutation_configuration.py` adds 8 tests:
+
+- scope equals the package minus the exclusions, contains the instructor scope and `expr_schema.py`, and has no duplicates;
+- the copy and selection settings;
+- the recursion helper for five marker values and for the absent case.
+
+The scope test also works inside `mutants/`. `copy_src_dir` copies every source file, and the default `also_copy` includes `pyproject.toml`.
+
+### Recursion mitigation
+
+**Marker semantics (source).**
+
+- `set_mutant_under_test` exports `MUTANT_UNDER_TEST` for any non-None name, and an empty name counts.
+- `__main__.py` sets it as follows:
+
+| Line | Value |
+| --- | --- |
+| 242 | `fail` |
+| 251 | `""` |
+| 323 | `stats`, plus `MUTMUT_DEPENDENCY_DEPTH` |
+| 684 | `list_all_tests` |
+| 948 | `mutant_generation` |
+| 987 | `""`, the clean run, which aborts on failure |
+
+- `workers/isolation.py:588` and `:856` set mutant names in forked children.
+- `PytestRunner` runs `pytest.main` in-process inside `mutants/`.
+- Each trampoline call adds frames, and in stats mode it also adds `MutmutCallStack` bookkeeping.
+
+**Implementation.**
+
+- `tests/mutation_support.py` computes `max(current, 4000)` when the marker is present.
+- `tests/conftest.py` applies it at import, before collection.
+- No production module calls `setrecursionlimit`.
+
+**Ordinary deep plan.** It passes with a limit of 803 and fails at 799 with `RecursionError` at `column.py:161`. A limit of 4,000 leaves room for at least four times the frames.
+
+**Subprocess probes.** These ran ordinary pytest with a reporting plugin, and the marker was simulated.
+
+| Case | Limit at session start |
+| --- | ---: |
+| Marker absent, dev | 1000 |
+| Marker absent, ci | 1000 |
+| Marker absent, mutation | 1000 |
+| `stats` | 4000 |
+| `""` | 4000 |
+| `miniframe.ops.sort.x_argsort__mutmut_1` | 4000 |
+| 6000 set before conftest, `stats` | 6000 |
+| `import miniframe` with or without the marker | 1000 → 1000 |
+
+**Deep plan.** It passed under dev, ci, mutation, mutation with `stats`, mutation with `""`, and dev with a mutant name. Simulation does not add trampoline frames.
+
+### Instruction-monitor review (static)
+
+Trampoline dispatch lives in `mutmut/mutation/trampoline.py`, outside the `miniframe` path filter. The original copies and the mutants are compiled from `mutants/miniframe/` and counted there. mutmut does not use `sys.monitoring`. The P04 patches of `join._hash_key`, `sort._precedes`, `groupby.distinct_key`, `aggregate._IntegerTotal.update` and similar targets replace trampoline attributes that the original copies still look up by name. The growth tests compare ratios between sizes. No finite Hypothesis deadline exists under the mutation profile.
+
+The remaining risk is a mismatch between the imported and the executed `miniframe`, which would give zero counts. The clean instrumented run must pass these tests before P11 trusts results. A narrow ordinary run under `HYPOTHESIS_PROFILE=mutation` passed 69 of 69 tests:
+
+- `test_complexity.py`;
+- `test_instruction_growth.py`;
+- `test_mutation_configuration.py`;
+- `test_oracle_deviations.py`;
+- the deep-plan node.
+
+### Commands and results
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Ruff | `uv run --locked ruff check .` | exit 0 |
+| Format | `uv run --locked ruff format --check .` | exit 0, 94 files |
+| mypy | `uv run --locked mypy miniframe tests` | exit 0, 85 files |
+| Whitespace | `git diff --check`, plus `--no-index` for the 3 new files | exit 0 |
+| Dev suite | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q` | **4,527 passed**, 0 failed or skipped, 125.4 s, exit 0 (P08: 4,519) |
+| CI-profile coverage, run once | `env HYPOTHESIS_PROFILE=ci uv run --locked pytest --cov=miniframe --cov-branch` | **Exit 1: 4,526 passed, 1 failed**, 0 skipped, 518.5 s (520 s wall). Statements 3,500/3,512 = 99.66%, branches 1,329/1,344 = 98.88%, combined 99.44%; the 90% gate was reached. P07: 4,460 tests, 99.65%, 98.89%, 99.44%. |
+| H6/H7 | P07 scratch harness | 17 passed |
+| H2 | `pytest tests -k "h2 or H2"` | 6 passed |
+| Mutation-profile probe | the narrow selection above | 69 passed |
+
+**CI-profile failure: pre-existing, outside MiniFrame.**
+
+- **Failing node.** `test_contextual_oracles.py::test_generated_contextual_trees_match_independent_oracles[select-shared]` failed on `assert oracle.height == result.height` (`1 == 2`).
+- **Case.** In `select` on a 2-row frame, the tree is `first(cum_min(cum_min(lit(None: String)))) == first(cum_min(lit(None: String))).over(...)`. Its blob is `AXicc2R0ZGJ0ZHBkABGMDCAWFsgChkyOTI7MjoyOrI5sWNRwOoLNQUAAAlELXA==`.
+- **Same failure on committed code.** The blob applied with `database=None` to a `git archive` of HEAD `123423b` fails identically. P09 therefore did not cause it. P09 changed no production code or oracle, and the recursion limit stays at 1,000 in this run.
+- **MiniFrame agrees with the independent model.** `assert_matches` passed in every execution mode. Only the Polars comparison failed.
+- **Polars 2.1.0 is internally inconsistent.** For `pl.lit('z').first() == pl.col('k').first().over('k')` on 2 rows, eager `DataFrame.select` gives 1 row. Lazy `select` gives 2, and the over side alone gives 2. On the generated tree, lazy `select` gives 2 rows with and without optimizations, while eager gives 1.
+- **Hypothesis's hint is noise.** The reported `frame.py:139–140` lines are `__repr__`, which only formats the assertion message.
+- **Not fixed in P09.** Changing the contextual oracle is a test-semantics change outside P09. The CI gate was not rerun to obtain a pass.
+
+The counterexample is in the local `.hypothesis/examples`, which was left intact. Until a decision is made, local runs of that node will replay it and fail.
+
+### LOC
+
+| Measure | HEAD `123423b` | P09 working tree |
+| --- | ---: | ---: |
+| Expanded algorithmic core | 3,724 | 3,724 |
+| All production code | 4,306 | 4,306 |
+| Tests | 19,742 | 19,808 |
+
+There is no production diff.
+
+### Pending
+
+- A GitHub Actions run showing a save on failure and a later restore.
+- Canonical 26-module mutmut statistics, the instrumented clean control including the complexity tests, the deep plan under real trampolines, and a small smoke run. Procedure: `docs/mutation-runbook.md`. Each needs separate authorization.
+- A decision on the Polars eager-select discrepancy. Resolved in P09.1 below.
+
+### P09.1 verification
+
+**Scope.** P09.1 corrects the Polars execution path of the contextual oracle, which the reviewer approved. The original P09 run remains the historical result above: 4,526 passed, 1 failed, exit 1. Production code did not change.
+
+**Counterexample.** The minimized `Case` was recovered in full from the CI log:
+
+- **Context and domain:** `select`, shared.
+- **Data (2 rows):** `k = ['x', 'x']`, `j = [0, 0]`, and `a`, `b`, `f`, `p`, `s` and `c` all null.
+- **Tree:** `eq(first(cum_min(cum_min(lit(None: String)))), over(first(cum_min(lit(None: String))), keys=('k',)))`, with output dtype Boolean, non-scalar.
+
+The failure reproduced twice on the unchanged oracle before any edit: by replay from the preserved local database, and with the blob `AXicc2R0ZGJ0ZHBkABGMDCAWFsgChkyOTI7MjoyOrI5sWNRwOoLNQUAAAlELXA==` in a scratch copy.
+
+**Expected result, from design §4.5.**
+
+1. The literal is a scalar operand of a window, so it spreads to the context's 2 rows. Both `cum_min`s give `[null, null]`, and `first` gives a scalar null.
+2. `over('k')` has one group, `x`, of 2 rows. Its `first` is null, which spreads back to both rows.
+3. `==` is row-local and propagates null.
+
+Result: schema `{out: Boolean}`, shape `(2, 1)`, cells `[None, None]`.
+
+| Execution of the exact case | Schema | Shape | Values |
+| --- | --- | --- | --- |
+| 1. MiniFrame eager | out: Boolean | (2, 1) | None, None |
+| 2. MiniFrame plain lazy | out: Boolean | (2, 1) | None, None |
+| 3. MiniFrame optimized lazy | out: Boolean | (2, 1) | None, None |
+| 4. Python contextual reference (`select_values`) | Boolean | 2 cells | None, None |
+| 5. Polars 2.1.0 eager `DataFrame.select` | out: Boolean | **(1, 1)** | None |
+| 6. Polars `LazyFrame.select().collect()` | out: Boolean | (2, 1) | None, None |
+| 7. Polars lazy with `QueryOptFlags.none()` | out: Boolean | (2, 1) | None, None |
+
+**Cause.** In Polars 2.1.0, `DataFrame.select` is `self.lazy().select(...)._collect_eager(optimizations=QueryOptFlags._eager())`. `_eager()` disables all optimizations and sets the internal `eager` flag. Row 7 also disables all optimizations but leaves `eager` false, and it is correct. The same expression object and frame are used in rows 5–7.
+
+This rules out the neutral-tree translation, the `pl.repeat(…, pl.len())` scalar adaptation, the dtypes (a typed `pl.lit(None, pl.String)` with no casts) and the `pl.col("k")` partition. The defect is confined to Polars' eager flag.
+
+**Trigger.** The probes used `pl.lit('z').first() == pl.col('k').first().over('k')`:
+
+| Partition of `k` | Eager `select` | Eager `with_columns` |
+| --- | --- | --- |
+| One group of 2 or 3 rows: `[x,x]`, `[x,x,x]`, `[z,z]`, `[null,null]` | 1 row | `InvalidOperationError` |
+| Several groups: `[x,y]`, `[x,x,y]`, `[z,x,z,null]` | correct | correct |
+| Singleton or empty | correct | correct |
+
+Lazy `select` and lazy `with_columns` were correct in every case. Group-by aggregation showed no eager/lazy difference in the probes.
+
+**Fixed oracle policy.** In `polars_result`, `select` and `with_columns` now run as `frame.lazy().select(…).collect()` and `frame.lazy().with_columns(…).collect()`. `group_by().agg` stays eager, because no evidence showed a problem there.
+
+The policy is fixed before evaluation and never consults MiniFrame's output. Nothing is repeated, truncated or padded, and no engine is chosen by agreement. Everything else in the comparison is unchanged:
+
+- the generator and both translations;
+- scalar broadcasting from the tree's metadata;
+- the exact schema, height, dtype and cell assertions;
+- all three MiniFrame modes and the input-immutability check;
+- the exceptional-domain checks and the Hypothesis settings.
+
+**Permanent regressions.** `tests/test_contextual_oracles.py::test_scalar_compared_with_partitioned_result` has 10 cases: each of 5 trees, in both `select` and `with_columns`.
+
+| Case ID | Tree | Keys | Expected cells |
+| --- | --- | --- | --- |
+| `recovered-null` | recovered tree | `[x, x]` | `[None, None]` |
+| `one-group` | `first(lit('z')) == first(col k).over(k)` | `[z, z]` | `[True, True]` |
+| `several-groups` | same | `[z, x, z, None]` | `[True, False, True, None]` |
+| `singleton` | same | `[z]` | `[True]` |
+| `empty` | same | `[]` | `[]` |
+
+Each case runs these checks:
+
+- the reference model against the hand-written cells;
+- `check_case`, which compares all three MiniFrame modes with the reference and then compares Polars;
+- the exact height, `pl.Boolean` schema and cells of the corrected Polars result.
+
+With the old eager oracle restored in a scratch copy, exactly the four single-group cases failed (`recovered-null` and `one-group`, each in both contexts), and the other six passed.
+
+**Registry entry.** `deviation-20-single-group-over-comparison` was added to design §12 and `DEVIATIONS`, after entry 19, with IDs and order preserved. It is recorded as a Polars execution inconsistency, not a MiniFrame semantic choice. Its check asserts:
+
+- MiniFrame `select` and `with_columns`;
+- Polars lazy `select` and `with_columns`;
+- DuckDB `first_value(k) over(partition by k order by i)`, which gives two true values.
+
+It asserts the eager 1-row result and the eager `InvalidOperationError` only when `pl.__version__ == "2.1.0"`, so the check does not require Polars to stay wrong.
+
+**Focused verification.**
+
+| Check | Result |
+| --- | --- |
+| Original node, database replay, unchanged oracle | failed `1 == 2` |
+| Blob in scratch copy, unchanged oracle | failed `1 == 2` |
+| Original node, database replay, corrected oracle | passed (database preserved) |
+| Blob in scratch copy, corrected oracle | `DidNotReproduce`: the case now passes |
+| New regressions | 10 passed |
+| `tests/test_contextual_oracles.py`, dev / ci | 211 passed (17.2 s) / 211 passed (84.1 s) |
+| Contextual select property, ci profile, `--hypothesis-seed` 0–4 | all passed (12–14 s per seed) |
+| Deviation tests | 21 passed |
+| Contextual, DataFrame-oracle, expression fuzz and property, grouped-context, operator-contract and deviation modules, dev | 1,123 passed |
+
+A scratch counting plugin confirmed that the external comparison stays active for every recorded seed:
+
+| Seed | Polars comparisons | `select` / `with_columns` | Rows compared | Single-group trigger cases |
+| --- | ---: | --- | ---: | ---: |
+| 0 | 500 | 295 / 205 | 3,199 | 39 |
+| 1 | 500 | 336 / 164 | 3,004 | 49 |
+| 2 | 500 | 306 / 194 | 3,001 | 45 |
+| 3 | 500 | 324 / 176 | 3,140 | 55 |
+| 4 | 500 | 310 / 190 | 3,066 | 42 |
+
+**Final gates.**
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Ruff | `uv run --locked ruff check .` | exit 0 |
+| Format | `uv run --locked ruff format --check .` | exit 0, 94 files |
+| mypy | `uv run --locked mypy miniframe tests` | exit 0, 85 files. The first attempt flagged the `keyed` helper's dict typing; it was fixed before the suites ran. |
+| Whitespace | `git diff --check`, plus `--no-index` for the new files | exit 0 |
+| Dev suite | `env HYPOTHESIS_PROFILE=dev uv run --locked pytest -q` | **4,538 passed**, 0 failed or skipped, 121.7 s, exit 0 |
+| CI-profile coverage, run once after the correction | `env HYPOTHESIS_PROFILE=ci uv run --locked pytest --cov=miniframe --cov-branch` | **4,538 passed**, 0 failed or skipped, 526.1 s (528 s wall), exit 0. Statements 3,500/3,512 = 99.66%, branches 1,329/1,344 = 98.88%, combined 99.44%; 90% gate reached. |
+
+The 4,538 tests are 4,527 plus the 10 regressions plus 1 deviation case.
+
+**Scope wording corrected.** The package has 32 Python files. 26 are mutated and 6 are excluded: 5 `__init__.py` files (`miniframe/`, `io/`, `lazy/` re-export; `kernels/`, `ops/` docstring only) and `errors.py`. The corrections are in `docs/mutation-runbook.md`, `docs/testing-audit.md`, design §10.7, EF-076 and the P09 section above. `only_mutate` is unchanged.
+
+The runbook now qualifies the growth-ratio statement. Per-call overhead can shift a measured ratio when the operation mix changes with input size. The clean instrumented run remains pending.
+
+**Status.** EF-072, EF-073, EF-075 and EF-077 stay PARTIAL until the remote and real-runner checks run. No mutation-tool command was executed.
 
 ## Report coverage
 

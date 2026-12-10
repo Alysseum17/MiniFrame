@@ -1,5 +1,96 @@
 # MiniFrame quality audit
 
+## Current CI and mutation configuration
+
+This section describes the configuration after P09. Nothing in it is a new measurement of mutation
+results.
+
+**Hypothesis profiles.**
+
+| Profile | Examples | Generation | `print_blob` | Example database |
+| --- | ---: | --- | --- | --- |
+| `dev` | 100 | random | on | `.hypothesis/examples` under the working directory |
+| `ci` | 500 | random | on | `.hypothesis/examples` under the working directory |
+| `mutation` | 30 | `derandomize=True`, no deadline | on | none |
+
+In Hypothesis 6.170.17, `derandomize=True` turns the example database off, so a mutation-profile run
+never reads or writes `.hypothesis/examples`. Probes that loaded `tests/conftest.py` under each
+`HYPOTHESIS_PROFILE` value confirmed all of these settings.
+
+**CI example database.** `.github/workflows/ci.yml` sets `HYPOTHESIS_PROFILE: ci` for the whole job.
+After the lint, format and mypy steps, it runs three steps around pytest:
+
+1. **Key.** A step computes this prefix:
+   ```text
+   hypothesis-v1-<job>-<profile>-<runner OS>-<runner arch>-<python implementation>-<major.minor>-<hashFiles('uv.lock')>-
+   ```
+2. **Restore.** `actions/cache/restore` at commit `55cc834` (v6.1.0) restores `.hypothesis/examples`
+   before pytest. Its key is the prefix followed by `<run_id>-<run_attempt>`, and its restore key is
+   the prefix alone. A later run therefore receives the newest database saved under the same
+   prefix, on any commit.
+3. **Save.** `actions/cache/save` at the same commit stores the directory under the restore step's
+   `cache-primary-key` output. The condition is
+   `always() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure')`.
+
+The save condition has these effects:
+
+- **Failure.** A run whose pytest step failed still saves the counterexamples it found.
+- **Skip or cancellation.** No save is attempted when pytest was skipped by an earlier failure or
+  cancelled.
+- **Job result.** The save action turns every error into a warning, so it can neither fail a passing
+  job nor pass a failing one.
+- **Missing database.** A missing directory logs a warning and saves nothing.
+
+Cache keys are immutable. A rerun therefore increments `run_attempt` and saves under a new key.
+
+**Cache scope.**
+
+- **Push runs** save in their branch's scope.
+- **`pull_request` runs** save in the pull request's merge-ref scope. They can read caches from the
+  base and default branches, but no other branch or pull request reads theirs.
+- **Fork pull requests** may be denied cache writes. The action reports that as a warning.
+
+The workflow keeps `contents: read` and does not use `pull_request_target`. The cache is a
+convenience, not an integrity mechanism. A failure found in CI must still become a committed
+`@example` or regression test.
+
+**Local evidence for the database premise.** The experiment used the `ci` profile and a temporary
+working directory, so the user's database was untouched.
+
+1. A property failing for `x >= 1000` failed and shrank to `x=1000`. It printed
+   `@reproduce_failure('6.170.17', b'AEID6A==')` and wrote 19 files to an empty database.
+2. A copy of that database in a fresh directory, run with only the `explicit` and `reuse` phases,
+   failed on `x=1000`.
+3. The same restricted run without a database executed no example, and Hypothesis reported a skip.
+4. The blob decorator with `database=None` reproduced `x=1000`.
+
+These steps show that a restored database replays the failure. They do not show that GitHub
+Actions restored or saved anything. That needs the logs of a real workflow run, which are still
+pending.
+
+**Reproducing a CI failure.**
+
+1. Find the failing test node in the log.
+2. Rerun it locally with `HYPOTHESIS_PROFILE=ci`, or apply the printed versioned
+   `@reproduce_failure` blob under the locked Hypothesis version.
+3. Minimize the failure and understand it.
+4. Add a permanent `@example` or regression test.
+5. Fix the defect.
+6. Remove the temporary blob decorator.
+
+**Mutation configuration.** `[tool.mutmut] only_mutate` in `pyproject.toml` is the canonical scope:
+the 25 instructor modules plus `miniframe/expr_schema.py`, 26 of the package's 32 Python files.
+The 6 excluded files, `miniframe/__init__.py`, `miniframe/io/__init__.py`, `miniframe/kernels/__init__.py`, `miniframe/lazy/__init__.py`, `miniframe/ops/__init__.py` and `miniframe/errors.py`, contain no function
+bodies. `tests/test_mutation_configuration.py`
+checks the list against the package.
+
+`tests/conftest.py` raises the recursion limit to 4,000 when mutmut's `MUTANT_UNDER_TEST` variable is
+present. `type_check_command` stays unset.
+
+No mutation command ran in P09, so the real statistics run, the instrumented clean control and a
+smoke run are still pending. The [mutation runbook](mutation-runbook.md) describes the preflight,
+isolation, outcome accounting and score definitions for that future campaign.
+
 ## Final frozen mutation campaign
 
 The completed full campaign ran against `276fd03afa3acf9b798d9e0be604035a2350ebc1` on `dev`. Its persistent root is
@@ -436,7 +527,7 @@ The 12-step FrameMachine now uses typed predicates, simultaneous column updates,
 
 - `dev` and `ci` randomize 100 and 500 examples respectively. `mutation` is deterministic, uses 30 examples and has no deadline. Both machines inherit the active budget. The three-way join retains 120 dev examples, and the external grouped-expression Polars comparison caps each profile at 40 examples to limit the cost of running the external engine.
 - All profiles enable `print_blob`. To replay a failure, use the printed `@reproduce_failure(version, blob)` locally with the reported Hypothesis version and run the failing test node. Keep the minimized input as an `@example` or a deterministic regression that tests the documented behavior, then remove the temporary blob decorator. Stateful failures can be saved as a focused sequence of the failing operations.
-- The local `.hypothesis/examples` database is ignored by Git. CI database caching was considered and left out of the workflow. Committed regressions replay on fresh runners and remain available after any cache expiry.
+- The local `.hypothesis/examples` database is ignored by Git. At Patch 17, CI database caching was left out. P09 added it (see [Current CI and mutation configuration](#current-ci-and-mutation-configuration)). Committed regressions still replay on fresh runners and after any cache expiry.
 - The two Arrow deadline flakes reproduced on empty inputs in fresh processes. The first `pa.array` loaded pandas and took 369.97 ms in a standalone measurement. The next took 0.03 ms. A fixture initializes the adapter before the two affected properties run and leaves their per-example deadlines in effect. Explicit empty inputs preserve the observed cases.
 
 ### Patch 18 oracle verification
