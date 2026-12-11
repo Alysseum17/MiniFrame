@@ -161,26 +161,33 @@ SELECT ['id', col('amount').alias('total')]
 - [MF1 format](docs/mf1-format.md): the binary file layout
 - [Testing audit](docs/testing-audit.md): final coverage, mutation, fault-injection, benchmark and
   core-size evidence
-- [Final mutation audit](docs/final-mutation-audit.md): all survivor classifications and focused
-  detections
-- [Mutation runbook](docs/mutation-runbook.md): the canonical 26-module scope and the authorized
-  procedure for the next campaign
+- [Release mutation audit](docs/release-mutation-audit.md): the final 26-module campaign, its
+  survivor ledger and the final verification
+- [Final mutation audit](docs/final-mutation-audit.md): the historical 23-module campaign at
+  `276fd03`
+- [Mutation runbook](docs/mutation-runbook.md): the canonical 26-module scope, the campaign
+  procedure and bounded follow-up replays
 - [Injected bugs](docs/injected-bugs.md): the design faults and instructor sabotages
+- [Final adversarial audit](docs/final-adversarial-audit.md): the historical-fault replay, fresh faults
+  and randomized campaigns before the release freeze
 - [Feedback tracker](docs/FEEDBACK_TRACKER.md): the status of every midterm feedback item
+- [Final feedback tracker](docs/FINAL_FEEDBACK_TRACKER.md): the status of every final-report item
 
 ## Status
 
 The design document's MVP and both selected extensions, partitioned windows and LazyFrame, are
-implemented and tested. Counted with cloc under the midterm Appendix A classification, the
-algorithmic core has 3,557 lines, or 3,218 without the judgment files added since that count was made
-(`docs/testing-audit.md`).
+implemented and tested. Counted with cloc 2.10 under the midterm Appendix A classification, the
+algorithmic core has 3,724 lines: 3,583 in the original classified files without the test-only
+sort-merge join, plus 141 in `expr_schema.py`. The whole package has 4,306 code lines
+([release mutation audit](docs/release-mutation-audit.md)).
 
-The [frozen mutation campaign](docs/testing-audit.md#final-frozen-mutation-campaign) ran 5,905
-mutants across 23 modules at `276fd03afa3acf9b798d9e0be604035a2350ebc1`. Its strict score was
-83.66%. The instructor-methodology figure was 96.33%, including 736 mutmut runner errors mapped
-to timeout. All 217 survivors were reviewed. Focused regression checks detected all 40 identified
-testing gaps in separate runs. The original campaign results are preserved. The submission suite passed
-3,032 tests in the CI profile with 99.34% combined statement and branch coverage.
+The [release mutation campaign](docs/release-mutation-audit.md) ran all 6,843 mutants of the
+26-module scope at `b1e6b655eefc172d3905d0a52a186a959b2499d6`: 5,787 killed, 226 survived, 11
+timeouts and 819 runner errors (exit 255). The strict score is 84.57%; the instructor-method score,
+which counts timeouts and runner errors, is 96.70%. Every survivor is classified. Eight were genuine
+testing gaps; the new regressions kill all eight in targeted mutmut replays, which are reported
+separately from the frozen score. The earlier 23-module campaign at `276fd03` is kept as
+[history](docs/final-mutation-audit.md).
 
 ## Development
 

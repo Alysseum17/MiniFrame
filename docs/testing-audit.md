@@ -87,11 +87,18 @@ checks the list against the package.
 `tests/conftest.py` raises the recursion limit to 4,000 when mutmut's `MUTANT_UNDER_TEST` variable is
 present. `type_check_command` stays unset.
 
-No mutation command ran in P09, so the real statistics run, the instrumented clean control and a
-smoke run are still pending. The [mutation runbook](mutation-runbook.md) describes the preflight,
-isolation, outcome accounting and score definitions for that future campaign.
+No mutation command ran in P09. P11 then ran, with authorization, the real statistics run, the
+instrumented clean control (4,540 passed), a smoke run and the full 26-module campaign at
+`b1e6b65`: 6,843 mutants, 84.57% strict and 96.70% inclusive. The results, the triage of all 226
+survivors and the final verification are in the [release mutation audit](release-mutation-audit.md);
+the procedure is in the [mutation runbook](mutation-runbook.md). The remote GitHub Actions cache
+evidence is still pending, because the P09 workflow has not been pushed.
 
 ## Final frozen mutation campaign
+
+This is the historical 23-module campaign at `276fd03`. The release campaign at `b1e6b65` is
+described in the [release mutation audit](release-mutation-audit.md). The anchor keeps its name for
+existing links.
 
 The completed full campaign ran against `276fd03afa3acf9b798d9e0be604035a2350ebc1` on `dev`. Its persistent root is
 `~/.local/state/miniframe/mutation/276fd03afa3acf9b798d9e0be604035a2350ebc1/`.

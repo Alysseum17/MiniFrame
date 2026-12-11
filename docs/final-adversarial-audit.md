@@ -65,7 +65,7 @@ The 26 remaining hypotheses became fresh faults F01–F26. F27–F30 were added 
 - the S01 smoke output;
 - `tests/instruction_monitor.py` and `tests/test_instruction_growth.py`, read for the F15 probe.
 
-None of F27–F30 targets those areas. A draft F29 (rolling expiry off by one) was discarded as a variant of design fault D09.
+None of F27–F30 targets those areas. Only F01–F26 are therefore pre-test faults; F27–F30 were designed after this limited test exposure. A draft F29 (rolling expiry off by one) was discarded as a variant of design fault D09.
 
 ## 3. Methodology
 
@@ -496,6 +496,8 @@ The 4,540 tests are the P09.1 count of 4,538 plus the two `test_contextual_group
 | Expanded algorithmic core | 3,724 |
 | All production code | 4,306 |
 | Tests (incl. benchmarks) | 19,868 → 19,906 |
+
+**P11C correction.** 19,906 adds only the 38 new code lines in `conftest.py` and `test_instruction_growth.py`. It omits the new 35-line opt-in benchmark `tests/benchmarks/test_construction_growth.py`, although the row includes benchmarks. The correct count at `b1e6b65` is 19,941 (cloc 2.10; 19,543 outside `tests/benchmarks/`). See the [release mutation audit](release-mutation-audit.md).
 
 **Release review.** No release-blocking inconsistency was found:
 

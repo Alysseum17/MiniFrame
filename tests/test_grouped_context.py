@@ -343,6 +343,18 @@ INVALID = [
         "cannot cast Boolean to Float64",
         id="cast",
     ),
+    pytest.param(
+        (col("b").cast(Float64) + A).sum(),
+        ComputeError,
+        "cannot cast Boolean to Float64",
+        id="cast-left-of-binary",
+    ),
+    pytest.param(
+        (A * col("b").cast(Float64)).max(),
+        ComputeError,
+        "cannot cast Boolean to Float64",
+        id="cast-right-of-binary",
+    ),
 ]
 
 

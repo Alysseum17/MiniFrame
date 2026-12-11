@@ -590,6 +590,11 @@ def test_group_operand_metadata_matches_execution(
     assert (actual.dtype, isinstance(actual, Scalar)) == (dtype, scalar)
 
 
+NULL_BOOL = lit(None).cast(Boolean)
+TYPED_NULL = "expected numeric dtype, got Boolean"
+RAW_BOOL = "expected a numeric operand, got bool"
+
+
 @pytest.mark.parametrize(
     ("expr", "message"),
     [
@@ -623,6 +628,19 @@ def test_group_operand_metadata_matches_execution(
             col("i").fill_null(True), "Int64 cannot store bool at position 0", id="strict-fill"
         ),
         pytest.param(-lit(None), "an untyped null needs a dtype to broadcast", id="negate-null"),
+        *[
+            pytest.param(col("i") + operand, message, id=f"known-null-{name}")
+            for name, operand, message in [
+                ("null-and-null", NULL_BOOL & NULL_BOOL, TYPED_NULL),
+                ("null-and-true", NULL_BOOL & lit(True), TYPED_NULL),
+                ("null-and-false", NULL_BOOL & lit(False), RAW_BOOL),
+                ("null-or-false", NULL_BOOL | lit(False), TYPED_NULL),
+                ("null-or-true", NULL_BOOL | lit(True), RAW_BOOL),
+                ("null-comparison", lit(None).cast(Int64) == 1, TYPED_NULL),
+                ("null-sum-comparison", lit(None).cast(Int64) + 1 == 1, TYPED_NULL),
+                ("not-null", ~NULL_BOOL, TYPED_NULL),
+            ]
+        ],
     ],
 )
 def test_invalid_group_operand_uses_kernel_diagnostic(expr: Expr, message: str) -> None:

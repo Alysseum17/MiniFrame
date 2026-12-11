@@ -1,7 +1,9 @@
 # Mutation campaign runbook
 
-This is the procedure for the next full mutation campaign (P11). No campaign has run against the
-current scope or code. **Every mutation command below needs separate human authorization before it
+This is the procedure the P11 release campaign followed. That campaign ran all 6,843 mutants of the
+26-module scope at `b1e6b655eefc172d3905d0a52a186a959b2499d6`; its results and triage are in the
+[release mutation audit](release-mutation-audit.md). Any further campaign follows the same steps.
+**Every mutation command below needs separate human authorization before it
 runs.** That includes `mutmut run`, a smoke run on a few mutants, and the instrumented clean and
 statistics phases that `mutmut run` performs first. Reading the installed mutmut source and running
 ordinary pytest are not mutation commands.
@@ -194,11 +196,41 @@ Classify every survivor by evidence into one of these classes:
 - type-only;
 - unreachable under documented invariants;
 - a noncontractual change;
+- a mutation tool limitation, with the existing test that detects the mutant once it is activated;
 - unresolved.
+
+**Import-time code.** mutmut 3.8.1 activates a mutant before its forked worker imports the package,
+so a factory called at import time does run mutated. Its statistics, however, attribute every
+trampoline hit made during collection to the first test that runs, so such a mutant is checked
+against that single test only. In P11 this affected the 59 reduction-registry factory survivors in
+`kernels/aggregate.py`.
+
+## Diagnostic and targeted replays
+
+These are bounded follow-ups. They never write into the frozen campaign root and never replace its
+outcomes.
+
+- **Isolation.** Copy the owning campaign's work directory elsewhere (a reflink copy is enough),
+  delete its `.venv` and run `uv sync --locked --offline` in the copy, so the editable install
+  points to the copy. Check that `miniframe.__file__` lies under the copy's `mutants/`.
+- **Worker-equivalent replay.** Call `set_mutant_under_test(id)` and then
+  `PytestRunner().run_tests` with `tests_for_mutant_names([id])` from the copy's statistics, as the
+  forkserver worker does. An exception escaping pytest is what the worker records as exit 255.
+- **Manual activation.** The same, with an explicit test list. Label the result as a manual
+  targeted fault replay; it is never a mutmut verdict.
+- **Targeted mutmut replay after new tests.** Put the strengthened tests into a fresh copy and run
+  `mutmut run <explicit IDs>`. mutmut lists the tests, reports the new ones and collects statistics
+  for them before it runs the named mutants. Check that the new tests are mapped to the mutated
+  function in `mutants/mutmut-stats.json`.
+- **Possible nontermination.** Run the smallest witness under `timeout` and `prlimit` (CPU and
+  address space) in the copy; never change machine-wide limits.
 
 ## Historical scopes
 
-These results describe earlier code and scopes. None of them covers `expr_schema.py` or the P08 code.
+The current result is the P11 release campaign: `b1e6b65`, 26 modules, 6,843 mutants, 5,787
+killed, 226 survived, 11 timeouts (exit −24) and 819 runner errors (exit 255); 84.57% strict and
+96.70% inclusive. The results below describe earlier code and scopes. None of them covers
+`expr_schema.py` or the P08 code.
 
 | Campaign | Source | Modules | Mutants | Result |
 | --- | --- | ---: | ---: | --- |

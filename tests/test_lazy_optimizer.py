@@ -465,6 +465,25 @@ def test_kleene_truth_table_is_preserved() -> None:
     assert query.collect().rows() == [(True, True, 0)]
 
 
+def test_collect_runs_the_optimized_plan_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default collect executes the merged filter once; optimize=False runs both as built."""
+    eager_filter = DataFrame.filter
+    calls: list[Expr] = []
+
+    def counted(frame: DataFrame, predicate: Expr) -> DataFrame:
+        calls.append(predicate)
+        return eager_filter(frame, predicate)
+
+    monkeypatch.setattr(DataFrame, "filter", counted)
+    query = DataFrame({"a": [1, 2, 3]}).lazy().filter(col("a") > 1).filter(col("a") < 3)
+    counts = []
+    for run in (query.collect, lambda: query.collect(optimize=False)):
+        calls.clear()
+        assert run().rows() == [(2,)]
+        counts.append(len(calls))
+    assert counts == [1, 2]
+
+
 def test_chains_combine_in_order() -> None:
     def build(frame: Frame) -> Frame:
         return frame.filter(A > -5).filter(B).filter(A < 100).filter(col("f") < 2.0)
