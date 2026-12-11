@@ -161,8 +161,10 @@ SELECT ['id', col('amount').alias('total')]
 - [MF1 format](docs/mf1-format.md): the binary file layout
 - [Testing audit](docs/testing-audit.md): final coverage, mutation, fault-injection, benchmark and
   core-size evidence
-- [Release mutation audit](docs/release-mutation-audit.md): the final 26-module campaign, its
-  survivor ledger and the final verification
+- [Final mutation report](docs/final-mutation-report.md): the final confirmation campaign on the
+  release candidate, its per-mutant comparison with the previous campaign and the release limits
+- [Release mutation audit](docs/release-mutation-audit.md): the first 26-module campaign at
+  `b1e6b65`, its survivor ledger and the P11C verification
 - [Final mutation audit](docs/final-mutation-audit.md): the historical 23-module campaign at
   `276fd03`
 - [Mutation runbook](docs/mutation-runbook.md): the canonical 26-module scope, the campaign
@@ -181,13 +183,19 @@ algorithmic core has 3,724 lines: 3,583 in the original classified files without
 sort-merge join, plus 141 in `expr_schema.py`. The whole package has 4,306 code lines
 ([release mutation audit](docs/release-mutation-audit.md)).
 
-The [release mutation campaign](docs/release-mutation-audit.md) ran all 6,843 mutants of the
-26-module scope at `b1e6b655eefc172d3905d0a52a186a959b2499d6`: 5,787 killed, 226 survived, 11
-timeouts and 819 runner errors (exit 255). The strict score is 84.57%; the instructor-method score,
-which counts timeouts and runner errors, is 96.70%. Every survivor is classified. Eight were genuine
-testing gaps; the new regressions kill all eight in targeted mutmut replays, which are reported
-separately from the frozen score. The earlier 23-module campaign at `276fd03` is kept as
-[history](docs/final-mutation-audit.md).
+The default suite has 4,557 tests and 19,983 lines of test code. Under the CI profile, coverage is
+99.66% of statements, 98.88% of branches and 99.44% combined
+([release mutation audit](docs/release-mutation-audit.md#7-final-candidate-and-verification)).
+
+The [final confirmation campaign](docs/final-mutation-report.md) ran all 6,843 mutants of the
+26-module scope against the release candidate `e4c8fe36e7a36e5f296eecaaac8e47a3246abc34` and its
+4,557 tests: 5,793 killed, 218 survived, 13 timeouts and 819 runner errors (exit 255). The strict
+score is 84.66%. The instructor-method score, which also counts timeouts and runner errors, is
+96.81%; those two outcomes are not demonstrated semantic kills. Compared mutant by mutant with the
+earlier [release campaign](docs/release-mutation-audit.md) at `b1e6b65`, which has the same
+production code and mutants, all eight genuine testing gaps found there are now killed and no
+mutant newly survives. Every remaining survivor keeps its earlier classification. The earlier
+23-module campaign at `276fd03` is kept as [history](docs/final-mutation-audit.md).
 
 ## Development
 

@@ -91,14 +91,22 @@ No mutation command ran in P09. P11 then ran, with authorization, the real stati
 instrumented clean control (4,540 passed), a smoke run and the full 26-module campaign at
 `b1e6b65`: 6,843 mutants, 84.57% strict and 96.70% inclusive. The results, the triage of all 226
 survivors and the final verification are in the [release mutation audit](release-mutation-audit.md);
-the procedure is in the [mutation runbook](mutation-runbook.md). The remote GitHub Actions cache
-evidence is still pending, because the P09 workflow has not been pushed.
+the procedure is in the [mutation runbook](mutation-runbook.md).
+
+P11D then ran one confirmation campaign with the same infrastructure, scope and mutants against the
+release candidate `e4c8fe3` and its 4,557 tests. This is the current result: 5,793 killed, 218
+survived, 13 timeouts and 819 runner errors (exit 255); 84.66% strict and 96.81% inclusive. All
+eight testing gaps found at `b1e6b65` are killed, and no mutant newly survives. Two `to_float`
+mutants changed from killed to timeout; the bounded diagnosis is in the
+[final mutation report](final-mutation-report.md), which also has the per-mutant comparison. The
+remote GitHub Actions cache evidence is still pending, because the P09 workflow has not been pushed.
 
 ## Final frozen mutation campaign
 
 This is the historical 23-module campaign at `276fd03`. The release campaign at `b1e6b65` is
-described in the [release mutation audit](release-mutation-audit.md). The anchor keeps its name for
-existing links.
+described in the [release mutation audit](release-mutation-audit.md), and the final confirmation
+campaign at `e4c8fe3` in the [final mutation report](final-mutation-report.md). The anchor keeps its
+name for existing links.
 
 The completed full campaign ran against `276fd03afa3acf9b798d9e0be604035a2350ebc1` on `dev`. Its persistent root is
 `~/.local/state/miniframe/mutation/276fd03afa3acf9b798d9e0be604035a2350ebc1/`.

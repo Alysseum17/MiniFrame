@@ -1,8 +1,10 @@
 # Mutation campaign runbook
 
-This is the procedure the P11 release campaign followed. That campaign ran all 6,843 mutants of the
+This is the procedure the P11 release campaigns followed. The first ran all 6,843 mutants of the
 26-module scope at `b1e6b655eefc172d3905d0a52a186a959b2499d6`; its results and triage are in the
-[release mutation audit](release-mutation-audit.md). Any further campaign follows the same steps.
+[release mutation audit](release-mutation-audit.md). The final confirmation campaign (P11D) reused
+the same scripts, inventory and partition against `e4c8fe36e7a36e5f296eecaaac8e47a3246abc34`; see
+the [final mutation report](final-mutation-report.md). Any further campaign follows the same steps.
 **Every mutation command below needs separate human authorization before it
 runs.** That includes `mutmut run`, a smoke run on a few mutants, and the instrumented clean and
 statistics phases that `mutmut run` performs first. Reading the installed mutmut source and running
@@ -227,10 +229,12 @@ outcomes.
 
 ## Historical scopes
 
-The current result is the P11 release campaign: `b1e6b65`, 26 modules, 6,843 mutants, 5,787
-killed, 226 survived, 11 timeouts (exit −24) and 819 runner errors (exit 255); 84.57% strict and
-96.70% inclusive. The results below describe earlier code and scopes. None of them covers
-`expr_schema.py` or the P08 code.
+The current result is the P11D confirmation campaign: `e4c8fe3`, 26 modules, 6,843 mutants,
+4,557 tests, 5,793 killed, 218 survived, 13 timeouts (exit −24) and 819 runner errors (exit 255);
+84.66% strict and 96.81% inclusive ([final mutation report](final-mutation-report.md)). The P11B
+campaign at `b1e6b65` had the same production code and mutants with 4,540 tests: 5,787 killed, 226
+survived, 11 timeouts and 819 runner errors; 84.57% strict and 96.70% inclusive. The results below
+describe earlier code and scopes. None of them covers `expr_schema.py` or the P08 code.
 
 | Campaign | Source | Modules | Mutants | Result |
 | --- | --- | ---: | ---: | --- |
