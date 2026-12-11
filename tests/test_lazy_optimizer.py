@@ -23,7 +23,7 @@ from miniframe import (
     lit,
 )
 from miniframe.dtype import INT64_MAX, INT64_MIN
-from miniframe.expr import _Literal, with_children
+from miniframe.expr import Binary, LiteralExpr, with_children
 from miniframe.lazy import optimizer, plan
 from miniframe.lazy.explain import format_expr
 from miniframe.lazy.optimizer import fold_constants, optimize_plan
@@ -74,9 +74,11 @@ def assert_agreement(build: Pipeline, df: DataFrame = DF) -> None:
         pytest.param(lit(INT64_MAX) - 1 + 1, f"lit({INT64_MAX})", Int64, INT64_MAX, id="exact-int"),
         pytest.param(lit(0.5) + 1, "lit(1.5)", Float64, 1.5, id="mixed"),
         pytest.param(lit(1) / lit(2), "lit(0.5)", Float64, 0.5, id="divide"),
-        pytest.param(lit(1) / lit(0), "lit(inf)", Float64, inf, id="infinity"),
-        pytest.param(lit(1) / lit(-0.0), "lit(-inf)", Float64, -inf, id="negative-infinity"),
-        pytest.param(lit(0) / lit(0), "lit(nan)", Float64, nan, id="nan"),
+        pytest.param(lit(1) / lit(0), "lit(float('inf'))", Float64, inf, id="infinity"),
+        pytest.param(
+            lit(1) / lit(-0.0), "lit(float('-inf'))", Float64, -inf, id="negative-infinity"
+        ),
+        pytest.param(lit(0) / lit(0), "lit(float('nan'))", Float64, nan, id="nan"),
         pytest.param(-lit(0.0), "lit(-0.0)", Float64, -0.0, id="negative-zero"),
         pytest.param(lit(-0.0) + 0.0, "lit(0.0)", Float64, 0.0, id="positive-zero"),
         pytest.param(lit(2) < lit(2.5), "lit(True)", Boolean, True, id="numeric-comparison"),
@@ -128,7 +130,7 @@ def test_constants_fold_to_typed_literals(
     expr: Expr, text: str, dtype: DType, value: CellValue
 ) -> None:
     folded = fold_constants(expr)
-    assert isinstance(folded, _Literal)
+    assert isinstance(folded, LiteralExpr)
     assert folded.scalar.dtype is dtype
     assert scalar_bits(folded.scalar.value) == scalar_bits(value)
     assert format_expr(folded) == text
@@ -332,38 +334,115 @@ def filters(query: Frame) -> int:
 
 A, B = col("a"), col("b")
 SAFE_PAIRS: list[Any] = [
-    pytest.param(A > 0, A < 6, [0, 6], id="numeric"),
-    pytest.param(A >= 0.5, col("f") > A, [6], id="mixed-numeric-columns"),
-    pytest.param(A != 5, col("f") <= 3, [3, 5, 6], id="numeric-null"),
-    pytest.param(B, col("c"), [0], id="boolean-columns"),
-    pytest.param(col("c"), B, [0], id="boolean-columns-reversed"),
-    pytest.param(~B, col("c").is_null(), [6], id="not-and-null-check"),
-    pytest.param(A.is_not_null(), col("s").is_not_null(), [0, 2, 4, 5, 6], id="null-checks"),
-    pytest.param(col("s") == "x", col("t") <= "x", [0, 6], id="text"),
-    pytest.param(col("s") == col("t"), col("t") != "z", [0], id="string-categorical"),
-    pytest.param(B >= False, col("c") == True, [0, 1], id="boolean-comparison"),  # noqa: E712
-    pytest.param((B | col("c")).alias("x"), ~(A < 0), [0, 3, 4], id="compound"),
-    pytest.param(lit(True), B, [0, 3, 4], id="literal-true"),
-    pytest.param(B, lit(False), [], id="literal-false"),
-    pytest.param(UNTYPED.cast(Boolean), B, [], id="typed-null"),
-    pytest.param(A > UNTYPED.cast(Int64), B, [], id="typed-null-comparison"),
-    pytest.param(A.is_null(), A.is_not_null(), [], id="no-rows"),
-    pytest.param(A.is_null() | A.is_not_null(), lit(True), list(range(7)), id="all-rows"),
+    pytest.param(A > 0, A < 6, "((col('a') > lit(0)) & (col('a') < lit(6)))", [0, 6], id="numeric"),
     pytest.param(
-        A > (lit(1) + lit(1)), B & (lit("1").cast(Int64) == 1), [0, 3], id="after-folding"
+        A >= 0.5,
+        col("f") > A,
+        "((col('a') >= lit(0.5)) & (col('f') > col('a')))",
+        [6],
+        id="mixed-numeric-columns",
+    ),
+    pytest.param(
+        A != 5,
+        col("f") <= 3,
+        "((col('a') != lit(5)) & (col('f') <= lit(3)))",
+        [3, 5, 6],
+        id="numeric-null",
+    ),
+    pytest.param(B, col("c"), "(col('b') & col('c'))", [0], id="boolean-columns"),
+    pytest.param(col("c"), B, "(col('c') & col('b'))", [0], id="boolean-columns-reversed"),
+    pytest.param(
+        ~B,
+        col("c").is_null(),
+        "((~col('b')) & col('c').is_null())",
+        [6],
+        id="not-and-null-check",
+    ),
+    pytest.param(
+        A.is_not_null(),
+        col("s").is_not_null(),
+        "(col('a').is_not_null() & col('s').is_not_null())",
+        [0, 2, 4, 5, 6],
+        id="null-checks",
+    ),
+    pytest.param(
+        col("s") == "x",
+        col("t") <= "x",
+        "((col('s') == lit('x')) & (col('t') <= lit('x')))",
+        [0, 6],
+        id="text",
+    ),
+    pytest.param(
+        col("s") == col("t"),
+        col("t") != "z",
+        "((col('s') == col('t')) & (col('t') != lit('z')))",
+        [0],
+        id="string-categorical",
+    ),
+    pytest.param(
+        B >= False,
+        col("c") == True,  # noqa: E712
+        "((col('b') >= lit(False)) & (col('c') == lit(True)))",
+        [0, 1],
+        id="boolean-comparison",
+    ),
+    pytest.param(
+        (B | col("c")).alias("x"),
+        ~(A < 0),
+        "((col('b') | col('c')).alias('x') & (~(col('a') < lit(0))))",
+        [0, 3, 4],
+        id="compound",
+    ),
+    pytest.param(lit(True), B, "(lit(True) & col('b'))", [0, 3, 4], id="literal-true"),
+    pytest.param(B, lit(False), "(col('b') & lit(False))", [], id="literal-false"),
+    pytest.param(
+        UNTYPED.cast(Boolean),
+        B,
+        "(lit(None).cast(Boolean) & col('b'))",
+        [],
+        id="typed-null",
+    ),
+    pytest.param(
+        A > UNTYPED.cast(Int64),
+        B,
+        "((col('a') > lit(None).cast(Int64)) & col('b'))",
+        [],
+        id="typed-null-comparison",
+    ),
+    pytest.param(
+        A.is_null(),
+        A.is_not_null(),
+        "(col('a').is_null() & col('a').is_not_null())",
+        [],
+        id="no-rows",
+    ),
+    pytest.param(
+        A.is_null() | A.is_not_null(),
+        lit(True),
+        "((col('a').is_null() | col('a').is_not_null()) & lit(True))",
+        list(range(7)),
+        id="all-rows",
+    ),
+    pytest.param(
+        A > (lit(1) + lit(1)),
+        B & (lit("1").cast(Int64) == 1),
+        "((col('a') > lit(2)) & (col('b') & lit(True)))",
+        [0, 3],
+        id="after-folding",
     ),
 ]
 
 
-@pytest.mark.parametrize(("first", "second", "rows"), SAFE_PAIRS)
-def test_safe_filters_are_combined(first: Expr, second: Expr, rows: list[int]) -> None:
+@pytest.mark.parametrize(("first", "second", "predicate", "rows"), SAFE_PAIRS)
+def test_safe_filters_are_combined(
+    first: Expr, second: Expr, predicate: str, rows: list[int]
+) -> None:
     query = DF.lazy().filter(first).filter(second)
     merged = optimize_plan(query._plan)
     assert isinstance(merged, plan.Filter)
     assert isinstance(merged.child, plan.Source)
     assert merged.child.frame is DF
-    predicate = fold_constants(first) & fold_constants(second)
-    assert format_expr(merged.predicate) == format_expr(predicate)
+    assert format_expr(merged.predicate) == predicate
     expected = [DF.rows()[i] for i in rows]
     result = query.collect()
     assert result.schema == SCHEMA
@@ -384,6 +463,25 @@ def test_kleene_truth_table_is_preserved() -> None:
     query = df.lazy().filter(col("p")).filter(col("q"))
     assert filters(query) == 1
     assert query.collect().rows() == [(True, True, 0)]
+
+
+def test_collect_runs_the_optimized_plan_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default collect executes the merged filter once; optimize=False runs both as built."""
+    eager_filter = DataFrame.filter
+    calls: list[Expr] = []
+
+    def counted(frame: DataFrame, predicate: Expr) -> DataFrame:
+        calls.append(predicate)
+        return eager_filter(frame, predicate)
+
+    monkeypatch.setattr(DataFrame, "filter", counted)
+    query = DataFrame({"a": [1, 2, 3]}).lazy().filter(col("a") > 1).filter(col("a") < 3)
+    counts = []
+    for run in (query.collect, lambda: query.collect(optimize=False)):
+        calls.clear()
+        assert run().rows() == [(2,)]
+        counts.append(len(calls))
+    assert counts == [1, 2]
 
 
 def test_chains_combine_in_order() -> None:
@@ -738,12 +836,47 @@ def test_optimizing_executes_no_operation(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_with_children_reuses_unchanged_nodes() -> None:
     expr = col("a") + col("b")
+    assert isinstance(expr, Binary)
+    assert with_children(expr, (expr.left, expr.right)) is expr
+    leaf = lit(1)
+    assert with_children(leaf, ()) is leaf
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        pytest.param(None, "zip() argument 2 is longer than argument 1", id="missing"),
+        pytest.param(col("c"), "zip() argument 2 is shorter than argument 1", id="extra"),
+    ],
+)
+def test_with_children_rejects_unchanged_operands_of_the_wrong_arity(
+    extra: Expr | None, message: str
+) -> None:
+    expr = col("a") + col("b")
+    assert isinstance(expr, Binary)
+    children = (expr.left,) if extra is None else (expr.left, expr.right, extra)
+    with pytest.raises(ValueError) as failure:
+        with_children(expr, children)
+    assert str(failure.value) == message
+
+
+def test_with_children_rebuilds_changed_operands_in_order() -> None:
     left, right = col("a"), col("b")
-    assert with_children(expr, (expr.left, expr.right)) is expr  # type: ignore[attr-defined]
-    rebuilt = with_children(expr, (right, left))
+    rebuilt = with_children(col("a") + col("b"), (right, left))
     assert format_expr(rebuilt) == "(col('b') + col('a'))"
     over = col("a").sum().over("b", "c")
     moved = with_children(over, (col("f").max(), left, right))
     assert format_expr(moved) == "col('f').max().over(col('a'), col('b'))"
-    leaf = lit(1)
-    assert with_children(leaf, ()) is leaf
+
+
+@pytest.mark.parametrize(
+    "operand",
+    [lit(1), col("a"), col("a") + 1, col("a").sum().alias("s")],
+    ids=["literal", "column", "row-local", "aliased"],
+)
+def test_with_children_keeps_the_over_operand_an_aggregation_or_window(operand: Expr) -> None:
+    over = col("a").sum().over("b")
+    with pytest.raises(ShapeError, match="^over requires a root aggregation or window operation$"):
+        with_children(over, (operand, col("b")))
+    for window in (col("a").cum_sum(), col("a").rolling_max(2), col("a").rank(), col("a").shift(1)):
+        assert format_expr(with_children(over, (window, col("b")))).endswith(".over(col('b'))")

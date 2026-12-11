@@ -416,13 +416,14 @@ OVER_REDUCTIONS = [
 ]
 
 
+REDUCTION_KEYS: list[CellValue] = [nan, None, nan, -0.0, None, 0.0, nan, nan]
+REDUCTION_LABELS: list[CellValue] = ["b", "a", "b", "x", "a", "x", "a", "b"]
+REDUCTION_VALUES: list[CellValue] = [2, None, 4, 1, None, 9, 6, None]
+
+
 def reduction_partitions() -> DataFrame:
     return DataFrame(
-        {
-            "k": [nan, None, nan, -0.0, None, 0.0, nan, nan],
-            "c": ["b", "a", "b", "x", "a", "x", "a", "b"],
-            "x": [2, None, 4, 1, None, 9, 6, None],
-        },
+        {"k": REDUCTION_KEYS, "c": REDUCTION_LABELS, "x": REDUCTION_VALUES},
         schema={"c": Categorical},
     )
 
@@ -430,7 +431,8 @@ def reduction_partitions() -> DataFrame:
 @pytest.mark.parametrize("op", OVER_REDUCTIONS)
 def test_over_reduction_matches_each_partition(op: str) -> None:
     df = reduction_partitions()
-    keys, labels, values = df["k"].to_list(), df["c"].to_list(), df["x"].to_list()
+    before = frame_snapshot(df)
+    keys, labels, values = REDUCTION_KEYS, REDUCTION_LABELS, REDUCTION_VALUES
     partitions = [(order(k), c) for k, c in zip(keys, labels, strict=True)]
     expected = []
     for key in partitions:
@@ -458,12 +460,16 @@ def test_over_reduction_matches_each_partition(op: str) -> None:
     dtype = Float64 if op in ("mean", "std", "var") else Int64
     check(df, expr, dtype, expected)
     check(df.head(0), expr, dtype, [])
+    assert df.select(expr).columns == ["out"]
     assert df.equals(reduction_partitions())
+    assert frame_snapshot(df) == before
 
 
 def test_over_a_computed_null_key() -> None:
     df = reduction_partitions()
+    before = frame_snapshot(df)
     check(df, lit(1).sum().over(col("x").is_null()), Int64, [5, 3, 5, 5, 3, 5, 5, 3])
+    assert frame_snapshot(df) == before
 
 
 VALUES: dict[DType, st.SearchStrategy[CellValue]] = {
@@ -822,3 +828,9 @@ def test_rank_accepts_exactly_the_documented_methods() -> None:
         else:
             accepted.add(method)
     assert accepted == documented
+
+
+@pytest.mark.parametrize("op", ["count", "len", "n_unique", "std", "var", "first", "last"])
+def test_rolling_rejects_operations_without_a_window_state(op: str) -> None:
+    with pytest.raises(ValueError, match=f"^unsupported rolling operation: '{op}'$"):
+        window.rolling(Column([1, 2], Int64), op, 1, None)  # type: ignore[arg-type]

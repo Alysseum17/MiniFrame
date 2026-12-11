@@ -1,12 +1,14 @@
 import operator
 from collections.abc import Callable, Iterator, Sequence
+from enum import StrEnum
 from math import inf, nan
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from helpers import assert_separate_buffers, column_of
 from hypothesis import given
 from hypothesis import strategies as st
+from strategies import frame_snapshot, physical_snapshot
 
 from miniframe import (
     Boolean,
@@ -133,6 +135,61 @@ def test_series_item_assignment_is_rejected() -> None:
     with pytest.raises(TypeError, match="^'Series' object does not support item assignment$"):
         source[1] = 0  # type: ignore[index]
     assert source.to_list() == [0, None, 12]
+
+
+def test_physical_column_is_the_backing_column_without_a_copy() -> None:
+    source = Series("x", ["a", None, "猫"])
+    column = source.physical_column
+    assert type(column) is Column
+    assert source.physical_column is column
+    assert column.string_storage() is source.physical_column.string_storage()
+    assert (column.dtype, len(column), column.null_count) == (String, 3, 1)
+    assert column.validity.to_bytes() == b"\x05"
+    assert column.string_storage().offsets.tolist() == [0, 1, 1, 4]
+    assert bytes(column.string_storage().data) == "a猫".encode()
+    frame = DataFrame.from_series([source])
+    assert frame["x"].physical_column is column
+
+
+def test_physical_column_cannot_be_reassigned_or_deleted() -> None:
+    source = Series("x", [0, None, 12])
+    column = source.physical_column
+    with pytest.raises(
+        AttributeError, match="^property 'physical_column' of 'Series' object has no setter$"
+    ):
+        source.physical_column = Column([1], Int64)  # type: ignore[misc]
+    with pytest.raises(
+        AttributeError, match="^property 'physical_column' of 'Series' object has no deleter$"
+    ):
+        del source.physical_column
+    assert source.physical_column is column
+    assert source.to_list() == [0, None, 12]
+
+
+def test_physical_column_is_not_deep_immutability() -> None:
+    source = Series("x", [0, None, 12])
+    frame = DataFrame.from_series([source])
+    before = frame_snapshot(frame)
+    source.physical_column.int64_storage()[1] = 7
+    after = frame_snapshot(frame)
+    assert source.to_list() == [0, None, 12]
+    assert after[:3] == before[:3]
+    assert after[3] != before[3]
+
+
+def test_public_transformations_leave_the_physical_column_unchanged() -> None:
+    source = Series("x", [3, None, 1])
+    before = physical_snapshot(source.physical_column)
+    results = [
+        source.fill_null(0),
+        source.sort(),
+        source.slice(0, 2),
+        source.cast(Float64),
+        source.is_null(),
+        source + 1,
+    ]
+    assert all(result.physical_column is not source.physical_column for result in results)
+    assert physical_snapshot(source.physical_column) == before
 
 
 def test_invalid_slices_on_nullable_series() -> None:
@@ -290,15 +347,15 @@ def test_fill_validates_unused_replacement() -> None:
         Series("x", ["valid"]).fill_null("\ud800")
 
 
+EQUALS_LEFT = Series("x", [nan, None, -0.0])
+EQUALS_RIGHT = Series("x", [float("nan"), None, 0.0])
+
+
 def test_equals_contract() -> None:
-    left = Series("x", [nan, None, -0.0])
-    right = Series("x", [float("nan"), None, 0.0])
+    left, right = EQUALS_LEFT, EQUALS_RIGHT
     assert left.equals(right) is True
     assert left.equals(right, null_equal=False) is False
     assert left.slice(0, 1).equals(right.slice(0, 1), null_equal=False) is True
-    assert_series(left == right, Boolean, [False, None, True])
-    assert_series(left.is_null(), Boolean, [False, True, False])
-    assert_series(left.fill_null(4.5), Float64, [nan, 4.5, -0.0])
     for other in (
         Series("y", right.to_list()),
         Series("x", [], Float64),
@@ -313,10 +370,92 @@ def test_equals_contract() -> None:
         left.equals([nan, None, 0.0])  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="^null_equal must be a bool$"):
         left.equals(right, null_equal=1)  # type: ignore[arg-type]
+
+
+def test_elementwise_operations_treat_nan_as_a_value_and_null_as_missing() -> None:
+    left, right = EQUALS_LEFT, EQUALS_RIGHT
+    assert_series(left == right, Boolean, [False, None, True])
+    assert_series(left.is_null(), Boolean, [False, True, False])
+    assert_series(left.fill_null(4.5), Float64, [nan, 4.5, -0.0])
+
+
+def test_series_is_neither_truthy_nor_hashable() -> None:
     with pytest.raises(TypeError, match="^the truth value of a Series is ambiguous$"):
-        bool(left == right)
+        bool(EQUALS_LEFT == EQUALS_RIGHT)
     with pytest.raises(TypeError, match="^unhashable type: 'Series'$"):
-        hash(left)
+        hash(EQUALS_LEFT)
+
+
+def test_equals_without_null_equality_accepts_matching_valid_values() -> None:
+    assert Series("x", [1, 2]).equals(Series("x", [1, 2]), null_equal=False) is True
+
+
+def test_equals_without_null_equality_rejects_matching_nulls() -> None:
+    nulls = Series("x", [None], Int64)
+    assert nulls.equals(Series("x", [None], Int64), null_equal=False) is False
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "with_nulls", "without_nulls"),
+    [
+        pytest.param([1, 2], [1, 3], False, False, id="unequal-valid"),
+        pytest.param([None, None], [None, None], True, False, id="null-only"),
+        pytest.param([1, None], [1, None], True, False, id="mixed"),
+        pytest.param([1, None], [1, 2], False, False, id="one-sided-null"),
+        pytest.param([], [], True, True, id="typed-empty"),
+    ],
+)
+def test_equals_null_flag_matrix(
+    left: list[CellValue], right: list[CellValue], with_nulls: bool, without_nulls: bool
+) -> None:
+    a, b = Series("x", left, Int64), Series("x", right, Int64)
+    for flag, expected in ((True, with_nulls), (False, without_nulls)):
+        assert a.equals(b, null_equal=flag) is expected
+        assert b.equals(a, null_equal=flag) is expected
+
+
+@pytest.mark.parametrize(
+    ("dtype", "left", "right", "with_nulls", "without_nulls"),
+    [
+        pytest.param(Float64, [nan, 1.5], [nan, 1.5], True, True, id="matching-nan"),
+        pytest.param(Float64, [nan], [1.0], False, False, id="nan-against-number"),
+        pytest.param(Float64, [-0.0, None], [0.0, None], True, False, id="signed-zero"),
+        pytest.param(Boolean, [True, False], [True, False], True, True, id="boolean"),
+        pytest.param(Boolean, [False, None], [False, None], True, False, id="boolean-null"),
+        pytest.param(Boolean, [False, None], [True, None], False, False, id="boolean-unequal"),
+        pytest.param(String, ["", "猫"], ["", "猫"], True, True, id="string"),
+        pytest.param(String, ["", None], ["", None], True, False, id="string-null"),
+        pytest.param(String, [None], [""], False, False, id="null-against-empty-text"),
+        pytest.param(Categorical, ["a", "猫"], ["a", "猫"], True, True, id="categorical"),
+        pytest.param(Categorical, [None, "a"], [None, "a"], True, False, id="categorical-null"),
+    ],
+)
+def test_equals_null_flag_across_dtypes(
+    dtype: DType,
+    left: list[CellValue],
+    right: list[CellValue],
+    with_nulls: bool,
+    without_nulls: bool,
+) -> None:
+    a, b = Series("x", left, dtype), Series("x", right, dtype)
+    for flag, expected in ((True, with_nulls), (False, without_nulls)):
+        assert a.equals(b, null_equal=flag) is expected
+        assert b.equals(a, null_equal=flag) is expected
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(Series("y", [1, 2]), id="name"),
+        pytest.param(Series("x", [1.0, 2.0]), id="dtype"),
+        pytest.param(Series("x", [1, 2, 2]), id="length"),
+    ],
+)
+@pytest.mark.parametrize("flag", [True, False])
+def test_equals_metadata_mismatch_ignores_null_flag(other: Series, flag: bool) -> None:
+    series = Series("x", [1, 2])
+    assert series.equals(other, null_equal=flag) is False
+    assert other.equals(series, null_equal=flag) is False
 
 
 @pytest.mark.parametrize(
@@ -563,3 +702,63 @@ def test_repr_reads_only_preview_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Column, "get", counted)
     assert repr(series).endswith("values=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ...])")
     assert read == list(range(10))
+
+
+class SeriesLabel(StrEnum):
+    A = "a"
+
+
+class TextLabel(str):
+    pass
+
+
+class HookedLabel(str):
+    def __eq__(self, other: object) -> bool:
+        raise AssertionError("label equality must not be used")
+
+    def __hash__(self) -> int:
+        raise AssertionError("label hashing must not be used")
+
+
+class UnhashableLabel(str):
+    __hash__: Any = None
+
+
+STRING_SUBCLASSES = [
+    pytest.param(SeriesLabel.A, id="str-enum"),
+    pytest.param(TextLabel("a"), id="subclass"),
+    pytest.param(HookedLabel("a"), id="hooked-subclass"),
+    pytest.param(UnhashableLabel("a"), id="unhashable-subclass"),
+]
+
+
+@pytest.mark.parametrize("name", ["", "a", "猫 🙂", " "])
+def test_series_names_are_built_in_strings(name: str) -> None:
+    series = Series(name, [1])
+    assert type(series.name) is str and series.name == name
+
+
+@pytest.mark.parametrize("name", STRING_SUBCLASSES)
+def test_series_names_reject_string_subclasses(name: str) -> None:
+    with pytest.raises(SchemaError) as failure:
+        Series(name, [1])
+    assert type(failure.value) is SchemaError
+    assert str(failure.value) == "Series name must be a built-in str"
+
+
+@pytest.mark.parametrize("name", [1, None, b"a", ["a"], 1.5])
+def test_series_names_that_are_not_strings_keep_their_message(name: object) -> None:
+    with pytest.raises(SchemaError, match="^Series name must be a string$"):
+        Series(cast(str, name), [1])
+
+
+@pytest.mark.parametrize("cell", STRING_SUBCLASSES)
+@pytest.mark.parametrize("dtype", [String, Categorical])
+def test_text_cells_must_be_built_in_strings(cell: str, dtype: DType) -> None:
+    kind = type(cell).__name__
+    with pytest.raises(SchemaError, match=f"^cannot infer dtype from {kind}$"):
+        Series("x", [None, cell])
+    with pytest.raises(SchemaError, match=f"^{dtype.value} cannot store {kind} at position 1$"):
+        Series("x", ["a", cell], dtype)
+    with pytest.raises(SchemaError, match=f"^{dtype.value} cannot store {kind} at position 0$"):
+        DataFrame({"a": [cell]}, schema={"a": dtype})

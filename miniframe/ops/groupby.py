@@ -7,7 +7,7 @@ from typing import Self
 from ..column import Column
 from ..dtype import CellValue
 from ..errors import ShapeError
-from ..kernels.aggregate import AggregateOp, _distinct_key, reduction_spec
+from ..kernels.aggregate import AggregateOp, distinct_key, fold_rows, reduction_spec
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +32,7 @@ class Partition:
         group_ids: list[int] = []
         groups: list[list[int]] = []
         for row in range(height):
-            key = tuple(_distinct_key(column.get(row)) for column in keys)
+            key = tuple(distinct_key(column.get(row)) for column in keys)
             group = numbers.setdefault(key, len(groups))
             if group == len(groups):
                 groups.append([])
@@ -78,11 +78,9 @@ def reduce_groups(
     result = {}
     for name, spec in specs.items():
         column = operands[name][1]
+        fresh = spec.bind(column)
         result[name] = Column(
-            (
-                spec.reduce_values(column.dtype, (column.get(row) for row in rows))
-                for rows in partition.groups
-            ),
+            (fold_rows(fresh(), rows) for rows in partition.groups),
             spec.output_dtype(column.dtype),
         )
     return result

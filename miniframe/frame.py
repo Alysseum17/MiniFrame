@@ -5,7 +5,7 @@ from .column import Column
 from .dtype import Boolean, CellValue, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
 from .eval import broadcast_scalar, evaluate_expr, evaluate_grouped
-from .expr import Expr, Scalar, _Aggregate, check_name, col, output_name, root_aggregation
+from .expr import Aggregate, Expr, Scalar, check_name, col, output_name, root_aggregation
 from .kernels.aggregate import distinct_indices
 from .ops.groupby import Partition
 from .ops.join import JoinMode, KeyNames, join_columns
@@ -42,10 +42,14 @@ class DataFrame:
     creates typed empty columns in schema order.
 
     Each input follows the Series rules: an ordered iterable of cells, never a set, text, bytes
-    or a scalar.
+    or a scalar. Column names must be built-in str values.
+
+    A frame is not a sequence of rows or columns: iteration, membership and len() raise
+    TypeError. Use rows(), columns, height, width, shape or frame[name] instead.
     """
 
     __slots__ = ("_columns", "_height")
+    __iter__ = None
 
     def __init__(
         self,
@@ -101,7 +105,7 @@ class DataFrame:
             name = check_name(item.name)
             if name in columns:
                 raise SchemaError(f"duplicate column name: {name!r}")
-            columns[name] = item._column
+            columns[name] = item.physical_column
         result = cls.__new__(cls)
         result._set_columns(columns)
         return result
@@ -171,7 +175,11 @@ class DataFrame:
         return columns
 
     def select(self, *exprs: str | Expr) -> Self:
-        """Project expressions in order, broadcasting scalars to the input height."""
+        """Project expressions in order, broadcasting scalars to the input height.
+
+        Expressions are evaluated from left to right, so the first failing one decides the error.
+        Selecting no expressions keeps the height and gives a frame without columns.
+        """
         return self._from_columns(self._project(exprs), self.height)
 
     def with_columns(self, *exprs: str | Expr) -> Self:
@@ -251,9 +259,7 @@ class DataFrame:
         """Rename existing columns, keeping their order. Duplicate results raise SchemaError."""
         if not isinstance(mapping, Mapping):
             raise TypeError("rename requires a mapping")
-        for source, destination in mapping.items():
-            self._lookup(source)
-            check_name(destination)
+        check_rename_names(self, mapping.items())
         columns = {mapping.get(name, name): column for name, column in self._columns.items()}
         if len(columns) != self.width:
             raise SchemaError("renaming produces duplicate column names")
@@ -298,7 +304,7 @@ class DataFrame:
         if self.columns != other.columns or self.schema != other.schema:
             raise SchemaError("vstack requires matching ordered schemas")
         columns = {
-            name: column._concat(other._columns[name]) for name, column in self._columns.items()
+            name: column.concat(other._columns[name]) for name, column in self._columns.items()
         }
         return self._from_columns(columns, self.height + other.height)
 
@@ -338,6 +344,13 @@ class DataFrame:
         )
 
 
+def check_rename_names(frame: DataFrame, pairs: Iterable[tuple[str, str]]) -> None:
+    """Check rename sources and destinations in execution order, as eager and lazy rename do."""
+    for source, destination in pairs:
+        frame._lookup(source)
+        check_name(destination)
+
+
 class GroupBy:
     """A grouping of a source frame, evaluated on each call to agg."""
 
@@ -356,7 +369,7 @@ class GroupBy:
         a nested reduction is repeated on every row of the group. Nested over is rejected.
         """
         keys = self._frame._project(self._keys)
-        reductions: dict[str, _Aggregate] = {}
+        reductions: dict[str, Aggregate] = {}
         for expr in exprs:
             if not isinstance(expr, Expr):
                 raise TypeError("expected an aggregate expression")

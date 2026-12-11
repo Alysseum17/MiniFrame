@@ -160,7 +160,7 @@ def _infer_dtype(cells: _Cells) -> DType:
     return String
 
 
-def build_column(name: str, cells: _Cells, dtype: DType) -> Column:
+def _build_column(name: str, cells: _Cells, dtype: DType) -> Column:
     convert = _CONVERTERS[dtype]
 
     def converted() -> Iterator[CellValue]:
@@ -218,7 +218,7 @@ def _decode_csv(data: bytes, schema: dict[str, DType], null_values: frozenset[st
     for name, cells in zip(names, _collect_cells(records, len(names), null_values), strict=True):
         height = len(cells)
         dtype = schema[name] if name in schema else _infer_dtype(cells)
-        columns[name] = build_column(name, cells, dtype)
+        columns[name] = _build_column(name, cells, dtype)
     return DataFrame._from_columns(columns, height)
 
 
@@ -236,7 +236,9 @@ def read_csv(
 
     Unquoted fields equal to a null marker are null. Quoted fields are literal, and quoting does
     not affect inference. A blank record is one empty unquoted field. An empty file yields the
-    schema's typed empty columns.
+    schema's typed empty columns. Reading a file from write_csv(df, path, null_value=null_value)
+    with schema=df.schema and null_values=(null_value,) restores every logical value except NaN
+    payloads, since the writer takes one null_value and the reader a sequence of null_values.
 
     Invalid argument types raise TypeError. Invalid schemas and duplicate header names raise
     SchemaError. Records of the wrong width raise ShapeError. Malformed quoting, invalid UTF-8

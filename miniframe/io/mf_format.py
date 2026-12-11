@@ -10,9 +10,9 @@ from typing import BinaryIO, Literal, NamedTuple
 from zlib import crc32
 
 from ..bitmap import Bitmap, packed_size
-from ..column import Column, InvariantViolation, _CategoricalStorage, _Storage, _StringStorage
+from ..column import CategoricalStorage, Column, Storage, StringStorage
 from ..dtype import Boolean, Categorical, DType, Float64, Int64, String
-from ..errors import CorruptedFileError, SchemaError
+from ..errors import CorruptedFileError, InvariantViolation, SchemaError
 from ..frame import DataFrame
 from ._atomic import Buffer, atomic_write
 from ._path import text_path
@@ -61,9 +61,9 @@ def _physical_buffers(column: Column, name: str) -> list[Buffer]:
     if column.null_count:
         buffers.append(column.validity.to_bytes())
     values = column.storage
-    if isinstance(values, _StringStorage):
+    if isinstance(values, StringStorage):
         buffers.extend((memoryview(values.offsets).cast("B"), memoryview(values.data)))
-    elif isinstance(values, _CategoricalStorage):
+    elif isinstance(values, CategoricalStorage):
         buffers.extend(
             (memoryview(values.codes).cast("B"), _encode_dictionary(values.dictionary, name))
         )
@@ -290,7 +290,7 @@ def _decode(
     if meta.nullable and validity.popcount() == rows:
         raise CorruptedFileError(f"Column {name!r}: redundant validity bitmap")
     primary = buffers[int(meta.nullable)]
-    values: _Storage
+    values: Storage
     if meta.dtype is Boolean:
         values = _bitmap(primary, rows, name)
     else:
@@ -299,11 +299,9 @@ def _decode(
         physical = array(typecode)
         physical.frombytes(primary)
         if meta.dtype is String:
-            values = _StringStorage(physical, bytearray(buffers[-1]))
+            values = StringStorage(physical, bytearray(buffers[-1]))
         elif meta.dtype is Categorical:
-            values = _CategoricalStorage(
-                physical, _dictionary(buffers[-1], remaining_entries, name)
-            )
+            values = CategoricalStorage(physical, _dictionary(buffers[-1], remaining_entries, name))
         else:
             values = physical
     try:

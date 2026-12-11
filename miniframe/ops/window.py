@@ -2,11 +2,11 @@
 
 from collections import deque
 from collections.abc import Iterator
-from typing import Final, Literal, cast, get_args
+from typing import Final, Literal, get_args
 
 from ..column import Column
-from ..dtype import CellValue, Float64, Int64
-from ..kernels.aggregate import Extreme, RemovableAccumulator, _distinct_key, reduction_spec
+from ..dtype import CellValue, DType, Float64, Int64
+from ..kernels.aggregate import Extreme, SlidingReduction, distinct_key, reduction_spec
 from .join import gather
 from .sort import argsort
 
@@ -29,6 +29,10 @@ def resolve_min_periods(window_size: int, min_periods: int | None) -> int:
     return min_periods
 
 
+def rank_dtype(method: RankMethod) -> DType:
+    return Float64 if method == "average" else Int64
+
+
 def validate_rank(method: RankMethod, descending: bool) -> None:
     if method not in _RANK_METHODS:
         raise ValueError(f"unsupported ranking method: {method!r}")
@@ -42,12 +46,12 @@ def validate_shift(n: int) -> None:
 
 
 def _rolling_total(
-    column: Column, window_size: int, min_periods: int, state: RemovableAccumulator
+    length: int, window_size: int, min_periods: int, state: SlidingReduction[CellValue]
 ) -> Iterator[CellValue]:
-    for i in range(len(column)):
+    for i in range(length):
         if i >= window_size:
-            state.remove(column.get(i - window_size))
-        state.update(column.get(i))
+            state.discard(i - window_size)
+        state.add(i)
         yield state.finish() if state.count >= min_periods else None
 
 
@@ -78,26 +82,28 @@ def _rolling_extreme(
 def rolling(column: Column, op: RollingOp, window_size: int, min_periods: int | None) -> Column:
     threshold = resolve_min_periods(window_size, min_periods)
     spec = reduction_spec(op, column.dtype)
-    state = spec.accumulator(column.dtype)
+    if spec.window is None:
+        raise ValueError(f"unsupported rolling operation: {op!r}")
+    state = spec.window(column)
     if isinstance(state, Extreme):
         values = _rolling_extreme(column, window_size, threshold, state)
     else:
-        values = _rolling_total(column, window_size, threshold, cast(RemovableAccumulator, state))
+        values = _rolling_total(len(column), window_size, threshold, state)
     return Column(values, spec.output_dtype(column.dtype))
 
 
 def cumulative(column: Column, op: CumulativeOp) -> Column:
     spec = reduction_spec(op, column.dtype)
-    state = spec.accumulator(column.dtype)
+    state = spec.bind(column)()
+    validity = column.validity
 
     def prefixes() -> Iterator[CellValue]:
         for i in range(len(column)):
-            value = column.get(i)
-            if value is None:
-                yield None
-            else:
-                state.update(value)
+            if validity.get(i):
+                state.add(i)
                 yield state.finish()
+            else:
+                yield None
 
     return Column(prefixes(), spec.output_dtype(column.dtype))
 
@@ -109,9 +115,9 @@ def rank(column: Column, method: RankMethod, descending: bool) -> Column:
     ranks: list[int | float | None] = [None] * len(column)
     start = dense = 0
     while start < valid:
-        key = _distinct_key(column.get(order[start]))
+        key = distinct_key(column.get(order[start]))
         end = start + 1
-        while end < valid and _distinct_key(column.get(order[end])) == key:
+        while end < valid and distinct_key(column.get(order[end])) == key:
             end += 1
         dense += 1
         if method == "average":
@@ -125,7 +131,7 @@ def rank(column: Column, method: RankMethod, descending: bool) -> Column:
         for position in range(start, end):
             ranks[order[position]] = position + 1 if method == "ordinal" else tied
         start = end
-    return Column(ranks, Float64 if method == "average" else Int64)
+    return Column(ranks, rank_dtype(method))
 
 
 def shift(column: Column, n: int) -> Column:

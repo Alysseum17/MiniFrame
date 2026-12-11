@@ -37,19 +37,45 @@ def _create_temporary(directory: Path, mode: int) -> tuple[Path, BinaryIO]:
     raise FileExistsError(EEXIST, "no usable temporary file name", str(directory))
 
 
+def _for_destination[E: OSError](error: E, filename: str) -> E:
+    """Rebuild an OS error about a temporary file so that it names the requested destination."""
+    return type(error)(error.errno, error.strerror, filename)
+
+
+def _names_destination(error: OSError) -> bool:
+    """Tell whether an OS error reports a missing directory or denied directory access."""
+    if isinstance(error, FileNotFoundError):
+        return error.errno == ENOENT
+    return isinstance(error, PermissionError) and error.errno is not None
+
+
+def _replace(temporary: Path, filename: str) -> None:
+    try:
+        os.replace(temporary, filename)
+    except PermissionError as error:
+        if not _names_destination(error):
+            raise
+        raise _for_destination(error, filename) from error
+
+
 def atomic_write(filename: str, chunks: Iterable[Buffer], label: str) -> None:
     """Write byte chunks to a temporary file, then replace filename with it.
 
     Chunks are consumed lazily, so errors raised while producing them leave filename unchanged.
+    An empty filename raises FileNotFoundError before any filesystem access. A missing directory
+    or a PermissionError from creating the temporary file or replacing filename names filename,
+    with the original error as its cause.
     """
+    if not filename:
+        raise FileNotFoundError(ENOENT, os.strerror(ENOENT), filename)
     directory = Path(filename).parent.absolute()
     mode = _replaced_mode(filename)
     try:
         temporary, stream = _create_temporary(directory, 0o666 if mode is None else 0o600)
-    except FileNotFoundError as error:
-        if error.errno != ENOENT:
+    except (FileNotFoundError, PermissionError) as error:
+        if not _names_destination(error):
             raise
-        raise FileNotFoundError(error.errno, error.strerror, filename) from error
+        raise _for_destination(error, filename) from error
 
     try:
         for buffer in chunks:
@@ -59,7 +85,7 @@ def atomic_write(filename: str, chunks: Iterable[Buffer], label: str) -> None:
         if mode is not None:
             os.fchmod(stream.fileno(), mode)
         stream.close()
-        os.replace(temporary, filename)
+        _replace(temporary, filename)
     except BaseException as error:
         if not stream.closed:
             try:

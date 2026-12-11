@@ -1,8 +1,13 @@
+from array import array
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Set
-from math import copysign, isnan, nan
-from typing import cast
+from collections.abc import Buffer, Callable, Iterable, Iterator, Mapping, Set
+from enum import StrEnum
+from functools import partial
+from math import copysign, isnan, nan, prod
+from typing import Any, cast
 
+import numpy as np
+import pandas as pd
 import polars as pl
 import pytest
 from helpers import assert_fails, number
@@ -601,6 +606,25 @@ def test_frame_equality_normalizes_nan_and_signed_zero() -> None:
     assert DataFrame({"f": [-0.0, nan]}).equals(DataFrame({"f": [0.0, float("nan")]}))
 
 
+@pytest.mark.parametrize(
+    ("data", "with_nulls", "without_nulls"),
+    [
+        pytest.param({"a": [1, 2], "s": ["x", ""]}, True, True, id="valid-only"),
+        pytest.param({"a": [None, None]}, True, False, id="null-only"),
+        pytest.param({"a": [1, 2], "b": [None, None]}, True, False, id="one-null-column"),
+        pytest.param({"a": []}, True, True, id="typed-empty"),
+    ],
+)
+def test_frame_equality_delegates_the_null_flag(
+    data: dict[str, list[CellValue]], with_nulls: bool, without_nulls: bool
+) -> None:
+    schema = {name: String if name == "s" else Int64 for name in data}
+    left, right = DataFrame(data, schema=schema), DataFrame(data, schema=schema)
+    for flag, expected in ((True, with_nulls), (False, without_nulls)):
+        assert left.equals(right, null_equal=flag) is expected
+        assert right.equals(left, null_equal=flag) is expected
+
+
 def canonical(value: object) -> object:
     return "NaN" if isinstance(value, float) and isnan(value) else value
 
@@ -969,3 +993,355 @@ def test_repr_reads_only_preview_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Column, "get", counted)
     assert repr(frame).endswith("  (9, None)\n  ... 4990 more rows")
     assert sorted(read) == sorted(list(range(10)) * 2)
+
+
+def multidimensional_view(shape: tuple[int, ...]) -> tuple[Buffer, memoryview]:
+    if 0 in shape:
+        empty = np.zeros(shape, dtype=np.uint8)
+        return empty, memoryview(empty)
+    source = bytearray(range(1, prod(shape) + 1))
+    return source, memoryview(source).cast("B", shape)
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param((2, 4), id="2-D"),
+        pytest.param((2, 2, 2), id="3-D"),
+        pytest.param((0, 4), id="empty-2-D"),
+        pytest.param((), id="0-D"),
+    ],
+)
+@pytest.mark.parametrize("dtype", [None, Int64], ids=["inferred", "explicit"])
+def test_constructors_reject_memoryviews_that_are_not_one_dimensional(
+    build: Build, shape: tuple[int, ...], dtype: DType | None
+) -> None:
+    source, view = multidimensional_view(shape)
+    original = bytes(source)
+    with pytest.raises(TypeError, match="^expected a sequence$") as failure:
+        build(view, dtype)
+    assert failure.value.__cause__ is None
+    assert bytes(source) == original
+    assert view.shape == shape
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize(
+    ("view", "dtype", "expected"),
+    [
+        pytest.param(memoryview(b"\x03\x00\xff"), Int64, [3, 0, 255], id="bytes"),
+        pytest.param(memoryview(bytearray(b"\x01\x02\x03"))[::-2], Int64, [3, 1], id="strided"),
+        pytest.param(memoryview(array("q", [-5, 2**62])), Int64, [-5, 2**62], id="int64"),
+        pytest.param(memoryview(array("d", [1.5, -0.0])), Float64, [1.5, -0.0], id="float64"),
+        pytest.param(memoryview(b"\x01\x00").cast("?"), Boolean, [True, False], id="bool"),
+    ],
+)
+@pytest.mark.parametrize("explicit", [False, True], ids=["inferred", "explicit"])
+def test_constructors_accept_one_dimensional_memoryviews(
+    build: Build, view: memoryview, dtype: DType, expected: list[CellValue], explicit: bool
+) -> None:
+    result = build(view, dtype if explicit else None)
+    assert result.dtype is dtype
+    assert list(map(repr, result.to_list())) == list(map(repr, expected))
+
+
+@CONSTRUCTORS
+def test_empty_one_dimensional_memoryview_needs_a_dtype(build: Build) -> None:
+    assert build(memoryview(b""), Int64).to_list() == []
+    with pytest.raises(SchemaError, match="^empty or all-null Series requires an explicit dtype$"):
+        build(memoryview(b""), None)
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize(
+    ("values", "dtype", "expected"),
+    [
+        pytest.param(pd.Series([1, -2]), Int64, [1, -2], id="pandas-int"),
+        pytest.param(pd.Series([1.5, -0.0]), Float64, [1.5, -0.0], id="pandas-float"),
+        pytest.param(pd.Series([True, False]), Boolean, [True, False], id="pandas-bool"),
+        pytest.param(pd.Series(["a", "猫"]), String, ["a", "猫"], id="pandas-str"),
+        pytest.param(np.array([1, -2]).tolist(), Int64, [1, -2], id="numpy-tolist-int"),
+        pytest.param(np.array([1.5]).tolist(), Float64, [1.5], id="numpy-tolist-float"),
+        pytest.param(np.array([True]).tolist(), Boolean, [True], id="numpy-tolist-bool"),
+        pytest.param(np.array(["a"]).tolist(), String, ["a"], id="numpy-tolist-str"),
+    ],
+)
+@pytest.mark.parametrize("explicit", [False, True], ids=["inferred", "explicit"])
+def test_array_likes_that_yield_built_in_scalars_are_accepted(
+    build: Build, values: Iterable[object], dtype: DType, expected: list[CellValue], explicit: bool
+) -> None:
+    result = build(values, dtype if explicit else None)
+    assert result.dtype is dtype
+    assert list(map(repr, result.to_list())) == list(map(repr, expected))
+
+
+def test_pandas_missing_floats_arrive_as_nan_not_null() -> None:
+    result = Series("x", pd.Series([1.5, None]))
+    assert result.null_count == 0
+    assert result[0] == 1.5 and isnan(cast(float, result[1]))
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize(
+    ("values", "dtype", "type_name"),
+    [
+        pytest.param(np.array([1, 2]), Int64, "int64", id="numpy-int64"),
+        pytest.param(np.array([1.5]), Float64, "float64", id="numpy-float64"),
+        pytest.param(np.array([True]), Boolean, "bool", id="numpy-bool"),
+        pytest.param(np.array(["a"]), String, "str_", id="numpy-str"),
+        pytest.param(pd.Series([1, None], dtype="Int64"), Int64, "int64", id="pandas-nullable"),
+    ],
+)
+def test_array_likes_that_yield_foreign_scalars_are_rejected(
+    build: Build, values: Iterable[object], dtype: DType, type_name: str
+) -> None:
+    with pytest.raises(SchemaError, match=f"^cannot infer dtype from {type_name}$"):
+        build(values, None)
+    with pytest.raises(
+        SchemaError, match=f"^{dtype.value} cannot store {type_name} at position 0$"
+    ):
+        build(values, dtype)
+
+
+class Convertible:
+    """A cell that would pass any conversion hook, which must never be called."""
+
+    def __int__(self) -> int:
+        raise AssertionError("int() must not be used")
+
+    def __index__(self) -> int:
+        raise AssertionError("index conversion must not be used")
+
+    def __float__(self) -> float:
+        raise AssertionError("float() must not be used")
+
+    def __bool__(self) -> bool:
+        raise AssertionError("bool() must not be used")
+
+    def __str__(self) -> str:
+        raise AssertionError("str() must not be used")
+
+    def __eq__(self, other: object) -> bool:
+        raise AssertionError("equality must not be used")
+
+    def __hash__(self) -> int:
+        raise AssertionError("hashing must not be used")
+
+
+@CONSTRUCTORS
+@pytest.mark.parametrize("dtype", list(DType))
+def test_constructors_do_not_convert_foreign_scalars(build: Build, dtype: DType) -> None:
+    cells = [None, Convertible()]
+    with pytest.raises(SchemaError, match="^cannot infer dtype from Convertible$"):
+        build(cells, None)
+    with pytest.raises(
+        SchemaError, match=f"^{dtype.value} cannot store Convertible at position 1$"
+    ):
+        build(cells, dtype)
+
+
+class FrameName(StrEnum):
+    A = "a"
+
+
+class FrameTextName(str):
+    pass
+
+
+class HookedName(str):
+    def __eq__(self, other: object) -> bool:
+        raise AssertionError("name equality must not be used")
+
+    def __hash__(self) -> int:
+        raise AssertionError("name hashing must not be used")
+
+
+class UnhashableFrameName(str):
+    __hash__: Any = None
+
+
+class NameMapping[V](Mapping[str, V]):
+    """A one-entry mapping whose key is never hashed or compared by equality."""
+
+    def __init__(self, key: str, value: V) -> None:
+        self.key = key
+        self.value = value
+
+    def __getitem__(self, key: str) -> V:
+        if key is self.key:
+            return self.value
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        yield self.key
+
+    def __len__(self) -> int:
+        return 1
+
+
+NAME_SOURCE = DataFrame({"a": [2, None, 1], "b": ["x", "y", None]})
+SUBCLASS_NAMES = [
+    pytest.param(FrameName.A, id="str-enum"),
+    pytest.param(FrameTextName("a"), id="subclass"),
+    pytest.param(HookedName("a"), id="hooked-subclass"),
+    pytest.param(UnhashableFrameName("a"), id="unhashable-subclass"),
+]
+NAME_ENTRY_POINTS: list[Any] = [
+    pytest.param(lambda n: DataFrame(NameMapping(n, [1])), id="constructor-key"),
+    pytest.param(lambda n: DataFrame({"a": [1]}, schema=NameMapping(n, Int64)), id="schema-key"),
+    pytest.param(lambda n: DataFrame(schema=NameMapping(n, Int64)), id="schema-only-key"),
+    pytest.param(lambda n: NAME_SOURCE[n], id="getitem"),
+    pytest.param(lambda n: NAME_SOURCE.column(n), id="column"),
+    pytest.param(col, id="col"),
+    pytest.param(lambda n: lit(1).alias(n), id="alias"),
+    pytest.param(lambda n: NAME_SOURCE.select(n), id="select"),
+    pytest.param(lambda n: NAME_SOURCE.with_columns(n), id="with-columns"),
+    pytest.param(lambda n: NAME_SOURCE.drop(n), id="drop"),
+    pytest.param(lambda n: NAME_SOURCE.rename(NameMapping(n, "c")), id="rename-source"),
+    pytest.param(lambda n: NAME_SOURCE.rename({"a": n}), id="rename-target"),
+    pytest.param(lambda n: NAME_SOURCE.sort(n), id="sort"),
+    pytest.param(lambda n: NAME_SOURCE.group_by(n).agg(col("b").len()), id="group-by"),
+    pytest.param(lambda n: NAME_SOURCE.unique([n]), id="unique"),
+    pytest.param(lambda n: NAME_SOURCE.drop_nulls([n]), id="drop-nulls"),
+]
+
+
+@pytest.mark.parametrize("name", SUBCLASS_NAMES)
+@pytest.mark.parametrize("entry", NAME_ENTRY_POINTS)
+def test_frame_names_must_be_built_in_strings(entry: Callable[[str], object], name: str) -> None:
+    assert_fails(lambda: entry(name), SchemaError, "column name must be a string", NAME_SOURCE)
+
+
+@pytest.mark.parametrize("name", ["", "a", "猫 🙂", " "])
+def test_every_valid_series_name_is_a_valid_column_name(name: str) -> None:
+    series = Series(name, [1, None])
+    frame = DataFrame.from_series([series])
+    assert frame.columns == [name]
+    assert frame[name].to_list() == [1, None]
+    assert frame.select(col(name).alias(name)).equals(frame)
+
+
+ITERATION_FRAMES = [
+    pytest.param(DataFrame({"a": [1, 2], "b": ["x", None]}), id="nonempty"),
+    pytest.param(DataFrame(), id="empty"),
+    pytest.param(DataFrame({"a": [1, 2, 3]}).select(), id="zero-width"),
+    pytest.param(DataFrame(schema={"a": Int64}), id="typed-empty"),
+]
+
+
+def loop_over(frame: DataFrame) -> list[object]:
+    return [item for item in cast(Iterable[object], frame)]
+
+
+@pytest.mark.parametrize("frame", ITERATION_FRAMES)
+@pytest.mark.parametrize(
+    "use",
+    [
+        pytest.param(iter, id="iter"),
+        pytest.param(list, id="list"),
+        pytest.param(tuple, id="tuple"),
+        pytest.param(loop_over, id="for-loop"),
+        pytest.param(lambda frame: "a" in frame, id="membership"),
+        pytest.param(lambda frame: 0 in frame, id="integer-membership"),
+        pytest.param(len, id="len"),
+        pytest.param(reversed, id="reversed"),
+    ],
+)
+def test_frames_are_not_row_or_column_sequences(
+    frame: DataFrame, use: Callable[[Any], object]
+) -> None:
+    before = frame_snapshot(frame)
+    with pytest.raises(TypeError) as failure:
+        use(frame)
+    assert type(failure.value) is TypeError
+    assert frame_snapshot(frame) == before
+
+
+def test_frame_access_uses_explicit_rows_and_columns() -> None:
+    frame = DataFrame({"a": [1, 2], "b": ["x", None]})
+    assert frame.rows() == [(1, "x"), (2, None)]
+    assert (frame.columns, frame.height, frame.width, frame.shape) == (["a", "b"], 2, 2, (2, 2))
+    assert frame["b"].to_list() == frame.column("b").to_list() == ["x", None]
+    assert "a" in frame.columns
+    assert_fails(lambda: frame[cast(str, 0)], SchemaError, "column name must be a string", frame)
+
+
+def test_series_remain_iterable_sized_sequences() -> None:
+    series = Series("x", [3, None, 1])
+    values = cast(Iterable[CellValue], series)
+    assert list(values) == [3, None, 1]
+    assert [value for value in values] == [3, None, 1]
+    assert (None in values, 1 in values, 2 in values) == (True, True, False)
+    assert len(series) == 3
+
+
+def test_frames_without_columns_keep_independent_heights() -> None:
+    source = DataFrame({"a": [1, None, 3], "s": ["x", "y", None]})
+    before = frame_snapshot(source)
+    projected = source.select()
+    assert projected.shape == (3, 0)
+    assert projected.select().select().shape == (3, 0)
+    assert source.with_columns().equals(source)
+    assert projected.tail(5).shape == (3, 0) and projected.head(1).shape == (1, 0)
+    assert projected.with_columns(lit("t").alias("t")).rows() == [("t",)] * 3
+    assert projected.equals(DataFrame({"z": [True, False, None]}).drop("z"))
+    assert not projected.equals(projected.head(2))
+    assert not projected.equals(DataFrame())
+    assert frame_snapshot(source) == before
+    for empty in (DataFrame(), DataFrame({}), DataFrame(schema={}), DataFrame({}, schema={})):
+        assert empty.shape == (0, 0)
+        assert empty.with_columns(lit(1).alias("one")).shape == (0, 1)
+    typed = DataFrame(schema={"a": Int64}).select()
+    assert typed.shape == (0, 0)
+    assert typed.select(lit(1).alias("one")).schema == {"one": Int64}
+
+
+ORDER_FRAME = DataFrame({"k": [0, 0], "i": [2**62, 2**62], "s": ["a", "b"]})
+OVERFLOW = (col("i") * 2).sum().alias("x")
+STRING_SUM = col("s").cum_sum().max().alias("z")
+FAILED_CAST = col("s").cast(Int64).alias("c")
+UNKNOWN = col("zz").alias("u")
+SCALAR_OVERFLOW = (lit(INT64_MAX) + 1).alias("o")
+STRING_PLUS = (col("s") + 1).alias("t")
+STRING_SUM_ERROR = (SchemaError, "sum requires a numeric operand, got String")
+CAST_ERROR = (ComputeError, "String to Int64 at position 0: expected a decimal integer")
+
+
+@pytest.mark.parametrize(
+    ("exprs", "error", "message"),
+    [
+        pytest.param((OVERFLOW, STRING_SUM), ComputeError, "Int64 overflow", id="data-first"),
+        pytest.param((STRING_SUM, OVERFLOW), *STRING_SUM_ERROR, id="schema-first"),
+        pytest.param((FAILED_CAST, UNKNOWN), *CAST_ERROR, id="cast-first"),
+        pytest.param(
+            (UNKNOWN, FAILED_CAST), ColumnNotFoundError, "column not found: 'zz'", id="name-first"
+        ),
+        pytest.param(
+            (SCALAR_OVERFLOW, STRING_PLUS), ComputeError, "Int64 overflow", id="scalar-first"
+        ),
+        pytest.param(
+            (STRING_PLUS, SCALAR_OVERFLOW),
+            SchemaError,
+            "expected numeric dtype, got String",
+            id="column-first",
+        ),
+    ],
+)
+@pytest.mark.parametrize("method", ["select", "with_columns"])
+def test_projection_reports_the_first_failure_from_left_to_right(
+    exprs: tuple[Expr, Expr], error: type[Exception], message: str, method: str
+) -> None:
+    assert_fails(lambda: getattr(ORDER_FRAME, method)(*exprs), error, message, ORDER_FRAME)
+    query = getattr(ORDER_FRAME.lazy(), method)(*exprs)
+    for optimize in (False, True):
+        for plan in (query, query.select("k")):
+            assert_fails(partial(plan.collect, optimize=optimize), error, message, ORDER_FRAME)
+
+
+@pytest.mark.parametrize("exprs", [(OVERFLOW, STRING_SUM), (STRING_SUM, OVERFLOW)])
+def test_agg_checks_every_schema_before_any_data(exprs: tuple[Expr, Expr]) -> None:
+    grouped = ORDER_FRAME.lazy().group_by("k").agg(*exprs)
+    assert_fails(lambda: ORDER_FRAME.group_by("k").agg(*exprs), *STRING_SUM_ERROR, ORDER_FRAME)
+    for optimize in (False, True):
+        assert_fails(partial(grouped.collect, optimize=optimize), *STRING_SUM_ERROR, ORDER_FRAME)

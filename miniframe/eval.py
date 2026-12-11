@@ -10,30 +10,31 @@ from .column import Column
 from .dtype import Boolean, CellValue, DType
 from .errors import ColumnNotFoundError, SchemaError, ShapeError
 from .expr import (
+    Aggregate,
     AggregateOp,
+    Alias,
+    Binary,
+    BinaryOp,
+    Cast,
+    ColumnRef,
+    Cumulative,
     Expr,
+    Fill,
+    LiteralExpr,
+    Over,
+    Rank,
+    Rolling,
     Scalar,
-    _Aggregate,
-    _Alias,
-    _Binary,
-    _BinaryOp,
-    _Cast,
-    _ColumnRef,
-    _Cumulative,
-    _Fill,
-    _Literal,
-    _Over,
-    _Rank,
-    _Rolling,
-    _Shift,
-    _Unary,
-    _Window,
+    Shift,
+    Unary,
+    Window,
     check_name,
     contains_group_context,
     contains_over,
     is_row_local,
     referenced_columns,
 )
+from .expr_schema import grouped_operand_types
 from .kernels import aggregate, arithmetic, compare, logic
 from .kernels.cast import cast_column
 from .ops import window
@@ -102,7 +103,7 @@ def _kernel_operand(value: Value, height: int) -> Column | CellValue:
     return value.value
 
 
-def _binary(op: _BinaryOp, left: Value, right: Value, height: int) -> Value:
+def _binary(op: BinaryOp, left: Value, right: Value, height: int) -> Value:
     scalar_result = isinstance(left, Scalar) and isinstance(right, Scalar)
     length = 1 if scalar_result else height
     if op in ("and", "or"):
@@ -126,12 +127,12 @@ def _binary(op: _BinaryOp, left: Value, right: Value, height: int) -> Value:
     return _scalar_at_zero(result) if scalar_result else result
 
 
-def _elementwise(expr: _Unary | _Fill | _Cast, value: Value) -> Value:
-    if isinstance(expr, _Cast):
+def _elementwise(expr: Unary | Fill | Cast, value: Value) -> Value:
+    if isinstance(expr, Cast):
         if value.dtype is None:
             return Scalar(None, expr.dtype)
         result = cast_column(_as_column(value, 1), expr.dtype)
-    elif isinstance(expr, _Fill):
+    elif isinstance(expr, Fill):
         if value.dtype is None:
             return expr.replacement
         result = _as_column(value, 1).fill_null(expr.replacement.value)
@@ -139,7 +140,7 @@ def _elementwise(expr: _Unary | _Fill | _Cast, value: Value) -> Value:
         is_null = expr.op == "is_null"
         if isinstance(value, Scalar):
             return Scalar((value.value is None) == is_null, Boolean)
-        return value._null_mask(is_null=is_null)
+        return value.null_mask(is_null=is_null)
     elif expr.op == "neg":
         result = arithmetic.negate(_as_column(value, 1))
     else:
@@ -167,39 +168,41 @@ def evaluate_expr(expr: Expr, columns: Mapping[str, Column], *, height: int) -> 
 
     def visit(node: Expr) -> Value:
         match node:
-            case _ColumnRef(name):
+            case ColumnRef(name):
                 if name not in columns:
                     raise ColumnNotFoundError(f"column not found: {name!r}")
                 return columns[name]
-            case _Literal(scalar):
+            case LiteralExpr(scalar):
                 return scalar
-            case _Alias(operand, _):
+            case Alias(operand, _):
                 return visit(operand)
-            case _Binary(op, left, right):
+            case Binary(op, left, right):
                 return _binary(op, visit(left), visit(right), height)
-            case _Rolling(op, operand, window_size, min_periods):
+            case Rolling(op, operand, window_size, min_periods):
                 return window.rolling(
                     _as_column(visit(operand), height), op, window_size, min_periods
                 )
-            case _Cumulative(op, operand):
+            case Cumulative(op, operand):
                 return window.cumulative(_as_column(visit(operand), height), op)
-            case _Rank(operand, method, descending):
+            case Rank(operand, method, descending):
                 return window.rank(_as_column(visit(operand), height), method, descending)
-            case _Shift(operand, n):
+            case Shift(operand, n):
                 return window.shift(_as_column(visit(operand), height), n)
-            case _Over(operand, keys):
+            case Over(operand, keys):
                 if any(map(contains_group_context, keys)):
                     raise ShapeError("over keys cannot contain an aggregation or over")
                 partition = Partition.from_keys(
                     tuple(_as_column(visit(key), height) for key in keys), height
                 )
-                if isinstance(operand, _Aggregate):
-                    [reduced] = evaluate_grouped({"over": operand}, columns, partition).values()
+                if isinstance(operand, Aggregate):
+                    [reduced] = evaluate_grouped(
+                        {"over": operand}, columns, partition, validate_schema=False
+                    ).values()
                     return partition.broadcast(reduced)
                 return _window_within_groups(operand, columns, partition)
-            case _Aggregate(op, operand):
+            case Aggregate(op, operand):
                 return _reduce(op, visit(operand), height)
-            case _Unary() | _Fill() | _Cast():
+            case Unary() | Fill() | Cast():
                 return _elementwise(node, visit(node.operand))
             case _:
                 raise TypeError("expected an expression built with col() or lit()")
@@ -212,7 +215,7 @@ def _gather_group(columns: Mapping[str, Column], rows: Sequence[int]) -> dict[st
 
 
 def _window_within_groups(
-    expr: _Window, columns: Mapping[str, Column], partition: Partition
+    expr: Window, columns: Mapping[str, Column], partition: Partition
 ) -> Column:
     if contains_over(expr):
         raise ShapeError("over cannot be nested inside a partitioned window")
@@ -230,7 +233,7 @@ def _window_within_groups(
 
 
 def _reduce_within_groups(
-    reductions: Mapping[str, _Aggregate], columns: Mapping[str, Column], partition: Partition
+    reductions: Mapping[str, Aggregate], columns: Mapping[str, Column], partition: Partition
 ) -> dict[str, Column]:
     """Evaluate whole aggregate expressions on the gathered rows of each group."""
     if not reductions:
@@ -254,7 +257,11 @@ def _reduce_within_groups(
 
 
 def evaluate_grouped(
-    reductions: Mapping[str, _Aggregate], columns: Mapping[str, Column], partition: Partition
+    reductions: Mapping[str, Aggregate],
+    columns: Mapping[str, Column],
+    partition: Partition,
+    *,
+    validate_schema: bool = True,
 ) -> dict[str, Column]:
     """Reduce every expression within each group, with one output row per group.
 
@@ -265,8 +272,12 @@ def evaluate_grouped(
     """
     if any(contains_over(reduction) for reduction in reductions.values()):
         raise ShapeError("over cannot be nested inside a grouped aggregate")
+    if validate_schema:
+        grouped_operand_types(
+            reductions.values(), {name: column.dtype for name, column in columns.items()}
+        )
     local: dict[str, tuple[AggregateOp, Column]] = {}
-    contextual: dict[str, _Aggregate] = {}
+    contextual: dict[str, Aggregate] = {}
     for name, reduction in reductions.items():
         if is_row_local(reduction.operand):
             operand = evaluate_expr(reduction.operand, columns, height=partition.height)

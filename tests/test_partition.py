@@ -63,6 +63,58 @@ def test_keys_must_match_the_height(keys: list[Column], height: int) -> None:
         Partition.from_keys(keys, height)
 
 
+SCATTERED = Partition.from_keys([Column([1, 2, 1], Int64)], 3)
+
+
+def test_scatter_restores_group_results_to_input_order() -> None:
+    result = SCATTERED.scatter([Column([10, None], Int64), Column([20], Int64)])
+    assert result.dtype is Int64
+    assert result.to_list() == [10, 20, None]
+
+
+@pytest.mark.parametrize(
+    ("results", "error", "message"),
+    [
+        pytest.param(
+            [Column([10], Int64), Column([20], Int64)],
+            ShapeError,
+            "partitioned window must return one value per group row",
+            id="short-group-result",
+        ),
+        pytest.param(
+            [Column([10, 30], Int64), Column([2.0], Float64)],
+            ShapeError,
+            "partitioned window must return the same dtype for every group",
+            id="mixed-dtypes",
+        ),
+        pytest.param(
+            [Column([10, 30], Int64)],
+            ValueError,
+            "zip() argument 2 is shorter than argument 1",
+            id="missing-group-result",
+        ),
+        pytest.param(
+            [Column([10, 30], Int64), Column([20], Int64), Column([40], Int64)],
+            ValueError,
+            "zip() argument 2 is longer than argument 1",
+            id="extra-group-result",
+        ),
+    ],
+)
+def test_scatter_fails_instead_of_misplacing_mismatched_results(
+    results: list[Column], error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error) as failure:
+        SCATTERED.scatter(results)
+    assert type(failure.value) is error
+    assert str(failure.value) == message
+
+
+def test_scatter_without_groups_has_no_result_dtype() -> None:
+    with pytest.raises(ShapeError, match="^scatter requires at least one group$"):
+        Partition.from_keys([Column([], Int64)], 0).scatter([])
+
+
 def test_broadcast_repeats_each_group_value_at_its_rows() -> None:
     partition = partition_of([("b",), ("a",), ("b",)], (String,))
     result = partition.broadcast(Column([-0.0, None], Float64))

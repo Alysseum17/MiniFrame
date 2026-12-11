@@ -21,15 +21,15 @@ from miniframe import (
 from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN, DType
 from miniframe.expr import (
+    Aggregate,
+    Alias,
+    Binary,
+    Cast,
+    ColumnRef,
+    Fill,
+    LiteralExpr,
     Scalar,
-    _Aggregate,
-    _Alias,
-    _Binary,
-    _Cast,
-    _ColumnRef,
-    _Fill,
-    _Literal,
-    _Unary,
+    Unary,
     output_name,
     root_aggregation,
 )
@@ -51,7 +51,7 @@ from miniframe.expr import (
 )
 def test_literal(value: CellValue, dtype: DType | None) -> None:
     expr = lit(value)
-    assert isinstance(expr, _Literal)
+    assert isinstance(expr, LiteralExpr)
     assert expr.scalar.dtype is dtype
     if isinstance(value, float) and isnan(value):
         assert isnan(number(expr.scalar.value))
@@ -71,9 +71,9 @@ def test_reject_unsupported_scalars(value: object) -> None:
 
 
 def test_expression_is_not_a_literal_replacement() -> None:
-    with pytest.raises(TypeError, match="^unsupported scalar type: _ColumnRef$"):
+    with pytest.raises(TypeError, match="^unsupported scalar type: ColumnRef$"):
         lit(col("x"))  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="^unsupported scalar type: _ColumnRef$"):
+    with pytest.raises(TypeError, match="^unsupported scalar type: ColumnRef$"):
         col("a").fill_null(col("x"))  # type: ignore[arg-type]
 
 
@@ -84,9 +84,9 @@ def test_validate_literal_bounds(value: int) -> None:
 
 
 def test_col_builds_a_column_reference() -> None:
-    assert isinstance(col(""), _ColumnRef)
+    assert isinstance(col(""), ColumnRef)
     price = col("price")
-    assert isinstance(price, _ColumnRef) and price.name == "price"
+    assert isinstance(price, ColumnRef) and price.name == "price"
 
 
 @pytest.mark.parametrize("name", [None, b"price", 42], ids=["none", "bytes", "int"])
@@ -127,7 +127,7 @@ def test_output_name_requires_an_expression() -> None:
 def test_binary_nodes(operation: Callable, kind: str) -> None:
     left, right = col("left"), col("right")
     expr = operation(left, right)
-    assert isinstance(expr, _Binary)
+    assert isinstance(expr, Binary)
     assert expr.op == kind
     assert expr.left is left
     assert expr.right is right
@@ -149,9 +149,9 @@ def test_reflection_preserves_operand_order(
 ) -> None:
     source = col("x")
     expr = operation(value, source)
-    assert isinstance(expr, _Binary)
+    assert isinstance(expr, Binary)
     assert expr.op == kind
-    assert isinstance(expr.left, _Literal)
+    assert isinstance(expr.left, LiteralExpr)
     assert expr.left.scalar == Scalar(value)
     assert expr.right is source
 
@@ -164,18 +164,18 @@ def test_nested_lazy_tree(monkeypatch: pytest.MonkeyPatch) -> None:
     source = col("absent")
     product = source * (lit(INT64_MAX) + 1)
     expr = (-product).cast(Float64).fill_null(0.0).alias("answer")
-    assert isinstance(expr, _Alias)
+    assert isinstance(expr, Alias)
     assert expr.name == "answer"
-    assert isinstance(expr.operand, _Fill)
+    assert isinstance(expr.operand, Fill)
     assert expr.operand.replacement == Scalar(0.0, Float64)
     cast = expr.operand.operand
-    assert isinstance(cast, _Cast)
+    assert isinstance(cast, Cast)
     assert cast.dtype is Float64
-    assert isinstance(cast.operand, _Unary)
+    assert isinstance(cast.operand, Unary)
     assert cast.operand.op == "neg"
     assert cast.operand.operand is product
-    assert isinstance(product, _Binary) and product.left is source
-    assert isinstance(product.right, _Binary) and product.right.op == "add"
+    assert isinstance(product, Binary) and product.left is source
+    assert isinstance(product.right, Binary) and product.right.op == "add"
     assert not hasattr(expr, "evaluate")
 
 
@@ -186,7 +186,7 @@ def test_nested_lazy_tree(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_unary_nodes(build: Callable[[Expr], Expr], kind: str) -> None:
     source = col("flag")
     result = build(source)
-    assert isinstance(result, _Unary)
+    assert isinstance(result, Unary)
     assert result.op == kind
     assert result.operand is source
 
@@ -197,7 +197,7 @@ def test_unary_nodes(build: Callable[[Expr], Expr], kind: str) -> None:
 def test_reduction_metadata(op: str) -> None:
     source = col("v") + 1
     result = getattr(source, op)()
-    assert isinstance(result, _Aggregate)
+    assert isinstance(result, Aggregate)
     assert result.op == op
     assert result.operand is source
     assert root_aggregation(result) is result

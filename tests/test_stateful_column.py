@@ -46,7 +46,7 @@ class ColumnMachine(RuleBasedStateMachine):
         tail = data.draw(values(self.dtype, size))
         other = Column(tail, self.dtype)
         old = physical_snapshot(other)
-        self.column = self.column._concat(other)
+        self.column = self.column.concat(other)
         self.model = self.model + tail
         assert physical_snapshot(other) == old
 

@@ -6,7 +6,7 @@ from types import NotImplementedType
 from typing import Literal
 
 import pytest
-from strategies import logical_value
+from strategies import logical_value, scalar_bits
 from test_window import reference
 
 import miniframe as mf
@@ -73,13 +73,13 @@ def test_hash_join_key_comparison_growth(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_group_partition_key_comparison_growth(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = groupby._distinct_key
+    original = groupby.distinct_key
     work = Comparisons()
 
     def counted(value: CellValue) -> CountedKey:
         return CountedKey(original(value), work)
 
-    monkeypatch.setattr(groupby, "_distinct_key", counted)
+    monkeypatch.setattr(groupby, "distinct_key", counted)
     measurements = []
     for n in (1000, 2000):
         distinct = n // 2
@@ -104,7 +104,7 @@ def test_group_sum_update_growth(monkeypatch: pytest.MonkeyPatch) -> None:
     original = aggregate._IntegerTotal.update
     updates = 0
 
-    def counted(state: aggregate._IntegerTotal, value: CellValue) -> None:
+    def counted(state: aggregate._IntegerTotal[int], value: int | None) -> None:
         nonlocal updates
         updates += 1
         original(state, value)
@@ -200,18 +200,18 @@ def test_rolling_total_update_growth(
     int_update, int_remove = aggregate._IntegerTotal.update, aggregate._IntegerTotal.remove
     float_update = aggregate._FloatTotal.update
 
-    def counted_int_update(state: aggregate._IntegerTotal, value: CellValue) -> None:
+    def counted_int_update(state: aggregate._IntegerTotal[int], value: int | None) -> None:
         nonlocal additions
         additions += value is not None
         int_update(state, value)
 
-    def counted_int_remove(state: aggregate._IntegerTotal, value: CellValue) -> None:
+    def counted_int_remove(state: aggregate._IntegerTotal[int], value: int | None) -> None:
         nonlocal removals
         removals += value is not None
         int_remove(state, value)
 
     def counted_float_update(
-        state: aggregate._FloatTotal, value: CellValue, direction: int = 1
+        state: aggregate._FloatTotal[float], value: float | None, direction: int = 1
     ) -> None:
         nonlocal additions, removals
         if value is not None:
@@ -246,3 +246,118 @@ def test_rolling_total_update_growth(
         )
         assert additions == sum(value is not None for value in values)
         assert removals == sum(value is not None for value in values[:-width]) > 0
+
+
+@pytest.fixture
+def distinct_key_comparisons(monkeypatch: pytest.MonkeyPatch) -> Comparisons:
+    normalize = aggregate.distinct_key
+    work = Comparisons()
+
+    def counted(value: CellValue) -> CountedKey:
+        return CountedKey(normalize(value), work)
+
+    monkeypatch.setattr(aggregate, "distinct_key", counted)
+    return work
+
+
+def assert_distinct_comparison_growth(
+    path: str, measurements: list[tuple[int, int]], *, key_width: int = 1
+) -> None:
+    (_, small), (_, large) = measurements
+    if small:
+        print(f"{path}: equality growth={large / small:.3f}")
+    assert all(0 < calls <= 4 * rows * key_width for rows, calls in measurements), (
+        f"{path}: normalized-key equality comparisons exceed the per-row bound: {measurements}"
+    )
+    assert large <= 3 * small, f"{path}: normalized-key equality growth exceeds 3x: {measurements}"
+
+
+@pytest.mark.parametrize("path", ["indices", "frame", "subset", "series"])
+def test_unique_normalized_key_growth(path: str, distinct_key_comparisons: Comparisons) -> None:
+    work = distinct_key_comparisons
+    measurements = []
+    for n in (1_000, 2_000):
+        values = list(reversed(range(n // 2)))
+        data = {"key": values * 2}
+        if path == "subset":
+            data["row"] = list(range(n))
+        frame = mf.DataFrame(data)
+        expected = [(key, row) for row, key in enumerate(values)]
+        work.calls = 0
+        if path == "indices":
+            actual = aggregate.distinct_indices((frame["key"].physical_column,), n)
+            assert actual == list(range(n // 2))
+        elif path == "series":
+            assert frame["key"].unique().to_list() == values
+        elif path == "subset":
+            unique = frame.unique(["key"])
+            assert unique.shape == (n // 2, 2)
+            assert unique.schema == {"key": mf.Int64, "row": mf.Int64}
+            assert unique.rows() == expected
+        else:
+            unique = frame.unique()
+            assert unique.shape == (n // 2, 1)
+            assert unique.schema == {"key": mf.Int64}
+            assert unique.rows() == [(key,) for key in values]
+        print(f"unique {path}: rows={n} distinct={n // 2} comparisons={work.calls}")
+        measurements.append((n, work.calls))
+    assert_distinct_comparison_growth(f"unique {path}", measurements)
+
+
+def normalized_float_values(n: int) -> list[CellValue]:
+    values = [float(i) for i in range(1, n // 2 - 2)]
+    # Both zero signs and separate NaNs normalize to ties while the first row survives.
+    return [None, float("nan"), -0.0, *values, None, float("nan"), 0.0, *values]
+
+
+def test_composite_unique_normalization_growth(distinct_key_comparisons: Comparisons) -> None:
+    work = distinct_key_comparisons
+    measurements = []
+    for n in (1_000, 2_000):
+        half = n // 2
+        numbers = normalized_float_values(n)
+        text = ["β" if i % 2 == 0 else None for i in range(half)] * 2
+        categories = ["δ"] * n
+        # The second zero has a different category, while the repeated NaN remains a duplicate.
+        categories[half + 2] = "é"
+        schema = {"f": mf.Float64, "s": mf.String, "c": mf.Categorical, "row": mf.Int64}
+        df = mf.DataFrame(
+            {"f": numbers, "s": text, "c": categories, "row": range(n)}, schema=schema
+        )
+        keep = [*range(half), half + 2]
+        expected = [(scalar_bits(numbers[i]), text[i], categories[i], i) for i in keep]
+        work.calls = 0
+        result = df.unique(["f", "s", "c"])
+        assert result.shape == (len(keep), 4)
+        assert list(result.schema.items()) == list(schema.items())
+        assert [(scalar_bits(a), b, c, row) for a, b, c, row in result.rows()] == expected
+        print(f"composite unique: rows={n} distinct={len(keep)} comparisons={work.calls}")
+        measurements.append((n, work.calls))
+    assert_distinct_comparison_growth("composite unique", measurements, key_width=3)
+
+
+@pytest.mark.parametrize("path", ["series", "projection", "grouped"])
+def test_distinct_count_normalized_key_growth(
+    path: str, distinct_key_comparisons: Comparisons
+) -> None:
+    work = distinct_key_comparisons
+    measurements = []
+    for n in (1_000, 2_000):
+        numbers = normalized_float_values(n)
+        df = mf.DataFrame({"group": [0] * n, "v": numbers})
+        expected = n // 2
+        expr = mf.col("v").n_unique().alias("distinct")
+        work.calls = 0
+        if path == "series":
+            assert df["v"].n_unique() == expected
+        elif path == "projection":
+            result = df.select(expr)
+            assert result.schema == {"distinct": mf.Int64}
+            assert result.rows() == [(expected,)] * n
+        else:
+            result = df.group_by("group").agg(expr)
+            assert result.schema == {"group": mf.Int64, "distinct": mf.Int64}
+            assert result.rows() == [(0, expected)]
+        print(f"n_unique {path}: rows={n} distinct={expected} comparisons={work.calls}")
+        measurements.append((n, work.calls))
+    assert_distinct_comparison_growth(f"n_unique {path}", measurements)

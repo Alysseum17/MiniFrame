@@ -1,24 +1,25 @@
 """Deterministic text for logical plans and expressions, without evaluation."""
 
 from collections.abc import Iterable
+from math import isfinite
 
-from ..dtype import scalar_dtype
+from ..dtype import CellValue, scalar_dtype
 from ..expr import (
+    Aggregate,
+    Alias,
+    Binary,
+    BinaryOp,
+    Cast,
+    ColumnRef,
+    Cumulative,
     Expr,
-    _Aggregate,
-    _Alias,
-    _Binary,
-    _BinaryOp,
-    _Cast,
-    _ColumnRef,
-    _Cumulative,
-    _Fill,
-    _Literal,
-    _Over,
-    _Rank,
-    _Rolling,
-    _Shift,
-    _Unary,
+    Fill,
+    LiteralExpr,
+    Over,
+    Rank,
+    Rolling,
+    Shift,
+    Unary,
 )
 from .plan import (
     Drop,
@@ -38,7 +39,7 @@ from .plan import (
     children,
 )
 
-_SYMBOLS: dict[_BinaryOp, str] = {
+_SYMBOLS: dict[BinaryOp, str] = {
     "add": "+",
     "sub": "-",
     "mul": "*",
@@ -54,56 +55,72 @@ _SYMBOLS: dict[_BinaryOp, str] = {
 }
 
 
+def _format_value(value: CellValue) -> str:
+    """Write a scalar, spelling NaN and infinities as float('nan'), float('inf') or float('-inf')."""
+    if type(value) is float and not isfinite(value):
+        return f"float('{value!r}')"
+    return repr(value)
+
+
 def format_expr(expr: Expr) -> str:
-    """Write an expression in the syntax of the public API."""
+    """Write an expression in the syntax of the public API.
+
+    The text is a deterministic diagnostic description of the expression, not a serialization.
+    """
     match expr:
-        case _ColumnRef(name):
+        case ColumnRef(name):
             return f"col({name!r})"
-        case _Literal(scalar):
-            text = f"lit({scalar.value!r})"
+        case LiteralExpr(scalar):
+            text = f"lit({_format_value(scalar.value)})"
             if scalar.dtype is None or scalar.dtype is scalar_dtype(scalar.value):
                 return text
             return f"{text}.cast({scalar.dtype.value})"
-        case _Binary(op, left, right):
+        case Binary(op, left, right):
             return f"({format_expr(left)} {_SYMBOLS[op]} {format_expr(right)})"
-        case _Unary("neg", operand):
+        case Unary("neg", operand):
             return f"(-{format_expr(operand)})"
-        case _Unary("not", operand):
+        case Unary("not", operand):
             return f"(~{format_expr(operand)})"
-        case _Unary(op, operand):
+        case Unary(op, operand):
             return f"{format_expr(operand)}.{op}()"
-        case _Fill(operand, replacement):
-            return f"{format_expr(operand)}.fill_null({replacement.value!r})"
-        case _Cast(operand, dtype):
+        case Fill(operand, replacement):
+            return f"{format_expr(operand)}.fill_null({_format_value(replacement.value)})"
+        case Cast(operand, dtype):
             return f"{format_expr(operand)}.cast({dtype.value})"
-        case _Alias(operand, name):
+        case Alias(operand, name):
             return f"{format_expr(operand)}.alias({name!r})"
-        case _Aggregate(op, operand):
+        case Aggregate(op, operand):
             return f"{format_expr(operand)}.{op}()"
-        case _Cumulative(op, operand):
+        case Cumulative(op, operand):
             return f"{format_expr(operand)}.cum_{op}()"
-        case _Rolling(op, operand, window_size, min_periods):
+        case Rolling(op, operand, window_size, min_periods):
             return f"{format_expr(operand)}.rolling_{op}({window_size}, {min_periods})"
-        case _Rank(operand, method, descending):
+        case Rank(operand, method, descending):
             return f"{format_expr(operand)}.rank({method!r}, {descending})"
-        case _Shift(operand, n):
+        case Shift(operand, n):
             return f"{format_expr(operand)}.shift({n})"
-        case _Over(operand, keys):
+        case Over(operand, keys):
             return f"{format_expr(operand)}.over({', '.join(map(format_expr, keys))})"
         case _:
             raise TypeError("expected an expression built with col() or lit()")
 
 
 def _format_item(item: object) -> str:
-    if isinstance(item, Expr):
-        return format_expr(item)
-    if item is None or isinstance(item, (str, int)):
+    kind = type(item)
+    if item is None or kind is str or kind is int or kind is bool:
         return repr(item)
-    return f"<{type(item).__name__}>"
+    return f"<{kind.__name__}>"
 
 
 def _format_items(items: Iterable[object]) -> str:
     return f"[{', '.join(map(_format_item, items))}]"
+
+
+def _format_operands(items: Iterable[str | Expr]) -> str:
+    formatted = (
+        _format_item(item) if isinstance(item, str) else format_expr(item) for item in items
+    )
+    return f"[{', '.join(formatted)}]"
 
 
 def _format_options(**options: object) -> str:
@@ -129,16 +146,16 @@ def _format_node(plan: Plan) -> str:
             columns = ", ".join(f"{name!r}: {dtype.value}" for name, dtype in frame.schema.items())
             return f"SOURCE [{columns}] rows={frame.height}"
         case Select(_, exprs):
-            return f"SELECT {_format_items(exprs)}"
+            return f"SELECT {_format_operands(exprs)}"
         case WithColumns(_, exprs):
-            return f"WITH_COLUMNS {_format_items(exprs)}"
+            return f"WITH_COLUMNS {_format_operands(exprs)}"
         case Filter(_, predicate):
-            return f"FILTER {_format_items((predicate,))}"
+            return f"FILTER [{format_expr(predicate)}]"
         case Sort(_, by, descending, nulls_last):
             options = _format_options(descending=descending, nulls_last=nulls_last)
-            return f"SORT {_format_items(by)} {options}"
+            return f"SORT {_format_operands(by)} {options}"
         case GroupAggregate(_, keys, exprs):
-            return f"GROUP_BY {_format_items(keys)} AGG {_format_items(exprs)}"
+            return f"GROUP_BY {_format_operands(keys)} AGG {_format_operands(exprs)}"
         case Join():
             return _format_join(plan)
         case Drop(_, names):

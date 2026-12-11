@@ -44,6 +44,15 @@ def to_float(value: str | int) -> float:
     return result
 
 
+def can_cast(source: DType, target: DType) -> bool:
+    return (
+        source is target
+        or (source is Boolean and target is Int64)
+        or {source, target} == {String, Categorical}
+        or (target.is_numeric and (source.is_numeric or source is String))
+    )
+
+
 def cast_column(column: Column, dtype: DType) -> Column:
     """Copy a column into the target dtype. Impossible conversions raise ComputeError."""
     if not isinstance(column, Column):
@@ -51,6 +60,8 @@ def cast_column(column: Column, dtype: DType) -> Column:
     if not isinstance(dtype, DType):
         raise SchemaError(f"Unsupported column dtype: {dtype!r}")
     source = column.dtype
+    if not can_cast(source, dtype):
+        raise ComputeError(f"cannot cast {source.value} to {dtype.value}")
     if source is dtype:
         return column.slice(0, len(column))
     if source is Boolean and dtype is Int64:
@@ -61,8 +72,6 @@ def cast_column(column: Column, dtype: DType) -> Column:
             return Column((column.get(i) for i in range(len(column))), dtype)
         except SchemaError as error:
             raise ComputeError(str(error)) from error
-    if not (dtype.is_numeric and (source.is_numeric or source is String)):
-        raise ComputeError(f"cannot cast {source.value} to {dtype.value}")
 
     def converted() -> Iterator[int | float | None]:
         for i in range(len(column)):

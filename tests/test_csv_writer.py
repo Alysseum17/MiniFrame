@@ -567,3 +567,25 @@ def test_new_file_gets_ordinary_permissions(tmp_path: Path) -> None:
     ordinary.write_bytes(b"")
     mf.write_csv(NEW, path)
     assert S_IMODE(path.stat().st_mode) == S_IMODE(ordinary.stat().st_mode)
+
+
+def test_documented_roundtrip_rule_restores_every_logical_value(tmp_path: Path) -> None:
+    path = tmp_path / "data.csv"
+    schema = {"i": Int64, "f": Float64, "b": Boolean, "s": String, "c": Categorical}
+    data: dict[str, list[CellValue]] = {
+        "i": [None, INT64_MIN, 3],
+        "f": [-0.0, None, inf],
+        "b": [True, None, False],
+        "s": ["NA", "", None],
+        "c": ["NA", None, "x"],
+    }
+    frame = DataFrame(data, schema=schema)
+    mf.write_csv(frame, path, null_value="NA")
+    restored = mf.read_csv(path, schema=frame.schema, null_values=("NA",))
+    assert_logical(restored, schema, data, 3)
+    assert mf.read_csv(path, null_values=("NA",)).schema["c"] is String
+    with pytest.raises(mf.ComputeError):
+        mf.read_csv(path, schema=frame.schema)
+    for function in (mf.read_csv, mf.write_csv):
+        text = " ".join((function.__doc__ or "").split())
+        assert "schema=df.schema and null_values=(null_value,)" in text

@@ -105,7 +105,8 @@ class Bitmap:
     def _from_int(cls, value: int, length: int) -> Self:
         return cls._from_owned(length, bytearray(value.to_bytes(packed_size(length), "little")))
 
-    def _concat(self, other: Bitmap) -> Self:
+    def concat(self, other: Bitmap) -> Self:
+        """Return a new bitmap holding this bitmap's bits followed by other's."""
         value = self._as_int() | (other._as_int() << len(self))
         return self._from_int(value, len(self) + len(other))
 

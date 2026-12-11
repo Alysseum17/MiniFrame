@@ -1,3 +1,4 @@
+from array import array
 from collections.abc import Callable, Sequence
 from decimal import ROUND_UP, FloatOperation, localcontext
 from fractions import Fraction
@@ -22,12 +23,17 @@ from miniframe import (
     Expr,
     Float64,
     Int64,
+    InvariantViolation,
     SchemaError,
     String,
     col,
 )
+from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
-from miniframe.kernels.aggregate import AggregateOp, reduction_spec
+from miniframe.kernels import aggregate
+from miniframe.kernels.aggregate import AggregateOp, Extreme, reduction_spec
+from miniframe.ops import window
+from miniframe.ops.groupby import Partition, reduce_groups
 
 X = col("x")
 BOUNDARY_INTS = [
@@ -438,16 +444,100 @@ def test_full_rolling_window_can_hide_an_out_of_range_total(bound: int, step: in
     assert_column(df.select(X.rolling_sum(3)), Int64, [None] * 4, "sum")
 
 
+LIFECYCLE_VALUES: list[tuple[DType, list[CellValue]]] = [
+    (Int64, [None, 3, -2, None, 6]),
+    (Float64, [None, 1.5, -0.0, None, -6.25]),
+]
+
+
+@pytest.mark.parametrize(("dtype", "values"), LIFECYCLE_VALUES, ids=["int64", "float64"])
 @pytest.mark.parametrize("op", [r[0] for r in APPLICABILITY])
-def test_accumulator_can_finish_repeatedly(op: AggregateOp) -> None:
-    factory = reduction_spec(op, Int64).accumulator
-    state = factory(Int64)
-    other = factory(Int64)
-    values = [None, 3, -2, None, 6]
+def test_accumulator_can_finish_repeatedly(
+    op: AggregateOp, dtype: DType, values: list[CellValue]
+) -> None:
+    fresh = reduction_spec(op, dtype).bind(Column(values, dtype))
+    state = fresh()
+    other = fresh()
     for i in range(len(values) + 1):
-        expected = model(values[:i], Int64, op)
+        expected = model(values[:i], dtype, op)
         assert_value(state.finish(), expected, op)
         assert_value(state.finish(), expected, op)
-        assert_value(other.finish(), model([], Int64, op), op)
+        assert_value(other.finish(), model([], dtype, op), op)
         if i < len(values):
-            state.update(values[i])
+            state.add(i)
+
+
+@pytest.mark.parametrize(("dtype", "values"), LIFECYCLE_VALUES, ids=["int64", "float64"])
+@pytest.mark.parametrize("op", ["sum", "mean"])
+def test_window_state_counts_added_rows_and_forgets_discarded_ones(
+    op: AggregateOp, dtype: DType, values: list[CellValue]
+) -> None:
+    spec = reduction_spec(op, dtype)
+    assert spec.window is not None
+    state = spec.window(Column(values, dtype))
+    assert not isinstance(state, Extreme)
+    for row in range(len(values)):
+        state.add(row)
+    for start in range(len(values) + 1):
+        window = values[start:]
+        assert state.count == sum(value is not None for value in window)
+        assert_value(state.finish(), model(window, dtype, op), op)
+        if start < len(values):
+            state.discard(start)
+    state.add(1)
+    assert state.count == 1
+    assert_value(state.finish(), model(values[1:2], dtype, op), op)
+
+
+@pytest.mark.parametrize("op", [r[0] for r in APPLICABILITY])
+def test_every_operation_has_one_registry_entry_with_its_own_name(op: AggregateOp) -> None:
+    spec = reduction_spec(op, Int64)
+    assert spec.name == op
+    assert (spec.window is not None) == (op in ("sum", "mean", "min", "max"))
+    if op in ("min", "max"):
+        assert spec.window is not None
+        first, second = spec.window(Column([1], Int64)), spec.window(Column([1], Int64))
+        assert isinstance(first, Extreme)
+        assert first is not second
+        assert first.maximum == (op == "max")
+
+
+def grouped_reduction(op: AggregateOp) -> Callable[[Column], object]:
+    partition = Partition((0, 0, 1), ((0, 1), (2,)))
+    return lambda column: reduce_groups({"r": (op, column)}, partition)
+
+
+MISMATCHED_STORAGE_RUNS = {
+    "series-sum": aggregate.aggregate_sum,
+    "series-mean": aggregate.aggregate_mean,
+    "series-var": aggregate.aggregate_var,
+    "series-max": aggregate.aggregate_max,
+    "grouped-sum": grouped_reduction("sum"),
+    "grouped-mean": grouped_reduction("mean"),
+    "grouped-std": grouped_reduction("std"),
+    "grouped-min": grouped_reduction("min"),
+    "rolling-sum": lambda column: window.rolling(column, "sum", 2, 1),
+    "rolling-max": lambda column: window.rolling(column, "max", 2, 1),
+    "cumulative-sum": lambda column: window.cumulative(column, "sum"),
+}
+
+
+@pytest.mark.parametrize("run", MISMATCHED_STORAGE_RUNS.values(), ids=MISMATCHED_STORAGE_RUNS)
+@pytest.mark.parametrize(
+    ("dtype", "values", "storage"),
+    [
+        (Float64, [1.5, 2.5, None], array("q", [1, 2, 0])),
+        (Int64, [1, 2, None], array("d", [1.0, 2.0, 0.0])),
+    ],
+    ids=["float64-holding-ints", "int64-holding-floats"],
+)
+def test_reductions_read_numbers_only_through_checked_storage(
+    run: Callable[[Column], object],
+    dtype: DType,
+    values: list[CellValue],
+    storage: array[int] | array[float],
+) -> None:
+    column = Column(values, dtype)
+    column._values = storage
+    with pytest.raises(InvariantViolation, match="^incorrect array typecode$"):
+        run(column)

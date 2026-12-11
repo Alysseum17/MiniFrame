@@ -12,19 +12,21 @@ from ..dtype import Boolean
 from ..errors import ComputeError, SchemaError
 from ..eval import evaluate_expr
 from ..expr import (
+    Binary,
+    Cast,
+    ColumnRef,
     Expr,
+    Fill,
+    LiteralExpr,
     Scalar,
-    _Binary,
-    _Cast,
-    _ColumnRef,
-    _Fill,
-    _Literal,
-    _Unary,
+    Unary,
     child_expressions,
+    is_column_name,
     output_name,
     referenced_columns,
     with_children,
 )
+from ..expr_schema import grouped_operand_types
 from .plan import (
     Drop,
     DropNulls,
@@ -58,7 +60,7 @@ type _Names = set[str]
 
 
 def _fold_node(expr: Expr) -> Expr:
-    if not isinstance(expr, (_Binary, _Unary, _Fill, _Cast)):
+    if not isinstance(expr, (Binary, Unary, Fill, Cast)):
         return expr
     if not has_literal_operands(expr):
         return expr
@@ -66,7 +68,10 @@ def _fold_node(expr: Expr) -> Expr:
         result = evaluate_expr(expr, {}, height=1)
     except ComputeError, SchemaError:
         return expr
-    return _Literal(result) if isinstance(result, Scalar) else expr
+    if not isinstance(result, Scalar):
+        return expr
+    known_null = result.value is None and grouped_operand_types((expr,), {})[0].known_null
+    return LiteralExpr(result, value_known=known_null)
 
 
 def fold_constants(expr: Expr) -> Expr:
@@ -111,18 +116,24 @@ def _fold_plan(plan: Plan) -> Plan:
 
 
 def _rename_references(expr: Expr, sources: Mapping[str, str]) -> Expr:
-    if isinstance(expr, _ColumnRef):
+    if isinstance(expr, ColumnRef):
         source = sources[expr.name]
-        return expr if source == expr.name else _ColumnRef(source)
+        return expr if source == expr.name else ColumnRef(source)
     return with_children(
         expr, tuple(_rename_references(x, sources) for x in child_expressions(expr))
     )
 
 
-def _dependencies(items: Iterable[str | Expr]) -> _Names:
+def _dependencies(items: Iterable[str | Expr]) -> _Names | None:
+    """Find referenced columns, or require the whole input if a name is invalid."""
     names: _Names = set()
     for item in items:
-        names |= {item} if isinstance(item, str) else referenced_columns(item)
+        if isinstance(item, str):
+            if not is_column_name(item):
+                return None
+            names.add(item)
+        else:
+            names.update(referenced_columns(item))
     return names
 
 
@@ -170,7 +181,7 @@ class _Optimizer:
             if not isinstance(crossed, Filter):
                 target, pushed, depth = node, predicate, len(path)
         if isinstance(target, Filter) and target in self._safe:
-            merged = _fold_node(_Binary("and", target.predicate, pushed))
+            merged = _fold_node(Binary("and", target.predicate, pushed))
             result: Plan = Filter(target.child, merged)
         else:
             result = _rebuild(plan, child=target, predicate=pushed)
@@ -262,27 +273,35 @@ class _Optimizer:
         match plan:
             case WithColumns(child, exprs):
                 exprs = _without_unused(exprs, required, self._schemas.of(child))
+                dependencies = _dependencies(exprs)
+                if dependencies is None:
+                    return plan, (None,)
                 added = {item if isinstance(item, str) else output_name(item) for item in exprs}
-                return _rebuild(plan, exprs=exprs), ((required - added) | _dependencies(exprs),)
+                return _rebuild(plan, exprs=exprs), ((required - added) | dependencies,)
             case Filter(_, predicate):
                 return plan, (required | referenced_columns(predicate),)
             case Sort(_, by):
-                return plan, (required | _dependencies(by),)
+                dependencies = _dependencies(by)
+                return plan, (None if dependencies is None else required | dependencies,)
             case Unique(_, subset) | DropNulls(_, subset):
-                return plan, (None if subset is None else required.union(subset),)
+                needs = (
+                    required.union(subset)
+                    if subset is not None and all(map(is_column_name, subset))
+                    else None
+                )
+                return plan, (needs,)
             case Drop(_, names):
-                return plan, (required.union(names),)
-            case Rename(_, pairs):
-                return plan, (self._rename_requirements(plan, dict(pairs), required),)
+                return plan, (required.union(names) if all(map(is_column_name, names)) else None,)
+            case Rename():
+                return plan, (self._rename_requirements(plan, required),)
             case Slice():
                 return plan, (required,)
 
-    def _rename_requirements(
-        self, plan: Rename, mapping: dict[str, str], required: _Names
-    ) -> _Names | None:
+    def _rename_requirements(self, plan: Rename, required: _Names) -> _Names | None:
         schema = self._schemas.of(plan.child)
         if schema is None or self._schemas.of(plan) is None:
             return None
+        mapping = dict(plan.pairs)
         return {name for name in schema if mapping.get(name, name) in required} | mapping.keys()
 
     def _join_requirements(

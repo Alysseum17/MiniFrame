@@ -58,7 +58,7 @@ def corrupt_int64_null_placeholder(frame: DataFrame, name: str, position: int) -
 
 def column_of(series: Series) -> Column:
     """Return the storage behind a Series, for tests whose contract is the physical layout."""
-    return series._column
+    return series.physical_column
 
 
 def assert_separate_buffers(result: Series, source: Series) -> None:

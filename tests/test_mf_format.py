@@ -24,7 +24,7 @@ from hypothesis import strategies as st
 from strategies import frames
 
 import miniframe as mf
-from miniframe.column import Column, InvariantViolation
+from miniframe.column import Column
 from miniframe.io import _atomic, mf_format
 
 GOLDEN = bytes.fromhex(
@@ -277,40 +277,76 @@ def test_header_structure(offset: int, replacement: bytes, message: str) -> None
     rejected(changed_header(offset, replacement), message)
 
 
-@pytest.mark.parametrize(
-    ("offset", "message"),
-    [
-        pytest.param(GOLDEN_HEADER_CRC, "Header CRC mismatch", id="header-crc"),
-        pytest.param(GOLDEN_VALUES, "Column 'b': buffer CRC mismatch", id="values-crc"),
-        pytest.param(GOLDEN_VALIDITY, "Column 'b': buffer CRC mismatch", id="validity-crc"),
-        pytest.param(GOLDEN_FOOTER + 1, "Invalid MF1 trailing magic", id="trailing-magic"),
-    ],
-)
-def test_corrupted_golden_file_checks(offset: int, message: str) -> None:
+GOLDEN_FLIP_CASES: list[tuple[str, int, str]] = [
+    ("header-crc", GOLDEN_HEADER_CRC, "Header CRC mismatch"),
+    ("values-crc", GOLDEN_VALUES, "Column 'b': buffer CRC mismatch"),
+    ("validity-crc", GOLDEN_VALIDITY, "Column 'b': buffer CRC mismatch"),
+    ("trailing-magic", GOLDEN_FOOTER + 1, "Invalid MF1 trailing magic"),
+]
+GOLDEN_EXTENSION_CASES: list[tuple[str, bytes]] = [
+    ("past-footer", GOLDEN + b"!"),
+    ("before-footer", GOLDEN[:-MAGIC_SIZE] + b"!" + GOLDEN[-MAGIC_SIZE:]),
+]
+GOLDEN_FLIPS = [
+    pytest.param(offset, message, id=name) for name, offset, message in GOLDEN_FLIP_CASES
+]
+GOLDEN_EXTENSIONS = [pytest.param(extended, id=name) for name, extended in GOLDEN_EXTENSION_CASES]
+
+
+def flipped(offset: int) -> bytes:
     sample = bytearray(GOLDEN)
     sample[offset] ^= 1
-    rejected(sample, message)
+    return bytes(sample)
 
 
-@pytest.mark.parametrize(
-    "extended",
-    [
-        pytest.param(GOLDEN + b"!", id="past-footer"),
-        pytest.param(GOLDEN[:-MAGIC_SIZE] + b"!" + GOLDEN[-MAGIC_SIZE:], id="before-footer"),
-    ],
-)
-def test_extra_bytes_outside_declared_buffers(extended: bytes) -> None:
-    rejected(extended, "Unexpected MF1 payload size")
-
-
-def test_empty_buffer_still_requires_valid_crc() -> None:
+def empty_buffer_with_bad_crc() -> bytes:
+    """An empty buffer whose stored CRC is 1, under a header CRC that is correct."""
     empty = bytearray(wire(0, [(b"i", 1, 0, [b""])]))
     descriptor = NAME_OFFSET + len(b"i") + 2
     buffer_crc = descriptor + 2 * U64_SIZE
     header_crc = descriptor + DESCRIPTOR_SIZE
     pack_into("<I", empty, buffer_crc, 1)
     pack_into("<I", empty, header_crc, crc32(empty[:header_crc]))
-    rejected(empty, "Column 'i': buffer CRC mismatch")
+    return bytes(empty)
+
+
+@pytest.mark.parametrize(("offset", "message"), GOLDEN_FLIPS)
+def test_corrupted_golden_file_checks(offset: int, message: str) -> None:
+    rejected(flipped(offset), message)
+
+
+@pytest.mark.parametrize("extended", GOLDEN_EXTENSIONS)
+def test_extra_bytes_outside_declared_buffers(extended: bytes) -> None:
+    rejected(extended, "Unexpected MF1 payload size")
+
+
+def test_empty_buffer_still_requires_valid_crc() -> None:
+    rejected(empty_buffer_with_bad_crc(), "Column 'i': buffer CRC mismatch")
+
+
+@pytest.mark.parametrize(
+    ("sample", "message"),
+    [
+        *(
+            pytest.param(flipped(offset), message, id=name)
+            for name, offset, message in GOLDEN_FLIP_CASES
+        ),
+        *(
+            pytest.param(extended, "Unexpected MF1 payload size", id=name)
+            for name, extended in GOLDEN_EXTENSION_CASES
+        ),
+        pytest.param(empty_buffer_with_bad_crc(), "Column 'i': buffer CRC mismatch", id="empty"),
+    ],
+)
+def test_public_reader_rejects_checksum_footer_and_size_corruption(
+    tmp_path: Path, sample: bytes, message: str
+) -> None:
+    path = tmp_path / "corrupted.mf"
+    path.write_bytes(sample)
+    with pytest.raises(mf.CorruptedFileError) as error:
+        mf.read_mf(path)
+    assert str(error.value) == message
+    assert path.read_bytes() == sample
 
 
 @pytest.mark.parametrize(
@@ -657,22 +693,28 @@ def test_inclusive_file_limit_counts_all_columns_and_buffers(
     assert (len(canonical), len(oversized)) == (164, 165)
 
 
-def test_failed_writes_preserve_destination(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rejected_frames_preserve_destination(tmp_path: Path) -> None:
     path = tmp_path / "dest"
     path.write_bytes(GOLDEN)
     invalid = mf.DataFrame({"x": [1, None]})
     corrupt_int64_null_placeholder(invalid, "x", 1)
     with pytest.raises(mf.SchemaError) as exc:
         mf.write_mf(invalid, path)
-    assert isinstance(exc.value.__cause__, InvariantViolation)
+    assert isinstance(exc.value.__cause__, mf.InvariantViolation)
     assert str(exc.value) == "Column 'x': nonzero value at a null position"
     with pytest.raises(mf.SchemaError, match="^Column 'x': length differs from frame height$"):
         mf.write_mf(mf.DataFrame._from_columns(invalid._columns, 3), path)
     with pytest.raises(TypeError, match="^df must be a DataFrame$"):
         mf.write_mf(cast(mf.DataFrame, None), path)
     assert path.read_bytes() == GOLDEN
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_failed_replace_preserves_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "dest"
+    path.write_bytes(GOLDEN)
 
     def fail_replace(temporary: Path, destination: str) -> None:
         assert Path(temporary).parent == tmp_path
@@ -1072,6 +1114,7 @@ def test_replacement_keeps_permissions_under_any_umask(
     path.chmod(mode)
     write_in_subprocess(path, umask)
     assert permissions(path) == oct(mode)
+    # The preserved mode may deny reading, so make the replaced file readable to inspect it.
     path.chmod(0o600)
     assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert list(tmp_path.iterdir()) == [path]
@@ -1161,12 +1204,14 @@ def test_failed_replacement_is_undone_and_can_be_retried(
         patch.setattr(mf_format.os, operation, fail)
         with pytest.raises(PermissionError, match="^simulated filesystem failure$"):
             mf.write_mf(NEW, path)
+    # The failed write must have closed its temporary file and left the old file untouched.
     assert len(descriptors) == 1
     with pytest.raises(OSError, match="Bad file descriptor"):
         os.fstat(descriptors[0])
     assert path.read_bytes() == before
     assert permissions(path) == "0o640"
     assert list(tmp_path.iterdir()) == [path]
+    # With the patches removed, the same destination accepts a retry and keeps its mode.
     mf.write_mf(NEW, path)
     assert_frame_storage_matches(mf.read_mf(path), NEW)
     assert permissions(path) == "0o640"
@@ -1185,6 +1230,7 @@ def test_failed_first_write_leaves_nothing_and_can_be_retried(
         patch.setattr(mf_format.os, "replace", fail)
         with pytest.raises(OSError, match="^simulated filesystem failure$"):
             mf.write_mf(NEW, path)
+    # The failed write left no destination and no temporary file, so the retry starts clean.
     assert list(tmp_path.iterdir()) == []
     mf.write_mf(NEW, path)
     assert_frame_storage_matches(mf.read_mf(path), NEW)
@@ -1374,7 +1420,7 @@ def assert_destination(path: Path, data: bytes | None, mode: str | None) -> None
     ]
     + [pytest.param("permissions", "immediate", True, marks=POSIX, id="permissions-existing")],
 )
-def test_pp5_each_writer_io_failure(
+def test_pp5_writer_io_failure_keeps_destination_and_retry_succeeds(
     writer_case: tuple[mf.DataFrame, Path, bytes],
     monkeypatch: pytest.MonkeyPatch,
     stage: str,
@@ -1399,6 +1445,7 @@ def test_pp5_each_writer_io_failure(
     probe.assert_closed()
     assert_destination(path, before, mode)
     assert list(path.parent.iterdir()) == ([path] if existing else [])
+    # The failure left only the original destination, so a retry must replace it normally.
     mf.write_mf(frame, path)
     assert path.read_bytes() == canonical
     if mode is not None:
@@ -1407,7 +1454,7 @@ def test_pp5_each_writer_io_failure(
 
 
 @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
-def test_pp5_unlink_failure_preserves_primary_error(
+def test_pp5_unlink_failure_preserves_primary_error_and_retry_succeeds(
     writer_case: tuple[mf.DataFrame, Path, bytes], monkeypatch: pytest.MonkeyPatch, existing: bool
 ) -> None:
     frame, path, canonical = writer_case
@@ -1428,6 +1475,7 @@ def test_pp5_unlink_failure_preserves_primary_error(
     partial = temporary.read_bytes()
     assert partial == canonical[:-2]
     assert set(path.parent.iterdir()) == ({temporary, path} if existing else {temporary})
+    # The orphaned partial temporary file remains, and a retry must neither use nor remove it.
     mf.write_mf(frame, path)
     assert path.read_bytes() == canonical
     if mode is not None:
@@ -1436,7 +1484,7 @@ def test_pp5_unlink_failure_preserves_primary_error(
     assert set(path.parent.iterdir()) == {path, temporary}
 
 
-def test_pp5_preserves_write_error_when_close_also_fails(
+def test_pp5_close_failure_preserves_write_error_and_retry_succeeds(
     writer_case: tuple[mf.DataFrame, Path, bytes], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     frame, path, canonical = writer_case
@@ -1451,6 +1499,7 @@ def test_pp5_preserves_write_error_when_close_also_fails(
     ]
     probe.assert_closed()
     assert list(path.parent.iterdir()) == []
+    # Cleanup still removed the temporary file, so a retry writes the canonical bytes.
     mf.write_mf(frame, path)
     assert path.read_bytes() == canonical
 
@@ -1587,12 +1636,12 @@ def test_reader_translates_physical_invariant_failure(
     with pytest.raises(mf.CorruptedFileError) as failure:
         mf.read_mf(path)
     assert str(failure.value) == "Column 'x': nonzero value at a null position"
-    assert isinstance(failure.value.__cause__, InvariantViolation)
+    assert isinstance(failure.value.__cause__, mf.InvariantViolation)
 
 
-def test_construction_checks_cover_computation_and_decode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def checked_columns(monkeypatch: pytest.MonkeyPatch) -> list[Column]:
+    """Record every Column whose invariants are checked, after running the real check."""
     checked: list[Column] = []
     validate = Column.check_invariants
 
@@ -1601,6 +1650,11 @@ def test_construction_checks_cover_computation_and_decode(
         checked.append(column)
 
     monkeypatch.setattr(Column, "check_invariants", record)
+    return checked
+
+
+def computed_frames() -> tuple[mf.DataFrame, mf.DataFrame]:
+    """Return a source frame and its projection through scalar, row-local and window paths."""
     frame = mf.DataFrame({"k": ["a", "a", "b"], "x": [1, None, 3]})
     result = frame.select(
         mf.lit(4).alias("scalar"),
@@ -1608,12 +1662,23 @@ def test_construction_checks_cover_computation_and_decode(
         (mf.col("x") > 1).alias("above"),
         mf.col("x").sum().over("k").alias("group"),
     )
+    return frame, result
+
+
+def test_construction_checks_cover_computed_columns(checked_columns: list[Column]) -> None:
+    frame, result = computed_frames()
     assert list(result.rows()) == [(4, 2, False, 1), (4, None, None, 1), (4, 4, True, 3)]
     for column in (*frame._columns.values(), *result._columns.values()):
-        assert checked.count(column) == 1
+        assert checked_columns.count(column) == 1
+
+
+def test_construction_checks_cover_decoded_columns(
+    tmp_path: Path, checked_columns: list[Column]
+) -> None:
+    _, result = computed_frames()
     path = tmp_path / "verified.mf"
     mf.write_mf(result, path)
-    checked.clear()
+    checked_columns.clear()
     restored = mf.read_mf(path)
     assert restored.equals(result)
-    assert checked == list(restored._columns.values())
+    assert checked_columns == list(restored._columns.values())

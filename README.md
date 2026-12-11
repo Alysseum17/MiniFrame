@@ -57,7 +57,15 @@ assert restored.rows() == df.rows()
 
 `write_csv` writes nulls as the unquoted `null_value` and quotes empty strings and values
 spelled like it. CSV stores no dtypes, so an exact round trip needs the full schema and the
-same marker. The destination is replaced atomically.
+same marker: read with `schema=df.schema, null_values=(null_value,)`. The writer takes one
+`null_value` and the reader a sequence of `null_values`.
+
+Both `write_csv` and `write_mf` write a temporary file in the destination directory and then
+replace the destination atomically; they never write into an existing file. On POSIX the
+directory's permissions govern replacement, so a mode-0444 file in a writable directory is
+replaced and keeps mode 0444. A `PermissionError` from creating the temporary file or from the
+replacement names the requested path and keeps the original error, with the temporary path, as
+its `__cause__`. An empty path raises `FileNotFoundError` before any file is created.
 
 ## Lazy queries
 
@@ -76,7 +84,10 @@ print(query.explain())
 assert query.collect().rows() == [("Lviv", 40), ("Kyiv", 60)]
 ```
 
-`explain` prints the plan without evaluating it.
+`explain` prints the plan without evaluating it. It is a diagnostic description, not a
+serialization format, and writes NaN and infinities as `float('nan')`, `float('inf')` and
+`float('-inf')`. A LazyFrame has no `schema` or `columns`: use `query.collect().schema`, which
+runs the query and can raise its deferred error.
 
 ```text
 SELECT ['city', 'double']
@@ -128,30 +139,63 @@ SELECT ['id', col('amount').alias('total')]
       SOURCE ['id': Int64, 'amount': Int64, 'note': String] rows=2
 ```
 
+## API contracts
+
+- Cells and names use exact built-in types. Column names, Series names and String or Categorical
+  cells must be `str`, not a subclass such as a `StrEnum` member. `fill_null` on Float64 needs
+  `1.0`; `fill_null(1)` raises `SchemaError`, unlike Polars.
+- Column values are any ordered iterable of supported built-in cells, including one-shot iterators
+  and one-dimensional memoryviews. Values are never converted, so a NumPy array or a nullable pandas
+  column raises `SchemaError`; pass `.tolist()` instead. Other memoryviews raise `TypeError`.
+- A DataFrame is not a sequence: iteration, `in` and `len()` raise `TypeError`. Use `rows()`,
+  `columns`, `height`, `width`, `shape` and `df[name]`. A frame keeps its height without columns,
+  so `df.select().shape == (df.height, 0)`, while `DataFrame()` is `(0, 0)`.
+- `select` and `with_columns` evaluate expressions from left to right and report the first
+  failure. `group_by(...).agg` checks every expression's schema before computing any value.
+- `DataFrame.join` takes a DataFrame. `LazyFrame.join` takes a LazyFrame or a DataFrame and checks
+  the operand when the plan is built.
+
 ## Documentation
 
 - [Design Document](docs/design-doc.md): API, semantics, storage, algorithms and testing strategy
 - [MF1 format](docs/mf1-format.md): the binary file layout
 - [Testing audit](docs/testing-audit.md): final coverage, mutation, fault-injection, benchmark and
   core-size evidence
-- [Final mutation audit](docs/final-mutation-audit.md): all survivor classifications and focused
-  detections
+- [Final mutation report](docs/final-mutation-report.md): the final confirmation campaign on the
+  release candidate, its per-mutant comparison with the previous campaign and the release limits
+- [Release mutation audit](docs/release-mutation-audit.md): the first 26-module campaign at
+  `b1e6b65`, its survivor ledger and the P11C verification
+- [Final mutation audit](docs/final-mutation-audit.md): the historical 23-module campaign at
+  `276fd03`
+- [Mutation runbook](docs/mutation-runbook.md): the canonical 26-module scope, the campaign
+  procedure and bounded follow-up replays
 - [Injected bugs](docs/injected-bugs.md): the design faults and instructor sabotages
+- [Final adversarial audit](docs/final-adversarial-audit.md): the historical-fault replay, fresh faults
+  and randomized campaigns before the release freeze
 - [Feedback tracker](docs/FEEDBACK_TRACKER.md): the status of every midterm feedback item
+- [Final feedback tracker](docs/FINAL_FEEDBACK_TRACKER.md): the status of every final-report item
 
 ## Status
 
 The design document's MVP and both selected extensions, partitioned windows and LazyFrame, are
-implemented and tested. Counted with cloc under the midterm Appendix A classification, the
-algorithmic core has 3,557 lines, or 3,218 without the judgment files added since that count was made
-(`docs/testing-audit.md`).
+implemented and tested. Counted with cloc 2.10 under the midterm Appendix A classification, the
+algorithmic core has 3,724 lines: 3,583 in the original classified files without the test-only
+sort-merge join, plus 141 in `expr_schema.py`. The whole package has 4,306 code lines
+([release mutation audit](docs/release-mutation-audit.md)).
 
-The [frozen mutation campaign](docs/testing-audit.md#final-frozen-mutation-campaign) ran 5,905
-mutants across 23 modules at `276fd03afa3acf9b798d9e0be604035a2350ebc1`. Its strict score was
-83.66%. The instructor-methodology figure was 96.33%, including 736 mutmut runner errors mapped
-to timeout. All 217 survivors were reviewed. Focused regression checks detected all 40 identified
-testing gaps in separate runs. The original campaign results are preserved. The submission suite passed
-3,032 tests in the CI profile with 99.34% combined statement and branch coverage.
+The default suite has 4,557 tests and 19,983 lines of test code. Under the CI profile, coverage is
+99.66% of statements, 98.88% of branches and 99.44% combined
+([release mutation audit](docs/release-mutation-audit.md#7-final-candidate-and-verification)).
+
+The [final confirmation campaign](docs/final-mutation-report.md) ran all 6,843 mutants of the
+26-module scope against the release candidate `e4c8fe36e7a36e5f296eecaaac8e47a3246abc34` and its
+4,557 tests: 5,793 killed, 218 survived, 13 timeouts and 819 runner errors (exit 255). The strict
+score is 84.66%. The instructor-method score, which also counts timeouts and runner errors, is
+96.81%; those two outcomes are not demonstrated semantic kills. Compared mutant by mutant with the
+earlier [release campaign](docs/release-mutation-audit.md) at `b1e6b65`, which has the same
+production code and mutants, all eight genuine testing gaps found there are now killed and no
+mutant newly survives. Every remaining survivor keeps its earlier classification. The earlier
+23-module campaign at `276fd03` is kept as [history](docs/final-mutation-audit.md).
 
 ## Development
 
@@ -173,6 +217,17 @@ HYPOTHESIS_PROFILE=ci uv run pytest --cov=miniframe --cov-branch
 
 For a quicker local run use `uv run pytest`. Hypothesis uses the `dev` profile by default. Set
 `HYPOTHESIS_PROFILE` to `ci` or `mutation` to select a different profile.
+
+The `dev` and `ci` profiles generate random examples and print a `@reproduce_failure` blob for
+every failure. CI restores the Hypothesis example database before pytest and saves it afterwards,
+even after a test failure. The next compatible run therefore replays earlier counterexamples
+first. A counterexample still becomes a committed `@example` or regression test. The `mutation`
+profile is deterministic and uses no example database.
+
+`[tool.mutmut]` in `pyproject.toml` is the canonical mutation scope: every package module except
+the re-exporting `__init__.py` files and the exception declarations in `errors.py`, 26 modules in
+all. CI does not run mutation testing. A campaign needs explicit approval and follows the
+[runbook](docs/mutation-runbook.md).
 
 Timing benchmarks live in `tests/benchmarks/` and are excluded from the default run. Run them
 explicitly. The scale module runs the design document's scenarios on up to 1,000,000 rows and

@@ -1,6 +1,7 @@
 import operator
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from math import inf, isnan, nan, sqrt
 from typing import get_type_hints
 
@@ -32,7 +33,12 @@ from miniframe import (
 from miniframe.column import Column
 from miniframe.dtype import INT64_MAX, INT64_MIN
 from miniframe.eval import Scalar, Value, broadcast_scalar, evaluate_expr
+from miniframe.expr import referenced_columns
+from miniframe.expr_schema import grouped_operand_types
 from miniframe.kernels import arithmetic, compare, logic
+from miniframe.ops.window import RankMethod
+
+RANK_METHODS: tuple[RankMethod, ...] = ("average", "dense", "max", "min", "ordinal")
 
 
 def assert_column(result: Value, dtype: DType, values: Sequence[CellValue]) -> None:
@@ -533,3 +539,200 @@ def test_ieee_nan_comparisons_and_exact_mixed_numeric_expressions() -> None:
     )
     assert result.rows() == [(False, False, False, True), (True, False, True, False)]
     assert source.select(mf.col("x").n_unique()).rows() == [(2,), (2,)]
+
+
+@pytest.mark.parametrize(
+    ("expr", "dtype", "scalar"),
+    [
+        pytest.param(col("c").alias("label"), Categorical, False, id="category-column"),
+        pytest.param(lit(None), None, True, id="bare-null"),
+        pytest.param(lit(None).fill_null("x"), String, True, id="fill-bare-null"),
+        pytest.param(lit(None).cast(Boolean), Boolean, True, id="typed-null"),
+        pytest.param(col("b") & None, Boolean, False, id="kleene-column"),
+        pytest.param(lit(None) | False, Boolean, True, id="kleene-scalar"),
+        pytest.param(~col("b").first(), Boolean, True, id="scalar-not"),
+        pytest.param((-col("i")).is_null(), Boolean, False, id="negate-null-mask"),
+        pytest.param(col("s").first().is_not_null(), Boolean, True, id="scalar-null-mask"),
+        pytest.param(lit(None) != lit(None), Boolean, True, id="compare-null-scalars"),
+        pytest.param(col("c") > lit(None), Boolean, False, id="compare-bare-null"),
+        pytest.param(col("s") >= col("c").last(), Boolean, False, id="category-scalar-comparison"),
+        pytest.param(lit(None) + 2, Int64, True, id="scalar-add"),
+        pytest.param(col("i") - None, Int64, False, id="column-subtract-null"),
+        pytest.param(col("f") * col("i"), Float64, False, id="mixed-product"),
+        pytest.param(col("i").sum() / 2, Float64, True, id="integer-division"),
+        pytest.param(lit(None).cast(Float64) * col("i"), Float64, False, id="typed-null-promotion"),
+        pytest.param(col("c").fill_null("x"), Categorical, False, id="category-fill"),
+        pytest.param(col("s").cast(Int64).cum_sum(), Int64, False, id="cast-cumulative"),
+        pytest.param(col("i").sum().rolling_mean(2, 0), Float64, False, id="rolling-scalar"),
+        pytest.param(col("c").max().shift(-1), Categorical, False, id="shift-broadcast"),
+        pytest.param(col("b").min().first(), Boolean, True, id="nested-extreme"),
+        *[
+            pytest.param(
+                col("s").rank(method),
+                Float64 if method == "average" else Int64,
+                False,
+                id=f"rank-{method}",
+            )
+            for method in RANK_METHODS
+        ],
+    ],
+)
+def test_group_operand_metadata_matches_execution(
+    expr: Expr, dtype: DType | None, scalar: bool
+) -> None:
+    frame = mf.DataFrame(
+        {"i": [1, None], "f": [2.5, 0.0], "b": [True, None], "s": ["3", None], "c": ["2", "1"]},
+        schema={"c": Categorical},
+    )
+    [predicted] = grouped_operand_types([expr], frame.schema)
+    actual = evaluate_expr(expr, frame._columns, height=frame.height)
+    assert (predicted.dtype, predicted.scalar) == (dtype, scalar)
+    assert (actual.dtype, isinstance(actual, Scalar)) == (dtype, scalar)
+
+
+NULL_BOOL = lit(None).cast(Boolean)
+TYPED_NULL = "expected numeric dtype, got Boolean"
+RAW_BOOL = "expected a numeric operand, got bool"
+
+
+@pytest.mark.parametrize(
+    ("expr", "message"),
+    [
+        pytest.param(
+            lit("x") + 1, "expected numeric dtype, got String", id="scalar-pair-materialized-left"
+        ),
+        pytest.param(
+            lit(1) + "x", "expected a numeric operand, got str", id="scalar-pair-raw-right"
+        ),
+        pytest.param(
+            lit(None) - True,
+            "expected numeric dtype, got Boolean",
+            id="scalar-pair-materialized-right",
+        ),
+        pytest.param(
+            col("i") + lit(None).cast(String),
+            "expected numeric dtype, got String",
+            id="broadcast-typed-null",
+        ),
+        pytest.param(
+            col("i") == lit("x").cast(Categorical),
+            "cannot compare Int64 with String",
+            id="raw-category",
+        ),
+        pytest.param(
+            col("i") == lit(None).cast(Categorical),
+            "cannot compare Int64 with Categorical",
+            id="null-category",
+        ),
+        pytest.param(
+            col("i").fill_null(True), "Int64 cannot store bool at position 0", id="strict-fill"
+        ),
+        pytest.param(-lit(None), "an untyped null needs a dtype to broadcast", id="negate-null"),
+        *[
+            pytest.param(col("i") + operand, message, id=f"known-null-{name}")
+            for name, operand, message in [
+                ("null-and-null", NULL_BOOL & NULL_BOOL, TYPED_NULL),
+                ("null-and-true", NULL_BOOL & lit(True), TYPED_NULL),
+                ("null-and-false", NULL_BOOL & lit(False), RAW_BOOL),
+                ("null-or-false", NULL_BOOL | lit(False), TYPED_NULL),
+                ("null-or-true", NULL_BOOL | lit(True), RAW_BOOL),
+                ("null-comparison", lit(None).cast(Int64) == 1, TYPED_NULL),
+                ("null-sum-comparison", lit(None).cast(Int64) + 1 == 1, TYPED_NULL),
+                ("not-null", ~NULL_BOOL, TYPED_NULL),
+            ]
+        ],
+    ],
+)
+def test_invalid_group_operand_uses_kernel_diagnostic(expr: Expr, message: str) -> None:
+    frame = mf.DataFrame({"i": [1]})
+    assert_fails(lambda: grouped_operand_types([expr], frame.schema), SchemaError, message)
+    assert_fails(lambda: frame.select(expr), SchemaError, message, frame)
+    assert_fails(
+        lambda: frame.group_by("i").agg(expr.first().alias("out")), SchemaError, message, frame
+    )
+
+
+@pytest.mark.parametrize(
+    ("expr", "dtype", "message"),
+    [
+        pytest.param((col("i") * 2).sum(), Int64, "Int64 overflow", id="product"),
+        pytest.param(col("i").sum(), Int64, "Int64 overflow", id="final-sum"),
+        pytest.param(
+            col("s").cast(Int64).min(),
+            Int64,
+            "String to Int64 at position 0: expected a decimal integer",
+            id="parse",
+        ),
+        pytest.param((lit(INT64_MAX) + 1).sum(), Int64, "Int64 overflow", id="scalar-on-empty"),
+    ],
+)
+def test_metadata_valid_group_operand_can_fail_on_values(
+    expr: Expr, dtype: DType, message: str
+) -> None:
+    frame = mf.DataFrame({"i": [2**62, 2**62], "k": [0, 0], "s": ["bad", "bad"]})
+    [predicted] = grouped_operand_types([expr], frame.schema)
+    assert (predicted.dtype, predicted.scalar) == (dtype, True)
+    query = expr.alias("out")
+    assert_fails(lambda: frame.group_by("k").agg(query), ComputeError, message, frame)
+    empty = frame.head(0)
+    if not referenced_columns(expr):
+        assert_fails(lambda: empty.group_by("k").agg(query), ComputeError, message, empty)
+    else:
+        result = empty.group_by("k").agg(query)
+        assert result.shape == (0, 2)
+        assert result.schema["out"] is dtype
+
+
+def test_group_operand_metadata_rejects_nested_over() -> None:
+    expr = col("v").sum().over("k").shift(1).max()
+    assert_fails(
+        lambda: grouped_operand_types([expr], {"k": Int64, "v": Int64}),
+        ShapeError,
+        "over cannot be nested inside a grouped aggregate",
+    )
+
+
+FILL_FRAMES = [
+    pytest.param(mf.DataFrame({"k": [0, 0], "f": [1.5, None]}), id="nullable"),
+    pytest.param(mf.DataFrame({"k": [0, 0], "f": [1.5, -0.0]}), id="without-nulls"),
+    pytest.param(mf.DataFrame(schema={"k": Int64, "f": Float64}), id="typed-empty"),
+]
+
+
+@pytest.mark.parametrize("frame", FILL_FRAMES)
+@pytest.mark.parametrize(
+    ("replacement", "kind"),
+    [pytest.param(1, "int", id="int"), pytest.param(True, "bool", id="bool")],
+)
+def test_float_fill_requires_a_float_replacement(
+    frame: mf.DataFrame, replacement: CellValue, kind: str
+) -> None:
+    message = f"Float64 cannot store {kind} at position 0"
+    fill = col("f").fill_null(replacement)
+    calls: list[Callable[[], object]] = [
+        lambda: frame.select(fill),
+        lambda: frame.with_columns(fill.alias("g")),
+        lambda: frame.group_by("k").agg(fill.sum().alias("total")),
+        lambda: frame.select(fill.sum().over("k")),
+        lambda: frame["f"].fill_null(replacement),
+    ]
+    unused = frame.lazy().with_columns(fill.alias("unused")).select("k")
+    calls += [partial(unused.collect, optimize=False), partial(unused.collect, optimize=True)]
+    for call in calls:
+        assert_fails(call, SchemaError, message, frame)
+
+
+@pytest.mark.parametrize("frame", FILL_FRAMES)
+def test_float_fill_accepts_floats_and_null(frame: mf.DataFrame) -> None:
+    source = frame["f"].to_list()
+    expected = [1.0 if value is None else value for value in source]
+    for result in (
+        frame.select(col("f").fill_null(1.0)),
+        frame.lazy().select(col("f").fill_null(1.0)).collect(optimize=False),
+        frame.lazy().select(col("f").fill_null(1.0)).collect(optimize=True),
+    ):
+        assert result.schema == {"f": Float64}
+        assert list(map(repr, result["f"].to_list())) == list(map(repr, expected))
+    assert frame.select(col("f").fill_null(None))["f"].to_list() == source
+    filled = frame["f"].fill_null(-0.0).to_list()
+    assert [repr(value) for value in filled] == [repr(-0.0 if v is None else v) for v in source]

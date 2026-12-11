@@ -9,9 +9,19 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from miniframe import Boolean, Categorical, ComputeError, DType, Float64, Int64, SchemaError, String
+from miniframe import (
+    Boolean,
+    Categorical,
+    ComputeError,
+    DType,
+    Float64,
+    Int64,
+    InvariantViolation,
+    SchemaError,
+    String,
+)
 from miniframe.bitmap import Bitmap
-from miniframe.column import Column, InvariantViolation
+from miniframe.column import Column
 
 type Scalar = int | float | bool | str | None
 
@@ -106,6 +116,7 @@ def test_string_byte_ranges_and_ownership() -> None:
     assert sliced.string_storage().data == "🙂\0".encode()
     assert gathered.string_storage().offsets == array("i", [0, 5, 13, 18, 18, 18])
     assert gathered.string_storage().data == "🙂\0Київ🙂\0".encode()
+    # Corrupt the source buffers: the derived columns must own copies that are unaffected.
     column.string_storage().offsets[4] = 0
     column.string_storage().data[:] = b""
     assert_column(sliced, String, ["", None, "🙂\0"])
@@ -131,6 +142,7 @@ def test_categorical_dictionary_codes_and_ownership() -> None:
     gathered = column.take(iter([4, 3, 4, 1]))
     assert sliced.categorical_storage().codes == array("i", [0, 2, 1])
     assert gathered.categorical_storage().codes == array("i", [2, 0, 2, 1])
+    # Corrupt the source codes: the derived columns must own copies that are unaffected.
     column.categorical_storage().codes[4] = 0
     assert_column(sliced, Categorical, [None, "", "Київ"])
     assert_column(gathered, Categorical, ["", None, "", "Київ"])

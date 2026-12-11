@@ -5,18 +5,19 @@ from collections.abc import Iterable
 from ..dtype import Boolean, DType, Float64, Int64
 from ..errors import SchemaError
 from ..expr import (
+    Aggregate,
+    Alias,
+    Binary,
+    Cast,
+    ColumnRef,
     Expr,
-    _Aggregate,
-    _Alias,
-    _Binary,
-    _Cast,
-    _ColumnRef,
-    _Fill,
-    _Literal,
-    _Over,
-    _Unary,
+    Fill,
+    LiteralExpr,
+    Over,
+    Unary,
     child_expressions,
     col,
+    is_column_name,
     output_name,
     without_aliases,
 )
@@ -46,7 +47,7 @@ FIXED_WIDTH = frozenset({Int64, Float64, Boolean})
 
 
 def has_literal_operands(expr: Expr) -> bool:
-    return all(isinstance(without_aliases(child), _Literal) for child in child_expressions(expr))
+    return all(isinstance(without_aliases(child), LiteralExpr) for child in child_expressions(expr))
 
 
 def total_dtype(expr: Expr, schema: Schema) -> DType | None:
@@ -55,22 +56,22 @@ def total_dtype(expr: Expr, schema: Schema) -> DType | None:
     An operation left on literals alone is never proven, because folding it has failed.
     """
     match expr:
-        case _Binary() | _Unary() if has_literal_operands(expr):
+        case Binary() | Unary() if has_literal_operands(expr):
             return None
-        case _ColumnRef(name):
+        case ColumnRef(name):
             return schema.get(name)
-        case _Literal(scalar):
+        case LiteralExpr(scalar):
             return scalar.dtype
-        case _Alias(operand, _):
+        case Alias(operand, _):
             return total_dtype(operand, schema)
-        case _Unary("is_null" | "is_not_null", operand):
+        case Unary("is_null" | "is_not_null", operand):
             return None if total_dtype(operand, schema) is None else Boolean
-        case _Unary("not", operand):
+        case Unary("not", operand):
             return Boolean if total_dtype(operand, schema) is Boolean else None
-        case _Binary("and" | "or", left, right):
+        case Binary("and" | "or", left, right):
             both = total_dtype(left, schema) is total_dtype(right, schema) is Boolean
             return Boolean if both else None
-        case _Binary("eq" | "ne" | "lt" | "le" | "gt" | "ge", left, right):
+        case Binary("eq" | "ne" | "lt" | "le" | "gt" | "ge", left, right):
             a, b = total_dtype(left, schema), total_dtype(right, schema)
             return Boolean if a is not None and b is not None and comparable(a, b) else None
         case _:
@@ -80,28 +81,28 @@ def total_dtype(expr: Expr, schema: Schema) -> DType | None:
 def result_dtype(expr: Expr, schema: Schema) -> DType | None:
     """Return the dtype an expression has whenever its evaluation succeeds, if known."""
     match expr:
-        case _ColumnRef(name):
+        case ColumnRef(name):
             return schema.get(name)
-        case _Literal(scalar):
+        case LiteralExpr(scalar):
             return scalar.dtype
-        case _Alias(operand, _) | _Fill(operand, _) | _Unary("neg", operand):
+        case Alias(operand, _) | Fill(operand, _) | Unary("neg", operand):
             return result_dtype(operand, schema)
-        case _Cast(_, dtype):
+        case Cast(_, dtype):
             return dtype
-        case _Binary("add" | "sub" | "mul" | "div" as op, left, right):
+        case Binary("add" | "sub" | "mul" | "div" as op, left, right):
             operands = {result_dtype(left, schema), result_dtype(right, schema)}
             if not operands <= {Int64, Float64}:
                 return None
             return Int64 if op != "div" and operands == {Int64} else Float64
-        case _Binary() | _Unary():
+        case Binary() | Unary():
             return Boolean
-        case _Aggregate(op, operand):
+        case Aggregate(op, operand):
             source = result_dtype(operand, schema)
             try:
                 return None if source is None else reduction_spec(op, source).output_dtype(source)
             except SchemaError:
                 return None
-        case _Over(_Aggregate() as operand):
+        case Over(Aggregate() as operand):
             return result_dtype(operand, schema)
         case _:
             return None
@@ -110,7 +111,7 @@ def result_dtype(expr: Expr, schema: Schema) -> DType | None:
 def column_source(expr: Expr) -> str | None:
     """Return the column an expression copies unchanged, if it is a plain reference."""
     root = without_aliases(expr)
-    return root.name if isinstance(root, _ColumnRef) else None
+    return root.name if isinstance(root, ColumnRef) else None
 
 
 def is_total_output(expr: Expr, schema: Schema) -> bool:
@@ -125,10 +126,15 @@ def is_total_output(expr: Expr, schema: Schema) -> bool:
 
 
 def named_outputs(items: Iterable[str | Expr]) -> dict[str, Expr] | None:
-    """Map output names to expressions in order, or return None if names repeat."""
+    """Map output names to expressions, or return None for invalid or repeated names."""
     outputs: dict[str, Expr] = {}
     for item in items:
-        expr = col(item) if isinstance(item, str) else item
+        if isinstance(item, str):
+            if not is_column_name(item):
+                return None
+            expr = col(item)
+        else:
+            expr = item
         name = output_name(expr)
         if name in outputs:
             return None
@@ -171,11 +177,15 @@ class Schemas:
                 added = self._project(exprs, schema)
                 return None if added is None else schema | added
             case Drop(_, names):
+                if not all(map(is_column_name, names)):
+                    return None
                 dropped = set(names)
                 if len(dropped) != len(names) or not schema.keys() >= dropped:
                     return None
                 return {name: dtype for name, dtype in schema.items() if name not in dropped}
             case Rename(_, pairs):
+                if not all(is_column_name(old) and is_column_name(new) for old, new in pairs):
+                    return None
                 mapping = dict(pairs)
                 renamed = {mapping.get(name, name): dtype for name, dtype in schema.items()}
                 valid = schema.keys() >= mapping.keys() and len(renamed) == len(schema)

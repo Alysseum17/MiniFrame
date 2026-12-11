@@ -1,5 +1,6 @@
 import csv
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from io import StringIO
@@ -408,27 +409,40 @@ SCHEMAS = st.none() | st.dictionaries(
 )
 
 
+DOCUMENTED_TEXT_ERRORS = re.compile(
+    r"CSV record \d+, field \d+: .+"
+    r"|CSV column .+, record \d+: cannot convert to (Int64|Float64|Boolean): .+"
+    r"|CSV header: duplicate column name .+"
+    r"|schema columns missing from CSV header: .+"
+    r"|CSV record \d+: expected \d+ fields, found \d+",
+    re.DOTALL,
+)
+
+
 @given(CSV_BYTES, SCHEMAS, st.lists(st.sampled_from(["", "a", "nan"]), max_size=2))
 def test_arbitrary_bytes_give_a_frame_or_documented_error(
     data: bytes, schema: dict[str, DType] | None, null_values: list[str]
 ) -> None:
     try:
         data.decode("utf-8")
-    except UnicodeDecodeError:
-        valid_text = False
+    except UnicodeDecodeError as error:
+        invalid_byte: int | None = error.start
     else:
-        valid_text = True
+        invalid_byte = None
     with TemporaryDirectory() as directory:
         path = Path(directory, "data.csv")
         path.write_bytes(data)
         try:
             df = mf.read_csv(path, schema=schema, null_values=null_values)
-        except ComputeError:
+        except (ComputeError, SchemaError, ShapeError) as failure:
+            message = str(failure)
+            if invalid_byte is not None:
+                assert type(failure) is ComputeError
+                assert message == f"CSV input: invalid UTF-8 at byte {invalid_byte}"
+            else:
+                assert DOCUMENTED_TEXT_ERRORS.fullmatch(message), message
             return
-        except SchemaError, ShapeError:
-            assert valid_text
-            return
-    assert valid_text
+    assert invalid_byte is None
     assert len(df.columns) == len(set(df.columns)) == df.width
     assert_frame_consistent(df)
     for name, dtype in df.schema.items():
