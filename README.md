@@ -183,7 +183,7 @@ algorithmic core has 3,724 lines: 3,583 in the original classified files without
 sort-merge join, plus 141 in `expr_schema.py`. The whole package has 4,306 code lines
 ([release mutation audit](docs/release-mutation-audit.md)).
 
-The default suite has 4,557 tests and 19,983 lines of test code. Under the CI profile, coverage is
+The default suite has 4,557 tests and 19,996 lines of test code. Under the CI profile, coverage is
 99.66% of statements, 98.88% of branches and 99.44% combined
 ([release mutation audit](docs/release-mutation-audit.md#7-final-candidate-and-verification)).
 

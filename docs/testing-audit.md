@@ -9,13 +9,19 @@ results.
 
 | Profile | Examples | Generation | `print_blob` | Example database |
 | --- | ---: | --- | --- | --- |
-| `dev` | 100 | random | on | `.hypothesis/examples` under the working directory |
-| `ci` | 500 | random | on | `.hypothesis/examples` under the working directory |
+| `dev` | 100 | random | on | `.hypothesis/examples` under the working directory, set explicitly |
+| `ci` | 500 | random | on | `.hypothesis/examples` under the working directory, set explicitly |
 | `mutation` | 30 | `derandomize=True`, no deadline | on | none |
 
 In Hypothesis 6.170.17, `derandomize=True` turns the example database off, so a mutation-profile run
 never reads or writes `.hypothesis/examples`. Probes that loaded `tests/conftest.py` under each
 `HYPOTHESIS_PROFILE` value confirmed all of these settings.
+
+The database is passed explicitly because Hypothesis 6.170.17 loads its built-in `ci` settings,
+with `database=None`, whenever `CI` or `GITHUB_ACTIONS=true` is set, and an unparented project
+profile inherits them. Without the explicit database, GitHub Actions runs never wrote
+`.hypothesis/examples`. Under those variables `dev` and `ci` also inherit `deadline=None` and a
+suppressed `too_slow` health check; that predates the correction and is unchanged.
 
 **CI example database.** `.github/workflows/ci.yml` sets `HYPOTHESIS_PROFILE: ci` for the whole job.
 After the lint, format and mypy steps, it runs three steps around pytest:
@@ -64,9 +70,9 @@ working directory, so the user's database was untouched.
 3. The same restricted run without a database executed no example, and Hypothesis reported a skip.
 4. The blob decorator with `database=None` reproduced `x=1000`.
 
-These steps show that a restored database replays the failure. They do not show that GitHub
-Actions restored or saved anything. That needs the logs of a real workflow run, which are still
-pending.
+These steps show that a restored database replays the failure. They ran without `CI` set, so they
+missed the CI default described above. The remote evidence is in
+[Remote Hypothesis cache verification](#remote-hypothesis-cache-verification).
 
 **Reproducing a CI failure.**
 
@@ -98,8 +104,69 @@ release candidate `e4c8fe3` and its 4,557 tests. This is the current result: 5,7
 survived, 13 timeouts and 819 runner errors (exit 255); 84.66% strict and 96.81% inclusive. All
 eight testing gaps found at `b1e6b65` are killed, and no mutant newly survives. Two `to_float`
 mutants changed from killed to timeout; the bounded diagnosis is in the
-[final mutation report](final-mutation-report.md), which also has the per-mutant comparison. The
-remote GitHub Actions cache evidence is still pending, because the P09 workflow has not been pushed.
+[final mutation report](final-mutation-report.md), which also has the per-mutant comparison.
+
+That campaign predates the example-database correction in `tests/conftest.py`. The correction
+changes no production code, mutation configuration or test case, and the effective `mutation`
+profile settings, including `database=None`, are identical before and after it, so the results
+stand.
+
+### Remote Hypothesis cache verification
+
+All runs used the unchanged workflow. Every cache key begins with this prefix, written `<prefix>`
+below:
+
+```text
+hypothesis-v1-checks-ci-Linux-X64-cpython-3.14-b487ace80849153303b46f272ac485be9c0aed81c558d6c8946b21460b3dece7-
+```
+
+**Final `main` CI.** [Run 48790339809](https://github.com/Alysseum17/MiniFrame/actions/runs/48790339809) on `089c710`, the merge of pull request #5, passed
+with 4,557 tests and 99.44% combined coverage. Restore: `Cache not found` for
+`<prefix>48790339809-1`. Save: `Path Validation Error`, because `.hypothesis/examples` did not
+exist. That was the `database=None` CI default, not only a first-run miss.
+
+**Experiment.** The temporary branch `verify/hypothesis-cache` at `a923e56` is `089c710` plus the
+`conftest.py` correction and `tests/test_remote_hypothesis_cache_probe.py`. The probe asserts
+`x < 1000` for integers from 0 to 1,000,000. When `GITHUB_RUN_ATTEMPT` is above 1 it runs only
+`Phase.reuse`. Its source and database key are the same in every attempt. It prints its attempt,
+phases, database and each value.
+
+| Local control (`CI=true`, `GITHUB_ACTIONS=true`, `ci` profile) | Result |
+| --- | --- |
+| All phases, empty database | Failed after 43 calls, shrank to `x=1000`, blob `AEID6A==`, 23 files |
+| Reuse only, that database | Failed, two calls, both `x=1000` |
+| Reuse only, empty database | Skipped: "Hypothesis has been told to run no test cases"; no files |
+
+**Attempt 1.** [Run 48806567044, attempt 1](https://github.com/Alysseum17/MiniFrame/actions/runs/48806567044/attempts/1):
+
+- Restore: `Cache not found` for `<prefix>48806567044-1`.
+- Pytest: `1 failed, 4557 passed`. The only failure is the probe, which ran all phases with
+  `database=DirectoryBasedExampleDatabase(PosixPath('.hypothesis/examples'))`, made 40 calls and
+  shrank to `x=1000` (`AssertionError: intentional probe failure: x=1000`, blob `AEID6A==`).
+- Save: it ran after the failed pytest step and logged
+  `Cache saved with key: <prefix>48806567044-1`.
+- Persistence: `gh cache list` shows that key as cache id 11973472321, 1,256 bytes, ref
+  `refs/heads/verify/hypothesis-cache`.
+
+**Attempt 2.** [Run 48806567044, attempt 2](https://github.com/Alysseum17/MiniFrame/actions/runs/48806567044/attempts/2), started with `gh run rerun` on the same commit:
+
+- Restore: primary key `<prefix>48806567044-2` missed, and the prefix restore key returned
+  `Cache restored from key: <prefix>48806567044-1` (1,256 B).
+- Pytest: `1 failed, 4557 passed`. The probe ran `phases=['reuse']` only and made two calls, both
+  `x=1000` (the replay and Hypothesis's final reproduction), so no example was generated. It failed
+  with the same assertion and blob.
+- Save: `Cache saved with key: <prefix>48806567044-2`.
+
+The local control shows that a reuse-only run without a restored database skips the probe. The
+attempt 2 failure therefore came from the counterexample saved by attempt 1.
+
+**Limitations.**
+
+- Caches are branch-scoped. The temporary branch's entries are not visible to `dev` or `main`, so
+  their first run after the correction starts from an empty database.
+- A successful run may leave `.hypothesis/examples` absent, for example when no property failed.
+  The save step then logs the missing-path warning and saves nothing, which is expected.
+- `main` with the correction has no CI run yet. The probe was never added to `dev` or `main`.
 
 ## Final frozen mutation campaign
 
