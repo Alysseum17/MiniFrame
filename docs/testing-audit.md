@@ -166,7 +166,14 @@ attempt 2 failure therefore came from the counterexample saved by attempt 1.
   their first run after the correction starts from an empty database.
 - A successful run may leave `.hypothesis/examples` absent, for example when no property failed.
   The save step then logs the missing-path warning and saves nothing, which is expected.
-- `main` with the correction has no CI run yet. The probe was never added to `dev` or `main`.
+- The probe was never added to `dev` or `main`.
+
+**`main` with the correction.** Pull request #6 merged the correction into `main` as `770f902`.
+[Run 48812298987](https://github.com/Alysseum17/MiniFrame/actions/runs/48812298987) on that
+commit passed with 4,557 tests and 99.44% combined coverage. Restore: `Cache not found` for
+`<prefix>48812298987-1`, as expected for the first `main` run after the correction. Save: the
+missing-path warning, because no property failed. `tests/conftest.py` and the workflow there are
+identical to `a923e56`.
 
 ## Final frozen mutation campaign
 
